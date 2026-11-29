@@ -19,5 +19,10 @@
     reset(P('M236 72h86v60h-86Z') + P('M498 72h86v60h-86Z') + P('M322 94H498M322 110H498', 'a') +
       Tx(279, 108, 'talker', 18, '', 'middle') + Tx(541, 108, 'listener', 18, '', 'middle') + Tx(410, 80, '/chatter', 20, '', 'middle') +
       `<rect class="t hop" x="-9" y="-6" width="18" height="12" rx="2" fill="currentColor" stroke="none" style="--k:${k++};offset-path:path('M330 102H490')"/>`),
+    // W05 從一般程式到 ROS node: a node with its timer (a clock), its topic renamed at run time (chatter:=cmd).
+    reset(P('M236 70h96v64h-96Z') + Tx(284, 108, 'node', 18, '', 'middle') +
+      C(372, 102, 20) + P('M372 102v-12M372 102h10') +
+      P('M404 94H584M404 110H584', 'a') + Tx(494, 80, 'chatter:=cmd', 18, '', 'middle') +
+      `<rect class="t hop" x="-9" y="-6" width="18" height="12" rx="2" fill="currentColor" stroke="none" style="--k:${k++};offset-path:path('M412 102H576')"/>`),
   ];
 })();

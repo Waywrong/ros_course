@@ -1,0 +1,773 @@
+<!doctype html>
+<html lang="zh-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>一般程式怎麼變成 node</title>
+<link rel="stylesheet" href="../lib/engine.css">
+<link rel="expect" href="#bar" blocking="render"><!-- hold the first frame until the player exists, so the page transition can run -->
+</head>
+<body>
+<script src="../lib/engine.js"></script>
+<script src="../lib/rooms.js"></script>
+<script src="../lib/robots.js"></script>
+<script src="../lib/screens.js"></script>
+<script src="captured.js"></script>
+<script src="audio/zh-TW/timings.js"></script>
+<script src="captions.en.js"></script>
+<script>
+'use strict';
+// Chapter 6, tier 2: how a plain program becomes a node, and how to join two topics without changing the code.
+// open: talker from chapter 4 is a node; a light-green robot without a name tag (a plain Python program) and two tubes
+// that do not meet are the chapter's two jobs. plain: the green robot in a corridor inside the computer, outside the
+// ROS wing: it counts (the number on its chest) and sleeps a second (zzz), over and over; the ROS roster by the door
+// (ros2 node list) stays empty; Ctrl-C and it slumps, a long red Traceback spills from its terminal. name: rclpy.init,
+// class Counter(Node), the name counter_node: it gets its name tag and walks into its own room; the roster lists it.
+// timer: ch04's alarm clock (1 s) and patrol ring (spin) replace its own sleeping. logger: its words become stamped
+// cards [INFO] [time] [counter_node]; a copy of each drops into a grey /rosout tube; Ctrl-C ends quietly. why: split
+// picture, spin serving two clocks, an inbox and a request window, against a sleeping node whose inbox piles up.
+// mismatch / remap / rule: ch04's two rooms; listener wears cmd_listener and its tube's plate reads /cmd, talker's
+// reads /chatter, the tubes do not meet; --ros-args -r chatter:=cmd pastes a /cmd sticker over talker's plate while its
+// code still says 'chatter'; the tubes join, cmd_listener prints heard (from 15, as captured); topic info 0 → 1.
+const CHAPTER = { number: 6, title: '一般程式怎麼變成 node', minutes: 6, language: 'zh-TW', languages: ['en'] };   // English: captions.en.js and the cards (bi)
+
+/* ---------- the real terminal output and the course's code (captured.js, generated from the real captures) ---------- */
+const shortTs = line => line.replace(/\[\d+\.\d+\]/, '[…]');   // the page shortens the timestamp to […] where time is not the point
+// a long line wrapped at most `cols` characters wide, broken after a space or a slash where it can be (a path stays readable)
+const wrapCols = (lines, cols) => lines.flatMap(l => { const o = []; let s = l; while (s.length > cols) { const k = Math.max(s.lastIndexOf(' ', cols), s.lastIndexOf('/', cols - 1) + 1); const cut = k > cols / 2 ? k : cols; o.push(s.slice(0, cut)); s = s.slice(cut); } o.push(s); return o; });
+// a line of a course file as in the file, its trailing comment left out; only the code after the docstring is searched
+const codeBody = file => { const L = CODE[file], a = L.findIndex(l => l.trim().startsWith('"""')), b = L.findIndex((l, i) => i > a && l.includes('"""')); return L.slice(b + 1); };
+const codeLine = (file, needle) => {
+  const line = codeBody(file).find(l => l.includes(needle));
+  if (!line) throw new Error(`codeLine: no line with "${needle}" in ${file}.py`);
+  return line.replace(/\s+#.*$/, '');
+};
+const pick = (file, keys) => keys.map(k => k === '⋮' ? k : codeLine(file, k));
+const tsOf = line => +line.match(/\[(\d+\.\d+)\]/)[1];
+// plain: its window shows the command of the run left going (plainBg) and its count lines; after Ctrl-C the Traceback of
+// the run stopped with SIGINT (plain): the same program, the same lines (the second run's command starts with timeout, which a student does not type)
+const PLAIN_CMD = CAPTURED.plainBg[0], PLAIN_LINES = CAPTURED.plainBg;
+const TRACE = CAPTURED.plain.slice(CAPTURED.plain.findIndex(l => l.startsWith('Traceback')));
+if (CAPTURED.plain.slice(1, 5).join() !== PLAIN_LINES.slice(1, 5).join()) throw new Error('plain: the two runs differ');
+const SLEEP_STR = codeLine('plain_counter', 'time.sleep').match(/sleep\(([\d.]+)\)/)[1], SLEEP_S = +SLEEP_STR;   // '1.0'
+const TIMER_STR = codeLine('counter_node', 'create_timer').match(/create_timer\(([\d.]+)/)[1], TIMER_S = +TIMER_STR;   // '1.0'
+const NODE_NAME = codeLine('counter_node', 'super().__init__').match(/'(\w+)'/)[1];               // counter_node
+const LIS_NAME = codeLine('cmd_listener', 'super().__init__').match(/'(\w+)'/)[1];                // cmd_listener
+const PUB_TOPIC = codeLine('talker', 'create_publisher').match(/'(\w+)'/)[1];                     // chatter
+const SUB_TOPIC = codeLine('cmd_listener', 'create_subscription').match(/'(\w+)'/)[1];            // cmd
+const COUNTER_LINES = CAPTURED.counterBg;                                                         // command, hi, count = 0 …
+const NODE_LIST = CAPTURED.nodeListCounter;                                                       // $ ros2 node list, /counter_node
+if (CAPTURED.nodeListPlain.length !== 1 || NODE_LIST[1] !== `/${NODE_NAME}`) throw new Error('node list: the captures changed');
+const GAPS = COUNTER_LINES.slice(2).map(tsOf).map((v, i, a) => i ? v - a[i - 1] : null).slice(1);   // ~1.00 s each
+const ROSOUT = CAPTURED.rosout;
+const REMAP_CMD = CAPTURED.talkerRemap[0], REMAP_ARG = REMAP_CMD.match(/(--ros-args) (-r) ((\w+):=(\w+))$/);   // --ros-args, -r, chatter:=cmd
+const [, ROS_ARGS, DASH_R, RULE, OLD_NAME, NEW_NAME] = REMAP_ARG;
+if (OLD_NAME !== PUB_TOPIC || NEW_NAME !== SUB_TOPIC) throw new Error('remap: the command and the code disagree');
+const HEARD = CAPTURED.cmdListenerRemap, HEARD_FIRST = +HEARD[2].match(/hello world (\d+)/)[1];   // 15
+const pubCount = info => +info.find(l => l.startsWith('Publisher count')).match(/\d+/)[0];
+const subCount = info => +info.find(l => l.startsWith('Subscription count')).match(/\d+/)[0];
+
+/* ---------- layout ---------- */
+const MONO = ROOMS.mono, FLOOR = ROOMS.floor;
+// the first half's world: a corridor inside the computer (x < 0), the wall with the door into the ROS wing (0..80),
+// counter_node's own room (x > 80); the roster (ros2 node list) on the corridor wall beside the door
+const WING = { hall: '#ece8df', hallDk: '#ddd5c6', hallLn: '#dcd3c2', room: '#e6f2dc', roomDk: '#d2e6c2', roomLn: '#c6dcb4', doorTop: 420 };
+const ROSTER = { x: -440, y: 400, w: 400, rows: 3, size: 26 };
+const RX_HALL = -1250, RX_DOOR = -720, RX_ROOM = 560;                 // where the green robot stands
+const PLAIN_VIEW = { x: -680, y: 450, z: 1 }, DOOR_VIEW = { x: -400, y: 450, z: 1 }, NAME_VIEW = { x: 240, y: 450, z: 1 }, ROOM_VIEW = { x: 920, y: 450, z: 1 };
+const CLOCK_AT = [250, 642], RING = { x: 410, y: 655, rx: 260, ry: 112 };
+// the second half: ch04's rooms
+const TK_X = 200, LS_X = 1400, ROB_S = .9, TUBE = { x0: 400, x1: 1200, y: 630, h: 96 }, GAP = [1000, 1075];
+const COLS = { left: { x: 40, w: 700 }, right: { x: 860, w: 700 } }, ROW1 = 40, ROW2 = 236;   // panels above the robots' heads
+const RATE = 2.5;   // remap: talker's messages a second on screen (the real ten, slowed four times; factor computed)
+
+/* ---------- small helpers (as in ch04/ch05) ---------- */
+const clamp01 = q => Math.max(0, Math.min(1, q));
+const popIn = (e, t, d = .45) => { put(e, { o: 0, s: .6 }); tw(e, { o: 1, s: 1 }, t, d, back); return e; };
+const fadeIn = (e, t, d = .4) => { put(e, { o: 0 }); tw(e, { o: 1 }, t, d); return e; };
+const lerpPt = ([ax, ay], [bx, by], q) => [ax + (bx - ax) * q, ay + (by - ay) * q];
+function pill(p, main, sub, { x, y, bg, ink = '#fff', size = 28, point = 0, side = 'down', px = 0, line, font = UI } = {}) {
+  const g = G(p, { x, y, o: 0 });
+  ctx2d.font = `700 ${size}px ${font}`; const w1 = ctx2d.measureText(main).width;
+  ctx2d.font = `500 ${size * .82}px ${font}`; const w2 = sub ? ctx2d.measureText(' ' + sub).width : 0;
+  const w = w1 + w2 + size * 1.1, h = size * 1.55, k = side === 'up' ? -1 : 1, attrs = { fill: bg, stroke: line || 'none', 'stroke-width': 3 };
+  const sx = side === 'right' ? -1 : 1;
+  if (point) path(g, side === 'left' || side === 'right' ? `M${sx * (-w / 2 + 4)} ${px - 12}L${sx * (-w / 2 - point)} ${px}L${sx * (-w / 2 + 4)} ${px + 12}Z`
+    : `M${px - 13} ${k * (h / 2 - 2)}L${px} ${k * (h / 2 + point)}L${px + 13} ${k * (h / 2 - 2)}Z`, attrs);
+  mk('rect', { x: -w / 2, y: -h / 2, width: w, height: h, rx: h / 2, ...attrs }, g);
+  if (point && line) path(g, side === 'left' || side === 'right' ? `M${sx * (-w / 2 + 5.5)} ${px - 10}V${px + 10}` : `M${px - 11} ${k * (h / 2 - 1.5)}H${px + 11}`, { stroke: bg, 'stroke-width': 4 });
+  const t = put(mk('text', { 'font-size': size, 'font-weight': 700, 'font-family': font, fill: ink }, g), { x: -w / 2 + size * .55, y: size * .36 });
+  t.textContent = main; t.style.whiteSpace = 'pre';
+  if (sub) { const ts = mk('tspan', { 'font-size': size * .82, 'font-weight': 500 }, t); ts.textContent = ' ' + sub; }
+  return Object.assign(g, { w, h });
+}
+function curveArrow(p, [ax, ay], [cx, cy], [bx, by], { color = ROOMS.ink, width = 5 } = {}) {
+  const g = G(p), ang = Math.atan2(by - cy, bx - cx);
+  const line = path(g, `M${ax} ${ay}Q${cx} ${cy} ${bx} ${by}`, { stroke: color, 'stroke-width': width }, { d: 0 });
+  const head = path(g, `M${bx - 18 * Math.cos(ang - .5)} ${by - 18 * Math.sin(ang - .5)}L${bx} ${by}L${bx - 18 * Math.cos(ang + .5)} ${by - 18 * Math.sin(ang + .5)}`, { stroke: color, 'stroke-width': width }, { o: 0 });
+  return Object.assign(g, { line, head, drawAt(t0, dur = .6) { draw(line, t0, dur); tw(head, { o: 1 }, t0 + dur - .1, .15); return g; } });
+}
+const crossOut = (p, x, y, r = 40) => put(path(p, `M${x - r} ${y - r}L${x + r} ${y + r}M${x + r} ${y - r}L${x - r} ${y + r}`, { stroke: '#e0503f', 'stroke-width': 10 }), { o: 0 });
+function stepTag(p, k, words, { x, y, color = ROOMS.ink, size = 32, side = 'right', o = 0 }) {
+  const g = G(p, { x, y, o }), r = size * .95;
+  const pl = pill(g, words, null, { x: 0, y: 0, bg: '#fffdf8', ink: ROOMS.ink, line: color, size });
+  put(pl, { o: 1, x: (side === 'left' ? -1 : 1) * (pl.w / 2 + r * .7) });
+  mk('circle', { r, fill: color, stroke: '#fffdf8', 'stroke-width': 4 }, g);
+  T(g, String(k), { y: size * .36, size: size * 1.05, weight: 800, fill: '#fff', anchor: 'middle' });
+  return Object.assign(g, { pill: pl });
+}
+// 「放慢」: a small badge in screen space while the picture runs slower than real time (factor when constant)
+function slowBadge(p, spans, { xr = 1584, y = 46, line } = {}) {
+  spans.forEach(([t0, t1, k]) => {
+    const b = pill(p, '放慢', k ? `${Math.round(k)} 倍` : null, { x: 0, y, bg: '#3d3833', ink: '#fff', size: 24, line });
+    put(b, { x: xr - b.w / 2 }); tw(b, { o: .92 }, t0, .3); if (t1 != null) tw(b, { o: 0 }, t1, .3);
+  });
+}
+// a terminal's lines from the beat clock: steps [t0, n, typing] (from t0 the first n lines; with typing, line n is typed)
+function termAt(term, lines, steps, D, { cps = 26 } = {}) {
+  clockRun(t => {
+    let n = 0, k = 0;
+    for (const [t0, nn, typing] of steps) if (t >= t0) { n = nn; k = typing ? Math.min(lines[nn].length, 2 + Math.max(0, Math.floor((t - t0 - .35) * cps))) : 0; }
+    term.show(n, k);
+  }, D, { tail: true });
+  return term;
+}
+const outline = (p, e, color, pad = 4) => put(mk('rect', { x: e.x - pad, y: e.y - pad, width: e.w + 2 * pad, height: e.h + 2 * pad, rx: 13, fill: 'none', stroke: color, 'stroke-width': 6 }, p), { o: 0 });
+// a box around `str` in a terminal's screen row `row` that shows `line` (o 0)
+function termBox(tp, row, line, str, { stroke = SCREENS.str, nth = 0 } = {}) {
+  let k = -1; for (let i = 0; i <= nth; i++) k = line.indexOf(str, k + 1);
+  const top = tp.y + 34 + 10 + row * tp.lineH, x0 = tp.x + 14 + screensWidth(line.slice(0, k), tp.size), w = screensWidth(str, tp.size);
+  return put(mk('rect', { x: x0 - 5, y: top - 1, width: w + 10, height: tp.lineH - 2, rx: 6, fill: 'none', stroke, 'stroke-width': 3.5 }, tp), { o: 0 });
+}
+const dim = (list, t0, o = .35, d = .4) => list.forEach(e => e && tw(e, { o }, t0, d));
+
+/* ---------- the green robot: a plain program (counter_node once it is a node) ---------- */
+ROBOT.counter = { body: '#9fd07a', dark: '#5e9a43', light: '#d4ecc2', name: NODE_NAME };
+// its chest shows the count (a screen over the gauge, under the name tag); rb.count(n) writes it (null: blank)
+function counterBot(p, D, { x, y = FLOOR, s = ROB_S, tag = false, o = 1 } = {}) {
+  const rb = robot(p, 'counter', { x, y, s, o });
+  const body = rb.querySelector(':scope > g'), disp = mk('g', {});
+  body.insertBefore(disp, rb.tag);
+  mk('rect', { x: -46, y: -158, width: 92, height: 48, rx: 10, fill: ROBOT.screen }, disp);
+  const num = T(disp, '', { x: 0, y: -122, size: 36, weight: 800, fill: '#c8f5a8', anchor: 'middle', font: MONO });
+  let last = null;
+  rb.count = n => { const v = n == null ? '' : String(n); if (v !== last) { last = v; num.textContent = v; } return rb; };
+  if (tag) put(rb.tag, { o: 1, s: 1 });
+  return rb;
+}
+// zzz beside a sleeping robot's head while asleep(t) is true; the three letters climb in turn (pure: from t)
+function zzz(p, D, [x, y], asleep, { size = 26 } = {}) {
+  const g = G(p, { x, y }), zs = [0, 1, 2].map(i => T(g, 'z', { x: i * size * .65, y: -i * size * .9, size: size + i * 7, weight: 800, fill: ROOMS.dim, o: 0 }));
+  clockRun(t => { const u = asleep(t); zs.forEach((z, i) => put(z, { o: u == null ? 0 : clamp01((u - i * .18) * 4) })); }, D, { tail: true });
+  return g;
+}
+
+/* ---------- the first half's world ---------- */
+function wing(w, D, { roster = [], clock = false } = {}) {
+  const { top, floor, board } = ROOMS, L = { set: G(w), mid: G(w), hold: G(w), cast: G(w), top: G(w) }, g = L.set;
+  mk('rect', { x: -2400, y: 0, width: 2400, height: floor, fill: WING.hall }, g);
+  mk('rect', { x: 80, y: 0, width: 2400, height: floor, fill: WING.room }, g);
+  // faint circuit traces on the walls: still inside the computer
+  let d = '';
+  [[-1700, 250, -1500, 210, -1290], [-1100, 150, -900, 110, -700], [-620, 290, -480, 250, -330], [300, 230, 470, 190, 640], [1000, 140, 1180, 100, 1380], [1300, 300, 1460, 260, 1620]]
+    .forEach(([a, y, b, y2, e]) => { d += `M${a} ${y}H${b}L${b + 40} ${y2}H${e}`; });
+  path(g, d, { stroke: WING.hallLn, 'stroke-width': 3 });
+  mk('rect', { x: -2400, y: floor - 24, width: 2400, height: 24, fill: WING.hallDk }, g);
+  mk('rect', { x: 80, y: floor - 24, width: 2400, height: 24, fill: WING.roomDk }, g);
+  mk('rect', { x: -2400, y: 0, width: 4800, height: top, fill: ROOMS.ceil }, g);
+  mk('rect', { x: -2400, y: top - 6, width: 4800, height: 6, fill: ROOMS.ceilLt }, g);
+  mk('rect', { x: -2400, y: floor, width: 4800, height: board - floor, fill: ROOMS.floorC }, g);
+  mk('rect', { x: -2400, y: floor, width: 4800, height: 5, fill: ROOMS.floorLt }, g);
+  mk('rect', { x: -2400, y: board, width: 4800, height: 300, fill: ROOMS.pcb }, g);
+  path(g, 'M-1600 862H-1300L-1270 842H-900M-700 876H-300L-270 850H200M300 862H700L730 842H1100M1200 876H1700', { stroke: ROOMS.trace, 'stroke-width': 3, 'stroke-opacity': .8 });
+  [[-1450, 836], [-600, 852], [500, 836], [1300, 852]].forEach(([x, y]) => mk('rect', { x, y, width: 86, height: 30, rx: 3, fill: ROOMS.chip }, g));
+  // the wall into the ROS wing, its doorway and the plate over it
+  const wall = G(g);
+  mk('rect', { x: 0, y: top, width: 80, height: floor - top, fill: ROOMS.part }, wall);
+  let bricks = ''; for (let y = top + 36, k = 0; y < WING.doorTop; y += 36, k++) bricks += `M0 ${y}H80M${k % 2 ? 40 : 20} ${y}v36`;
+  path(wall, bricks, { stroke: ROOMS.partDk, 'stroke-width': 2, 'stroke-linecap': 'butt' });
+  mk('rect', { x: 6, y: WING.doorTop, width: 68, height: floor - WING.doorTop, fill: '#6e6156' }, wall);
+  mk('rect', { x: 0, y: WING.doorTop - 8, width: 80, height: 10, fill: ROOMS.violet }, wall);
+  [0, 72].forEach(x => mk('rect', { x, y: WING.doorTop - 8, width: 8, height: floor - WING.doorTop + 8, fill: ROOMS.violet }, wall));
+  const plate = G(g, { x: 40, y: WING.doorTop - 52 });
+  mk('rect', { x: -66, y: -28, width: 132, height: 56, rx: 12, fill: ROOMS.violet, stroke: ROOMS.violetDk, 'stroke-width': 4 }, plate);
+  T(plate, 'ROS', { y: 12, size: 34, weight: 700, fill: '#fff', anchor: 'middle', font: MONO });
+  // the roster: ros2 node list, on the wall by the door
+  const rost = termPanel(L.mid, roster.length ? roster : CAPTURED.nodeListPlain, { ...ROSTER, title: 'ROS 的名冊', titleSize: 22 });
+  rost.show(0);
+  // counter_node's table and alarm clock (the timer), hidden until a beat shows them
+  const table = G(L.mid, { o: clock ? 1 : 0 });
+  mk('rect', { x: CLOCK_AT[0] - 56, y: 700, width: 112, height: 14, rx: 4, fill: ROOMS.wood }, table);
+  [-44, 32].forEach(dx => mk('rect', { x: CLOCK_AT[0] + dx, y: 714, width: 12, height: floor - 714, fill: ROOMS.woodDk }, table));
+  const clk = roomsClock(table, { x: CLOCK_AT[0], y: CLOCK_AT[1], s: 1.25 });
+  return { L, wall, plate, rost, table, clock: clk };
+}
+// the plain program's run: it counts at t0 + k·P, then sleeps until the next; stops at tStop. Pure: from t.
+function plainRun(rb, D, { t0, tStop = Infinity, P = SLEEP_S, awake = .42 }) {
+  rb.sleep(-1, t0);
+  for (let k = 0; t0 + k * P < Math.min(tStop, D + 1); k++) rb.sleep(t0 + k * P + awake, Math.min(t0 + (k + 1) * P, tStop));
+  const countAt = t => t < t0 ? null : Math.floor((Math.min(t, tStop - 1e-6) - t0) / P);
+  clockRun(t => rb.count(countAt(t)), D, { tail: true });
+  const asleepAt = t => { if (t < t0 || t >= tStop) return null; const u = ((t - t0) % P) / P; return u * P > awake ? (u * P - awake) / (P - awake) : null; };
+  return { countAt, asleepAt };
+}
+// a grey tube with its plate (/rosout): a pipe a copy of every log line drops into
+function greyTube(p, { x0, x1, y, h = 70, name }) {
+  const g = G(p), r = h / 2;
+  mk('rect', { x: x0, y: y - r, width: x1 - x0, height: h, fill: '#e3e1dc' }, g);
+  const inside = G(g);
+  path(g, `M${x0} ${y - r}H${x1}M${x0} ${y + r}H${x1}`, { stroke: '#8d8a84', 'stroke-width': 6 });
+  mk('rect', { x: x0 + 14, y: y - r + 6, width: x1 - x0 - 28, height: 5, rx: 2.5, fill: '#fff', 'fill-opacity': .8 }, g);
+  [x0, x1].forEach(x => mk('ellipse', { cx: x, cy: y, rx: 11, ry: r, fill: '#6f6b66', stroke: '#8d8a84', 'stroke-width': 5 }, g));
+  const sign = G(g, { x: (x0 + x1) / 2, y: y - r - 62 });
+  path(sign, `M-50 22V${62 - 2}M50 22V${62 - 2}`, { stroke: '#6f6b66', 'stroke-width': 5 });
+  const sw = screensWidth(name, 30) + 40;
+  mk('rect', { x: -sw / 2, y: -26, width: sw, height: 52, rx: 11, fill: '#8d8a84', stroke: '#6f6b66', 'stroke-width': 4 }, sign);
+  T(sign, name, { y: 11, size: 30, weight: 700, fill: '#fff', anchor: 'middle', font: MONO });
+  return Object.assign(g, { inside, sign });
+}
+// a stamped log card: one real output line on paper, a small INFO stamp at its corner
+function logCard(p, line, { x, y, size = 24, o = 0 } = {}) {
+  const g = G(p, { x, y, o }), w = screensWidth(line, size) + 40, h = size * 2.3;
+  mk('rect', { x: -w / 2, y: -h / 2, width: w, height: h, rx: 8, fill: '#fffdf8', stroke: ROOMS.ink, 'stroke-width': 3 }, g);
+  T(g, line, { x: -w / 2 + 20, y: size * .36, size, fill: ROOMS.ink, font: MONO });
+  const at = str => { const k = line.indexOf(str); return [-w / 2 + 20 + screensWidth(line.slice(0, k), size), screensWidth(str, size)]; };
+  return Object.assign(g, { w, h, at, size });
+}
+
+/* ---------- the second half's world: ch04's rooms ---------- */
+// talker and listener (as cmd_listener) in their rooms; talker's tube /chatter and listener's /cmd, not meeting
+function pair(w, D, { tags = true } = {}) {
+  const L = { set: G(w), tube: G(w), hold: G(w), cast: G(w), top: G(w) };
+  rooms(L.set);
+  const tk = robot(L.cast, 'talker', { x: TK_X, y: FLOOR, s: ROB_S }).eyes(0, .6, .2).live(D);
+  const ls = robot(L.cast, 'listener', { x: LS_X, y: FLOOR, s: ROB_S, name: LIS_NAME }).eyes(0, -.6, .2).live(D);
+  if (tags) [tk, ls].forEach(r => put(r.tag, { o: 1, s: 1 }));
+  const bT = roomsTube(L.tube, { ...TUBE, x1: GAP[0], name: `/${PUB_TOPIC}` }), bL = roomsTube(L.tube, { ...TUBE, x0: GAP[1], name: `/${SUB_TOPIC}` });
+  [bT, bL].forEach(b => b.edges.forEach(e => put(e, { d: 1 })));
+  // the joint that closes the gap once both use the same name (hidden): its own ends and plate unseen
+  const joint = roomsTube(L.tube, { ...TUBE, x0: GAP[0] - 14, x1: GAP[1] + 14, name: '' });
+  joint.edges.forEach(e => put(e, { d: 1 })); put(joint.ends, { o: 0 }); put(joint.plate, { o: 0 }); put(joint.g, { o: 0 });
+  const bell = (side, x, who) => roomsBell(L.tube, side, { x, y: TUBE.y, h: TUBE.h, color: ROBOT[who].body, dark: ROBOT[who].dark, light: ROBOT[who].light });
+  const bellT = bell(-1, TUBE.x0, 'talker'), bellL = bell(1, TUBE.x1, 'listener');
+  return { L, tk, ls, bT, bL, joint, bellT, bellL };
+}
+// messages down talker's tube: message k leaves at te(k); those that reach the gap before `joinAt` fall out there
+function slipFlow(layer, D, { te, k0, k1, v, x0, x1, gapX, joinAt = Infinity, max = 14, y = TUBE.y }) {
+  const pool = [...Array(max)].map(() => roomsSlip(layer, { o: 0, y, s: .55 }));
+  clockRun(t => {
+    const on = new Set();
+    for (let k = k0; k <= k1; k++) {
+      const x = x0 + (t - te(k)) * v; if (x < x0) continue;
+      const lost = gapX < x1 && te(k) + (gapX - x0) / v < joinAt, end = lost ? gapX + 40 : x1;   // a gap inside the tube, reached before the join
+      if (x > end) continue;
+      const j = ((k % max) + max) % max, op = Math.min(1, (end - x) / (lost ? 70 : 40), (x - x0) / 20 + .3);
+      on.add(j); put(pool[j], { o: Math.max(0, op), x, y: lost && x > gapX - 20 ? y + (x - gapX + 20) * .6 : y });
+    }
+    pool.forEach((e, j) => { if (!on.has(j)) put(e, { o: 0, x: 0, y }); });
+  }, D, { tail: true });
+  return pool;
+}
+// the sticker that renames talker's door: a violet plate /cmd with a white edge, pasted at a slight angle
+function sticker(p, { x, y, o = 0 } = {}) {
+  const g = G(p, { x, y, o, r: -4 }), str = `/${NEW_NAME}`, w = Math.max(232, screensWidth(str, 34) + 60);
+  mk('rect', { x: -w / 2, y: -36, width: w, height: 72, rx: 12, fill: ROOMS.violet, stroke: '#fffdf8', 'stroke-width': 5 }, g);
+  path(g, `M${w / 2 - 26} -36L${w / 2} -10L${w / 2 - 26} -10Z`, { fill: ROOMS.violetLt, stroke: 'none' });   // a corner lifting
+  T(g, str, { y: 12, size: 34, weight: 700, fill: '#fff', anchor: 'middle', font: MONO });
+  return g;
+}
+// a code panel of one line (talker's or cmd_listener's), the topic's name boxed (hidden)
+const nameRow = (p, who, { x, y, w, o = 0 }) => {
+  const file = who === 'talker' ? 'talker' : 'cmd_listener', line = codeLine(file, who === 'talker' ? 'create_publisher' : 'create_subscription');
+  const cp = codePanel(p, [line], { x, y, w, size: 22, title: `${file}.py`, tint: ROBOT[who === 'talker' ? 'talker' : 'listener'].body, o });
+  return Object.assign(cp, { name: cp.box(0, `'${who === 'talker' ? PUB_TOPIC : SUB_TOPIC}'`) });
+};
+
+/* ---------- beats: [id, title, run(m, D), extra] ---------- */
+const BEATS = [
+  ['open', '兩件事', (m, D) => {
+    // talker, as chapter 4 left it: a node from the start (its tag, a node chip, its antenna flashing)
+    const p0 = panel(0), cam = camera(p0, D, { x: 640, y: 480, z: 1.2 }), w = cam.world;
+    cam.to({ x: 600, y: 490, z: 1.3 }, .2, m('plain', -.3), soft);   // a slow push while talker is introduced
+    const A = pair(w, D);
+    [A.ls, A.bL.g, A.bellL].forEach(e => put(e, { o: 0 }));   // talker alone: its tube runs off to the right
+    const chip = pill(A.L.top, 'node', null, { x: TK_X, y: 420, bg: '#fffdf8', ink: ROOMS.ink, line: ROOMS.ink, size: 28, point: 16 });
+    popIn(chip, .6); A.tk.flash(.6).face(.6, 'happy').hop(.7, 14).to(.4, 'wave', .35).to(1.8, 'rest', .5);
+    // the chapter's two jobs, side by side. ① a plain program (the green robot, no tag): how does it become a node?
+    const p = panel(m('plain', -.25)); put(p, { o: 0 }); tw(p, { o: 1 }, m('plain', -.25), .4);   // (made now, shown then)
+    clockRun(t => { const v = t < m('plain', -.3) ? 'none' : ''; if (p.style.display !== v) p.style.display = v; }, D, { tail: true });   // not drawn at all before (Firefox frame times)
+    const L1 = camera(p, D, { box: [24, 110, 760, 620], x: -1060, y: 560, z: 1 }), W1 = wing(L1.world, D);
+    const rb = counterBot(W1.L.cast, D, { x: -1110 }).live(D);
+    rb.eyes(.3, .8, -.3); plainRun(rb, D, { t0: m('plain', .4) });
+    const ask = robotSay(p, '?', { x: 400, y: 300, to: [330, 380], size: 46, o: 0 }); popIn(ask, m('plain', 1.6));
+    const toNode = pill(p, '一般的 Python 程式', null, { x: 404, y: 690, bg: '#fffdf8', ink: ROOMS.ink, line: ROBOT.counter.dark, size: 28 });
+    popIn(toNode, m('plain', .6));
+    const h1 = stepTag(p, 1, '一般程式 → node', { x: 60, y: 62, color: ROBOT.counter.dark });
+    popIn(h1, m('plain', .2));
+    // ② two nodes whose topics have different names: the tubes do not meet. Can they be joined without changing the code?
+    const R = camera(p, D, { box: [816, 110, 760, 620], x: 800, y: 540, z: .55 }), B = pair(R.world, D);
+    put(R.world, { o: 0 }); tw(R.world, { o: 1 }, m('remap', -.2), .5);
+    const gapL = pill(p, '接不上', null, { x: 1218, y: 690, bg: '#fffdf8', ink: ROOMS.ink, line: '#e0503f', size: 28 });
+    popIn(gapL, m('remap', 3));
+    slipFlow(B.bT.inside, D, { te: k => m('remap', .6) + k / RATE, k0: 0, k1: 60, v: 450, x0: B.bellT.mouth, x1: TUBE.x1, gapX: GAP[0] });
+    B.tk.eyes(m('remap', .6), .9, .2); B.ls.eyes(m('remap', 1), -.9, .2).face(m('remap', 3), 'flat');
+    const h2 = stepTag(p, 2, '不改程式，讓 topic 接上', { x: 852, y: 62, color: ROOMS.violet });
+    popIn(h2, m('remap', .2));
+    // the chapter does these two (這兩件事)
+    pulse(h1, m('two', .3), 1.08); pulse(h2, m('two', .7), 1.08);
+  }, { lead: false }],
+
+  ['plain', '一般的程式', (m, D) => {
+    const p = panel(0), cam = camera(p, D, PLAIN_VIEW), w = cam.world, W = wing(w, D);
+    const rb = counterBot(W.L.cast, D, { x: RX_HALL }).live(D);
+    // plain_counter.py, verbatim: main's loop
+    const code = codePanel(p, pick('plain_counter', ['def main', 'count = 0', 'while True', 'print(', 'count += 1', 'time.sleep']), { x: 40, y: 50, w: 460, size: 26, title: 'plain_counter.py', tint: ROBOT.counter.dark, o: 0 });
+    fadeIn(code, m('code', -.2), .4);
+    // it runs: a number (its chest), then a second's sleep (zzz), over and over, at the real pace (1 s)
+    const tC = m('ctrlc', .6), run = plainRun(rb, D, { t0: m('loop', -.3), tStop: tC });
+    zzz(W.L.top, D, [RX_HALL + 70, 470], run.asleepAt);
+    tw(code.row(2).bar, { o: 1 }, m('loop'), .3); tw(code.row(3).bar, { o: 1 }, m('loop', .5), .3);
+    tw(code.row(2).bar, { o: 0 }, m('sleep', -.2), .3); tw(code.row(3).bar, { o: 0 }, m('sleep', -.2), .3);
+    tw(code.row(5).bar, { o: 1 }, m('sleep'), .3); tw(code.row(5).bar, { o: 0 }, m('out', -.3), .3);
+    const sleepL = pill(p, `睡 ${SLEEP_STR} 秒`, null, { x: 0, y: code.row(5).y - 8, bg: '#fffdf8', ink: ROOMS.ink, line: ROBOT.counter.dark, size: 24, point: 12, side: 'left' });
+    put(sleepL, { x: code.x + code.w + 16 + sleepL.w / 2 }); popIn(sleepL, m('sleep', .5)); tw(sleepL, { o: 0 }, m('out', -.3), .3);
+    // a line a second in its terminal: the real output
+    const term = termPanel(p, PLAIN_LINES, { x: 530, y: 50, w: 640, rows: 6, size: 24, title: 'plain_counter', titleSize: 22, o: 0 });
+    fadeIn(term, m('out', -.3), .4);
+    clockRun(t => { const k = run.countAt(t); term.show(k == null ? 1 : 2 + k); }, D, { tail: true });
+    const perL = pill(p, '每秒一行', null, { x: 850, y: 360, bg: ROOMS.yellow, ink: ROOMS.ink, size: 26 });
+    popIn(perL, m('out', 1.2)); tw(perL, { o: 0 }, m('list', -.2), .3);
+    // ros2 node list: the roster by the ROS door is empty: it is not a ROS node
+    const rost = W.rost;
+    termAt(rost, CAPTURED.nodeListPlain, [[m('list', -.1), 0, true], [m('list', 1.1), 1]], D, { cps: 22 });
+    const lit = outline(W.L.top, rost, ROOMS.violet); tw(lit, { o: 1 }, m('list'), .3);
+    const emptyL = pill(W.L.top, '空的：它不是 ROS 的 node', null, { x: ROSTER.x + ROSTER.w / 2, y: 640, bg: '#fffdf8', ink: ROOMS.ink, line: '#e0503f', size: 26, point: 12, side: 'up' });
+    popIn(emptyL, m('list', 1.8));
+    rb.eyes(m('out', .2), .9, -.9).eyes(m('list', .2), 1, -.2);
+    // Ctrl-C: it slumps, its lights go out, and a long red Traceback spills from its terminal (the real lines)
+    dim([code, emptyL, lit], m('ctrlc', .2), .3);
+    const fall = tC + .1;
+    tw(rb, { r: 16 }, fall, .5, back); rb.sleep(fall, Infinity);
+    const TB = wrapCols(TRACE, 44), fs = screensFit(TB, 19, 448), lh = Math.round(fs * 1.45);
+    const sheet = G(p, { o: 0 }), sh = 26 + TB.length * lh;
+    const paper = mk('rect', { x: 530, y: term.y + term.h - 6, width: 480, height: 0, rx: 8, fill: '#fde3dc', stroke: '#e0503f', 'stroke-width': 4 }, sheet);
+    const rows = TB.map((l, i) => T(sheet, l, { x: 546, y: term.y + term.h + 14 + (i + .75) * lh, size: fs, font: MONO, fill: i ? '#7a2015' : '#c0321f', weight: i ? 500 : 700, o: 0 }));
+    put(paper, { a_height: 0 }); tw(sheet, { o: 1 }, fall, .2); tw(paper, { a_height: sh }, fall, .9, out);
+    rows.forEach((r, i) => tw(r, { o: 1 }, fall + .12 + .9 * i / TB.length, .2));
+    const ctrlL = pill(p, 'Ctrl C', null, { x: 330, y: 430, bg: ROOMS.ink, ink: '#fff', size: 28, font: MONO });
+    popIn(ctrlL, m('ctrlc'));
+  }, { lead: false }],
+
+  ['name', '身分', (m, D) => {
+    const p = panel(0), cam = camera(p, D, PLAIN_VIEW), w = cam.world, W = wing(w, D, { roster: NODE_LIST });
+    const rb = counterBot(W.L.cast, D, { x: RX_HALL }).live(D);
+    // counter_node.py, verbatim: the three lines that give it an identity
+    const code = codePanel(p, pick('counter_node', ['class Counter', 'def __init__', 'super().__init__', '⋮', 'def main', 'rclpy.init()', 'node = Counter()']),
+      { x: 760, y: 40, w: 800, size: 22, title: 'counter_node.py', tint: ROBOT.counter.dark, o: 0 });   // its foot clear of the ROS plate
+    fadeIn(code, m('n1', -.6), .4);
+    const one = pill(p, '① 身分', null, { x: 676, y: 66, bg: ROBOT.counter.dark, size: 28 });   // beside the panel's title
+    popIn(one, m('n1'));
+    rb.eyes(m('n1'), 1, -.6).face(m('n1', .3), 'o');
+    // rclpy.init(): it steps towards the ROS wing; a class that inherits Node; its name, counter_node: its tag
+    const [rInit, rCls, rName] = [5, 0, 2];
+    tw(code.row(rInit).bar, { o: 1 }, m('init'), .3); tw(code.box(rInit, 'rclpy.init()'), { o: 1 }, m('init', .2), .3);
+    tw(code.row(rCls).bar, { o: 1 }, m('cls'), .3); tw(code.box(rCls, 'Node'), { o: 1 }, m('cls', .4), .3);
+    tw(code.row(rName).bar, { o: 1 }, m('name'), .3); tw(code.box(rName, `'${NODE_NAME}'`), { o: 1 }, m('name', .2), .3);
+    rb.face(m('init'), 'smile').walk(m('init', .1), RX_DOOR, 230);
+    cam.to(DOOR_VIEW, m('init', .1), 2.6, soft);
+    popIn(rb.tag, m('name', .5));
+    rb.to(m('name', .2), 'tagR', .4).eyes(m('name', .2), 0, .9).face(m('name', .6), 'happy').to(m('name', 1.6), 'rest', .5).eyes(m('name', 1.6), .6, -.2);
+    // ros2 node list now lists it: /counter_node on the roster; it walks into its own room
+    termAt(W.rost, NODE_LIST, [[m('list', -.2), 0, true], [m('list', 1), 2]], D, { cps: 22 });
+    const lit = outline(W.L.top, W.rost, ROOMS.violet); tw(lit, { o: 1 }, m('list', .9), .3);
+    tw(W.rost.bar(1), { o: 1 }, m('list', 1.1), .3);
+    rb.walk(m('list', 2), RX_ROOM, 380);   // after the new line has been read: it passes the board on its way in
+    cam.to(NAME_VIEW, m('list', 1.9), 2.6, soft);
+    tw(one, { o: 0 }, m('list', .3), .3);
+  }, { lead: false }],
+
+  ['timer', 'timer 和 spin', (m, D) => {
+    const p = panel(0), cam = camera(p, D, ROOM_VIEW), w = cam.world, W = wing(w, D, { roster: NODE_LIST });
+    const rb = counterBot(W.L.cast, D, { x: RX_ROOM, tag: true }).live(D);
+    // no while loop and sleep of its own any more: plain_counter.py's two lines struck out
+    const old = codePanel(p, pick('plain_counter', ['while True', 'time.sleep']), { x: 760, y: 40, w: 800, size: 26, title: 'plain_counter.py', tint: ROBOT.counter.dark });
+    tw(old.strike(0), { o: 1 }, .9, .3); tw(old.strike(1), { o: 1 }, 1.4, .3); tw(old, { o: 0 }, m('ct', -.5), .4);
+    rb.to(.8, 'tiltL', .25).to(1.1, 'tiltR', .3).to(1.45, 'tiltL', .3).to(1.8, 'rest', .35);
+    // create_timer(1.0, on_timer): the alarm clock on its table, every second; spin, the patrol ring, calls on_timer
+    const code = codePanel(p, pick('counter_node', ['create_timer', '⋮', 'def on_timer', "get_logger().info(f'count", 'self.count += 1', '⋮', 'rclpy.spin(node)']),
+      { x: 760, y: 40, w: 800, size: 24, title: 'counter_node.py', tint: ROBOT.counter.dark, o: 0 });
+    fadeIn(code, m('ct', -.4), .4);
+    tw(code.row(0).bar, { o: 1 }, m('ct'), .3); tw(code.box(0, TIMER_STR), { o: 1 }, m('ct', 1.4), .3);
+    put(W.table, { o: 0 }); popIn(W.table, m('ct', .3));
+    const timerL = pill(W.L.top, `timer：每 ${TIMER_STR} 秒`, null, { x: CLOCK_AT[0], y: 520, bg: ROBOT.counter.dark, size: 26, point: 12 });
+    popIn(timerL, m('ct', 1.6));
+    const loop = robotPatrol(W.L.hold, { ...RING, color: ROBOT.counter.dark, o: 0 });
+    tw(loop, { o: 1 }, m('spin'), .5);
+    tw(code.row(0).bar, { o: 0 }, m('spin'), .3); tw(code.row(6).bar, { o: 1 }, m('spin'), .3);
+    const spinL = pill(W.L.top, 'spin', null, { x: RING.x + RING.rx + 20, y: RING.y - RING.ry + 4, bg: ROBOT.counter.dark, size: 26 });
+    popIn(spinL, m('spin', .4));
+    // from 時間一到: the clock fills and rings; the ring's marker passes it then; on_timer runs, the count goes up and
+    // a line prints. Shown at half speed (a period of SHOWN s for the real TIMER_S), so the capture's lines (count = 0 to
+    // 4) last the beat; the ring itself goes round far faster
+    const tRun = m('spin', 3), SHOWN = 2 * TIMER_S, nCount = COUNTER_LINES.length - 2;
+    clockRun(t => {
+      if (t < m('ct', .3)) return W.clock.time(0, 0, 0);
+      if (t < tRun) return W.clock.time(clamp01((t - m('ct', .3)) / (tRun - m('ct', .3))), 0, 0);
+      const u = ((t - tRun) % SHOWN) / SHOWN, ring = u < .25 ? 1 - u / .25 : 0;
+      W.clock.time(u, ring, ring * 7 * Math.sin(t * 60));
+    }, D, { tail: true });
+    clockRun(t => loop.set(.62 + (t < tRun ? (t - m('spin')) / SHOWN : (t - tRun) / SHOWN)), D, { tail: true });   // at the clock as it rings
+    const countAt = t => t < tRun ? null : Math.min(nCount - 1, Math.floor((t - tRun) / SHOWN));
+    clockRun(t => rb.count(countAt(t)), D, { tail: true });
+    for (let k = 0; tRun + k * SHOWN < D && k < nCount; k++) rb.flash(tRun + k * SHOWN + .05);
+    if (tRun + nCount * SHOWN < D + HOLD) console.warn('timer: the capture runs out before the beat ends');
+    slowBadge(p, [[m('spin', .4), tRun - .35, null], [tRun, null, SHOWN / TIMER_S]], { xr: 1584, y: 852 });   // bottom right: clear of the captions (centred, at most 1180 wide)   // one badge, then the other: never both
+    const VX = ROOM_VIEW.x - 800;   // world to screen: the camera holds still
+    const call = curveArrow(p, [CLOCK_AT[0] - VX + 40, CLOCK_AT[1] - 60], [420, 300], [code.x - 8, code.row(2).y - 8], { color: ROBOT.counter.dark });
+    call.drawAt(tRun, .6);
+    tw(code.row(6).bar, { o: 0 }, tRun + .2, .3); tw(code.row(2).bar, { o: 1 }, tRun + .2, .3); tw(code.row(3).bar, { o: 1 }, tRun + .4, .3);
+    // every line of its output a second apart: the real timestamps, each line as its count comes
+    const lines = COUNTER_LINES;
+    const term = termPanel(p, lines, { x: 760, y: 372, w: 700, rows: lines.length, size: 21, title: NODE_NAME, titleSize: 22, o: 0 });
+    clockRun(t => { const k = countAt(t); term.show(k == null ? 2 : 3 + k); }, D, { tail: true });
+    fadeIn(term, m('out', -.4), .4);
+    tw(call, { o: 0 }, m('out', -.4), .3); dim([code], m('out', -.4), .6);
+    lines.slice(2).forEach((l, i) => { const t0 = Math.max(m('out', .4), tRun + i * SHOWN + .1); if (t0 > D - .3) return; const b = termBox(term, 2 + i, l, l.match(/\[(\d+\.\d+)\]/)[1]); tw(b, { o: 1 }, t0, .3); });
+    // every gap, rounded, from the capture: one second
+    const gapStr = [...new Set(GAPS.map(g => g.toFixed(2)))];
+    if (gapStr.length !== 1) throw new Error('timer: the gaps differ: ' + gapStr);
+    const gp = pill(p, `相鄰兩行差 ${gapStr[0]} 秒`, null, { x: term.x + term.w - 130, y: term.y + term.h + 34, bg: ROOMS.yellow, ink: ROOMS.ink, size: 26, point: 12, side: 'up', px: 60 });
+    popIn(gp, m('out', 1.4));
+  }, { lead: false }],
+
+  ['logger', 'get_logger', (m, D) => {
+    const p = panel(0), cam = camera(p, D, ROOM_VIEW), w = cam.world, W = wing(w, D, { roster: NODE_LIST, clock: true });
+    const rb = counterBot(W.L.cast, D, { x: RX_ROOM, tag: true }).live(D);
+    // one moment held while its words are looked at: the count it has just said (the capture's last line), the clock
+    // and the ring standing still and stepped back
+    const loop = robotPatrol(W.L.hold, { ...RING, color: ROBOT.counter.dark, o: .45 }), tq = m('quiet', 1);
+    const LAST = COUNTER_LINES.length - 1, NOW = +COUNTER_LINES[LAST].match(/count = (\d+)/)[1];
+    loop.set(.62); W.clock.time(.15, 0, 0); put(W.table, { o: .6 }); rb.count(NOW);
+    // print → get_logger().info: plain_counter.py's print struck, counter_node.py's line lit
+    const code = codePanel(p, [codeLine('plain_counter', 'print('), codeLine('counter_node', "get_logger().info(f'count")], { x: 40, y: 40, w: 720, size: 22, title: 'print → get_logger().info', tint: ROBOT.counter.dark });
+    tw(code.strike(0), { o: 1 }, .6, .3); tw(code.row(1).bar, { o: 1 }, 1, .3);
+    // each line it says becomes a stamped card: its level, its time, the node's name (the real line)
+    const line = COUNTER_LINES[LAST], card = logCard(p, line, { x: 1180, y: 430, size: 23 });
+    const fly = logCard(p, line, { x: 1180, y: 430, size: 23 });   // the copy that drops into /rosout
+    put(card, { o: 0, x: RX_ROOM - (ROOM_VIEW.x - 800) + 60, y: 560, s: .25 });
+    tw(card, { o: 1, x: 1180, y: 430, s: 1 }, m('line', -.4), .7, out);
+    const parts = [['[INFO]', '等級'], [line.match(/\[\d+\.\d+\]/)[0], '時間'], [`[${NODE_NAME}]`, 'node 的名字']];
+    const tags = parts.map(([str, word], i) => {
+      const [x0, wd] = card.at(str), pl = pill(p, word, null, { x: 1180 + x0 + wd / 2, y: 362, bg: ROBOT.counter.dark, size: 24, point: 12 });
+      const box = put(mk('rect', { x: 1180 + x0 - 4, y: 430 - card.size * .8, width: wd + 8, height: card.size * 1.4, rx: 5, fill: 'none', stroke: ROBOT.counter.dark, 'stroke-width': 3 }, p), { o: 0 });
+      popIn(pl, m('line', 1.6 + 1.1 * i)); tw(box, { o: 1 }, m('line', 1.6 + 1.1 * i), .3);
+      return [pl, box];
+    });
+    rb.eyes(m('line'), 1, -.3).to(m('line', -.3), 'reachR', .4).to(m('line', 1.2), 'rest', .5);
+    const term = termPanel(p, COUNTER_LINES.map(shortTs), { x: 40, y: 196, w: 720, rows: 4, size: 22, title: NODE_NAME, titleSize: 22, o: 0 });
+    term.show(LAST + 1); fadeIn(term, .8, .4);
+    // these go to a topic called /rosout too: a copy drops into the grey tube; the real echo shows it (name, msg)
+    const tube = greyTube(W.L.mid, { x0: 1180, x1: 1700, y: 640, name: '/rosout' });
+    put(tube, { o: 0 }); tw(tube, { o: 1 }, m('rosout', -.4), .4);
+    tags.forEach(([pl, box]) => { tw(pl, { o: 0 }, m('rosout', -.4), .3); tw(box, { o: 0 }, m('rosout', -.4), .3); });
+    tw(fly, { o: 1 }, m('rosout', .1), .1); tw(fly, { y: 640, s: .35, x: 1150 }, m('rosout', .2), .8, io);
+    tw(fly, { x: 1530 }, m('rosout', 1), 1.8, lin); tw(fly, { o: 0 }, m('rosout', 2.5), .3);   // down the tube, out of sight
+    const echo = termPanel(p, ROSOUT, { x: 860, y: 40, w: 700, rows: ROSOUT.length, size: 18, title: 'Terminal', o: 0 });
+    echo.show(ROSOUT.length); fadeIn(echo, m('rosout', 1.2), .4);
+    tw(card, { y: 470, s: .85 }, m('rosout', 1.2), .4);   // under the echo
+    ['level:', 'name:', 'msg:'].forEach((k, i) => { const r = ROSOUT.findIndex(l => l.startsWith(k)); tw(echo.bar(r), { o: 1 }, m('rosout', 2.2 + .4 * i), .3); });
+    // Ctrl-C: main catches it, so it ends quietly: its light goes out, no Traceback
+    const main = codePanel(p, pick('counter_node', ['except (KeyboardInterrupt', 'pass']), { x: 40, y: 40, w: 720, size: 22, title: 'counter_node.py · main', tint: ROBOT.counter.dark, o: 0 });
+    tw(code, { o: 0 }, m('quiet', -.3), .3); fadeIn(main, m('quiet', -.2), .3); tw(main.row(0).bar, { o: 1 }, m('quiet', .4), .3);
+    dim([echo, card, tube], m('quiet', -.3), .25);
+    rb.sleep(tq + .2, Infinity); tw(loop, { o: .2 }, tq, .4);
+    const quietL = pill(p, 'Ctrl C：安靜結束，沒有 Traceback', null, { x: 400, y: 400, bg: '#fffdf8', ink: ROOMS.ink, line: '#3f8a4d', size: 26 });
+    popIn(quietL, m('quiet', 2.2));
+  }, { lead: false }],
+
+  ['why', '為什麼要 spin', (m, D) => {
+    // left: spin goes round and serves each thing as it comes; right: a node that sleeps, its inbox piling up
+    const p = panel(0);
+    const pane = (bx, x0) => camera(p, D, { box: [bx, 96, 768, 640], x: x0 + 384, y: 520, z: 1 });
+    const A = pane(16, 0), B = pane(816, 2000);
+    const side = (w, x0, tint, dk) => {
+      mk('rect', { x: x0 - 20, y: 0, width: 820, height: FLOOR, fill: tint }, w);
+      mk('rect', { x: x0 - 20, y: FLOOR - 24, width: 820, height: 24, fill: dk }, w);
+      mk('rect', { x: x0 - 20, y: FLOOR, width: 820, height: 200, fill: ROOMS.floorC }, w);
+    };
+    side(A.world, 0, WING.room, WING.roomDk); side(B.world, 2000, WING.room, WING.roomDk);
+    const things = (w, x0) => {
+      const c1 = roomsClock(w, { x: x0 + 110, y: 330, s: 1 }), c2 = roomsClock(w, { x: x0 + 660, y: 330, s: 1 });
+      const box = roomsInbox(w, { x: x0 + 470, y: 760, n: 10, w: 220 });
+      const win = G(w, { x: x0 + 110, y: 600 });   // the request window: a hatch in the wall with a slip waiting
+      mk('rect', { x: -70, y: -60, width: 140, height: 110, rx: 8, fill: '#8f6a45' }, win);
+      mk('rect', { x: -56, y: -46, width: 112, height: 82, rx: 4, fill: '#3a2e38' }, win);
+      const req = roomsSlip(win, { type: '請求', x: 0, y: -4, s: .7 });
+      return { c1, c2, box, win, req };
+    };
+    const a = things(A.world, 0), b = things(B.world, 2000);
+    const ra = counterBot(A.world, D, { x: 384, y: 770, s: .72, tag: true }).live(D), rbb = counterBot(B.world, D, { x: 2384, y: 770, s: .72, tag: true }).live(D);
+    const labels = (w, x0, t0) => [['timer', x0 + 110, 250], ['timer', x0 + 660, 250], ['訊息', x0 + 580, 560], ['請求', x0 + 110, 500]]
+      .map(([s, x, y], i) => { const l = pill(w, s, null, { x, y, bg: '#fffdf8', ink: ROOMS.ink, line: ROOMS.ink, size: 24 }); popIn(l, t0 + .5 * i); return l; });
+    labels(A.world, 0, m('busy', 2.2));
+    const ttlA = pill(p, 'spin：一件一件處理', null, { x: 400, y: 56, bg: ROBOT.counter.dark, size: 28 }); popIn(ttlA, m('spin'));
+    // spin goes round: its ring passes the clocks, the inbox and the window; whatever is due, it serves
+    const loop = robotPatrol(A.world, { x: 384, y: 560, rx: 300, ry: 190, color: ROBOT.counter.dark, o: 0 });
+    tw(loop, { o: 1 }, m('spin', -.3), .4);
+    const tS = m('spin'), PER = 4;
+    clockRun(t => loop.set(t < tS ? .78 : .78 + (t - tS) / PER), D, { tail: true });
+    const cardsA = [0, 1, 2].map(() => a.box.card(a.box.slips));
+    cardsA.forEach((c, i) => { const [x, y] = a.box.slot(9 - i), tt = tS + PER * (1.42 - .78) + i * PER; put(c, { o: 1, x, y }); tw(c, { x: 400, y: 640 }, tt, .5); tw(c, { o: 0 }, tt + .35, .2); });
+    [a.c1, a.c2].forEach((c, i) => clockRun(t => { const u = ((t + i * .5) % 2) / 2; c.time(u, u < .2 ? 1 - u / .2 : 0, 0); }, D, { tail: true }));
+    ra.eyes(m('spin'), .4, .3).face(m('spin', 1), 'happy');
+    // a node that sleeps (time.sleep): it can do nothing; the clocks ring unheard, messages queue and pile up
+    const ttlB = pill(p, 'sleep：睡著什麼都不能做', null, { x: 1200, y: 56, bg: '#6d675c', size: 28 }); popIn(ttlB, m('block'));
+    put(B.world, { o: .25 }); tw(B.world, { o: 1 }, m('block', -.3), .4);
+    rbb.sleep(-1, Infinity);
+    zzz(B.world, D, [2384 + 60, 470], t => (t % 1.6) / 1.6);
+    [b.c1, b.c2].forEach(c => clockRun(t => { const u = t % 1; c.time(1, 1, 7 * Math.sin(t * 50) * (u < .5 ? 1 : 0)); }, D, { tail: true }));
+    const tP = m('pile', -2.2), N = 26, cardsB = [...Array(N)].map(() => b.box.card(b.box.slips));
+    clockRun(t => cardsB.forEach((c, j) => {
+      const ta = tP + j * .2; if (t < ta) return put(c, { o: 0, x: 0, y: 0 });
+      const q = clamp01((t - ta) / .3), [sx, sy] = j < 10 ? b.box.slot(9 - j) : [2000 + 490 + ((j - 10) % 6) * 34 + 16 * Math.floor((j - 10) / 6), 730 - 40 - 40 * Math.floor((j - 10) / 6)];
+      put(c, { o: 1, x: 2000 + 720 + (sx - 2720) * q, y: 600 + (sy - 600) * q, r: j < 10 ? 0 : -12 + ((j * 7) % 5) * 6 });
+    }), D, { tail: true });
+    const pileL = pill(B.world, '只能排隊', null, { x: 2590, y: 470, bg: '#fffdf8', ink: ROOMS.ink, line: '#e0503f', size: 26, point: 12 });
+    popIn(pileL, m('pile', .4));
+    labels(B.world, 2000, m('block', .4)).forEach((l, i) => tw(l, { o: i === 2 ? 0 : .55 }, m('pile', -.5), .3));   // 訊息 gives way to the pile
+    slowBadge(p, [[m('spin', -.3), null, null]], { xr: 1584, y: 852 });
+  }, { lead: false }],
+
+  ['q1', '小測驗', (m, D) => {
+    const p = panel(0), cam = camera(p, D, PLAIN_VIEW), w = cam.world, W = wing(w, D);
+    put(W.rost, { o: 0, y: 60 });   // the roster is the answer: it shows on a right answer, 60 lower than in plain so the
+    // answered card stays clear of it whatever the fonts (Latin in DejaVu Sans made both Chinese lines wrap)
+    const rb = counterBot(W.L.cast, D, { x: RX_HALL }).live(D), run = plainRun(rb, D, { t0: .3 });
+    zzz(W.L.top, D, [RX_HALL + 70, 470], run.asleepAt);
+    const code = codePanel(p, pick('plain_counter', ['def main', 'count = 0', 'while True', 'print(', 'count += 1', 'time.sleep']), { x: 40, y: 50, w: 520, size: 26, title: 'plain_counter.py', tint: ROBOT.counter.dark });
+    S.q1 = { rost: W.rost, rb, code };
+  }, { lead: false, ask: done => quiz(Q1_CARD, [{
+    id: 'c-node-list',
+    prompt: [bi(`${PLAIN} 正在執行，另一個終端機打 ros2 node list，會看到什麼？`, `${PLAIN} is running. In another terminal you type ros2 node list. What do you see?`)],
+    build: choice(Q1_OPTS.map((o, i) => [bi(o, Q1_OPTS_EN[i])]), 0, Q1_WHY, [null, Q1_WRONG[1], Q1_WRONG[2]],
+      () => { const { rost } = S.q1; rost.show(1); fx(rost, { o: 1 }, .1, .4); }),   // no pulseFx: it scales about the layer's origin, so the far-off roster jumped aside
+  }], done) }],
+
+  ['mismatch', '接不上', (m, D) => {
+    const p = panel(0), cam = camera(p, D, { x: 800, y: 450, z: 1 }), w = cam.world, W = pair(w, D, { tags: false }), { L, tk, ls, bT, bL, bellT } = W;
+    // cmd_listener: a node that subscribes to cmd. Its tag, its line, its tube's plate /cmd; its terminal: start
+    popIn(ls.tag, m('lis', .1)); ls.to(m('lis'), 'tagL', .4).eyes(m('lis'), 0, .9).to(m('lis', 1.4), 'rest', .5).eyes(m('lis', 1.4), -.6, -.3);
+    const codeL = nameRow(p, 'listener', { x: COLS.right.x, y: ROW2, w: COLS.right.w });
+    fadeIn(codeL, m('lis', -.3)); tw(codeL.name, { o: 1 }, m('lis', 2.2), .3);
+    tw(bL.sign.short.glow, { o: 1 }, m('lis', 2.4), .4); tw(bL.sign.short.glow, { o: 0 }, m('tlk', -.3), .4);
+    const termL = termPanel(p, CAPTURED.cmdListenerPlain.map(shortTs), { x: COLS.right.x, y: ROW1, w: COLS.right.w, rows: 3, size: 20, title: LIS_NAME, titleSize: 22, o: 0 });
+    termL.show(2); fadeIn(termL, m('lis', .4));
+    // talker, run as it is, sends to chatter: its tag, its line, /chatter; its messages go down its tube
+    popIn(tk.tag, m('tlk', .1)); tk.to(m('tlk'), 'tagR', .4).eyes(m('tlk'), 0, .9).to(m('tlk', 1.4), 'rest', .5).eyes(m('tlk', 1.4), .7, .2);
+    const codeT = nameRow(p, 'talker', { x: COLS.left.x, y: ROW2, w: COLS.left.w });
+    fadeIn(codeT, m('tlk', -.3)); tw(codeT.name, { o: 1 }, m('tlk', 1.6), .3);
+    tw(bT.sign.short.glow, { o: 1 }, m('tlk', 1.8), .4); tw(bT.sign.short.glow, { o: 0 }, m('gap', 1.5), .4);
+    const T0 = m('tlk', .6), lines = CAPTURED.talkerPlain.map(shortTs);
+    const termT = termPanel(p, lines, { x: COLS.left.x, y: ROW1, w: COLS.left.w, rows: 3, size: 20, title: 'talker', titleSize: 22, o: 0 });
+    fadeIn(termT, m('tlk', -.1));
+    clockRun(t => termT.show(t < T0 ? 1 : 2 + Math.floor((t - T0) * RATE)), D, { tail: true });
+    slipFlow(bT.inside, D, { te: k => T0 + k / RATE, k0: 0, k1: 120, v: 450, x0: bellT.mouth, x1: TUBE.x1, gapX: GAP[0] });
+    slowBadge(p, [[T0, null, 10 / RATE]], { xr: 1584, y: 852 });
+    // both are there, but the two channels are not joined; cmd_listener prints nothing
+    const gapL = pill(L.top, '沒接在一起', null, { x: 990, y: 546, bg: '#fffdf8', ink: ROOMS.ink, line: '#e0503f', size: 26, point: 12, px: (GAP[0] + GAP[1]) / 2 - 990 });
+    popIn(gapL, m('gap', 1.2));
+    tk.eyes(m('gap'), .9, .3); ls.eyes(m('gap', .2), -.9, .3);
+    const wait = robotSay(L.top, '…', { x: 1290, y: 420, to: [1350, 470], size: 40, o: 0 });
+    popIn(wait, m('quiet', .4)); ls.face(m('quiet', .3), 'flat').to(m('quiet', .3), 'tiltL', .5);
+    const litL = outline(p, termL, ROBOT.listener.body); tw(litL, { o: 1 }, m('quiet'), .3); tw(termL.bar(1), { o: 1 }, m('quiet', .3), .3);
+    // ros2 topic info /cmd: Publisher count 0, nobody sends here
+    const INFO = CAPTURED.infoCmdPlain;
+    tw(codeL, { o: 0 }, m('info', -.5), .3); tw(litL, { o: 0 }, m('info', -.5), .3);
+    const info = termPanel(p, INFO, { x: COLS.right.x, y: ROW2 - 20, w: COLS.right.w, rows: 4, size: 22, title: 'Terminal', o: 0 });
+    info.show(INFO.length); fadeIn(info, m('info', -.3), .4);
+    const r0 = INFO.findIndex(l => l.startsWith('Publisher count')), b0 = termBox(info, r0, INFO[r0], INFO[r0], { stroke: '#e0503f' });
+    tw(b0, { o: 1 }, m('info', 2.6), .3);
+    const zeroL = pill(p, '沒有人送到這裡', null, { x: 1360, y: info.y + 44 + (r0 + .5) * info.lineH, bg: '#fffdf8', ink: ROOMS.ink, line: '#e0503f', size: 24, point: 12, side: 'left' });
+    put(zeroL, { x: COLS.right.x + screensWidth(INFO[r0], info.size) + 46 + zeroL.w / 2 }); popIn(zeroL, m('info', 3.6));
+  }, { lead: false }],
+
+  ['remap', '換門牌', (m, D) => {
+    const p = panel(0), cam = camera(p, D, { x: 800, y: 450, z: 1 }), w = cam.world, W = pair(w, D), { L, tk, ls, bT, bL, joint, bellT, bellL } = W;
+    // talker, run again: --ros-args, then -r chatter:=cmd, typed after its name (the real command)
+    const lines = CAPTURED.talkerRemap.map(shortTs), cmd = lines[0];
+    const termT = termPanel(p, lines, { x: COLS.left.x, y: ROW1, w: COLS.left.w, rows: 4, size: 22, title: 'talker', titleSize: 22 });
+    const iA = cmd.indexOf(ROS_ARGS) + ROS_ARGS.length, tA = m('args', .2), tR = m('r', .9);
+    const typed = t => t < .5 ? 2 : t < tA ? 2 + (iA - 2) * (t - .5) / (tA - .5) : t < m('r', -.3) ? iA : Math.min(cmd.length, iA + (cmd.length - iA) * (t - m('r', -.3)) / (tR - m('r', -.3)));
+    const tSend = m('flow', .2) - HEARD_FIRST / RATE - (GAP[0] - bellT.mouth) / 450, te = k => tSend + k / RATE;
+    if (tSend < m('r', 1)) console.warn('remap: talker would start before its command is typed');
+    clockRun(t => termT.show(t < tR ? 0 : t < tSend ? 1 : 2 + Math.floor((t - tSend) * RATE), t < tR ? typed(t) : 0), D, { tail: true });
+    const bArgs = termBox(termT, 0, cmd, ROS_ARGS), bR = termBox(termT, 0, cmd, `${DASH_R} ${RULE}`, { stroke: ROOMS.violetLt });
+    tw(bArgs, { o: 1 }, m('args', .3), .3); tw(bR, { o: 1 }, tR, .3); dim([bArgs, bR], tSend - .3, 0, .3);   // gone as the output scrolls the command away
+    // like a new plate on talker's door: a /cmd sticker flies from the command onto /chatter
+    const sk = sticker(L.top, { x: COLS.left.x + 14 + screensWidth(cmd.slice(0, cmd.indexOf(RULE)), termT.size) + 80, y: ROW1 + 60 });
+    put(sk, { s: .5 }); tw(sk, { o: 1 }, m('sign'), .2); tw(sk, { x: 800, y: TUBE.y - TUBE.h / 2 - 92, s: 1 }, m('sign', .1), .8, io);
+    pulse(sk, m('sign', 1), 1.1);
+    // the code still says 'chatter'
+    const codeT = nameRow(p, 'talker', { x: COLS.left.x, y: ROW2, w: COLS.left.w });
+    fadeIn(codeT, m('sign', 1.6)); tw(codeT.name, { o: 1 }, m('sign', 2.4), .3);
+    const stillL = pill(p, `程式裡還是 ${PUB_TOPIC}`, null, { x: 390, y: ROW2 + 136, bg: '#fffdf8', ink: ROOMS.ink, line: ROBOT.talker.body, size: 24, point: 12, side: 'up' });
+    popIn(stillL, m('sign', 3)); tw(stillL, { o: 0 }, m('heard', -.4), .3);
+    // what goes out is cmd: the tubes join (the ones sent before both find each other are lost: the first heard is 15)
+    const tJoin = te(HEARD_FIRST) + (GAP[0] - bellT.mouth) / 450 - .2;
+    tw(joint.g, { o: 1 }, tJoin - .3, .3);
+    slipFlow(bT.inside, D, { te, k0: 0, k1: 120, v: 450, x0: bellT.mouth, x1: bellL.mouth, gapX: GAP[0], joinAt: tJoin });
+    slowBadge(p, [[tSend, null, 10 / RATE]], { xr: 1584, y: 852 });
+    tk.eyes(m('flow'), .9, .3).face(m('flow', .4), 'happy');
+    // cmd_listener prints heard: the real lines, from hello world 15
+    const termL = termPanel(p, HEARD.map(shortTs), { x: COLS.right.x, y: ROW1, w: COLS.right.w, rows: 4, size: 20, title: LIS_NAME, titleSize: 22 });
+    const arrive = n => te(n) + (bellL.mouth - bellT.mouth) / 450;
+    clockRun(t => { let got = 0; for (let n = HEARD_FIRST; arrive(n) <= t && got < HEARD.length - 2; n++) got++; termL.show(2 + got); }, D, { tail: true });
+    ls.eyes(arrive(HEARD_FIRST) - .4, -.8, .3).face(arrive(HEARD_FIRST), 'happy').hop(arrive(HEARD_FIRST), 12).flash(arrive(HEARD_FIRST));
+    const firstL = pill(p, `第一則：hello world ${HEARD_FIRST}`, null, { x: 1210, y: ROW2 + 20, bg: ROOMS.yellow, ink: ROOMS.ink, size: 24, point: 12, side: 'up' });
+    popIn(firstL, arrive(HEARD_FIRST) + .3); tw(firstL, { o: 0 }, m('info', -.5), .3);   // as that line prints
+    // topic info /cmd again: Publisher count 1
+    const INFO = CAPTURED.infoCmdRemap;
+    const info = termPanel(p, INFO, { x: COLS.right.x, y: ROW2 - 20, w: COLS.right.w, rows: 4, size: 22, title: 'Terminal', o: 0 });
+    info.show(INFO.length); fadeIn(info, m('info', -.3), .4);
+    const r1 = INFO.findIndex(l => l.startsWith('Publisher count')), b1 = termBox(info, r1, INFO[r1], INFO[r1], { stroke: '#5fd27a' });
+    tw(b1, { o: 1 }, m('info', 2), .3);
+  }, { lead: false }],
+
+  ['rule', '冒號等於', (m, D) => {
+    const p = panel(0);
+    // the rule, large: --ros-args -r chatter:=cmd; left of := the name in the code, right of it the new name
+    const full = `${ROS_ARGS} ${DASH_R} ${RULE}`, fs = 62, x0 = 800 - screensWidth(full, fs) / 2;
+    mk('rect', { x: x0 - 40, y: 110, width: screensWidth(full, fs) + 80, height: 130, rx: 18, fill: SCREENS.slate }, p);
+    const t = T(p, '', { x: x0, y: 196, size: fs, font: MONO, fill: SCREENS.ink });
+    [[`${ROS_ARGS} ${DASH_R} `, SCREENS.dim], [OLD_NAME, '#f8b77f'], [':=', SCREENS.ink], [NEW_NAME, ROOMS.violetLt]].forEach(([s, c]) => { const ts = mk('tspan', { fill: c }, t); ts.textContent = s; });
+    const at = s => x0 + screensWidth(full.slice(0, full.lastIndexOf(s)), fs) + screensWidth(s, fs) / 2;
+    const oldL = pill(p, '程式裡原本的名字', null, { x: at(OLD_NAME), y: 316, bg: '#fffdf8', ink: ROOMS.ink, line: ROBOT.talker.body, size: 28, point: 14, side: 'up' });
+    const newL = pill(p, '要換成的名字', null, { x: at(NEW_NAME), y: 316, bg: '#fffdf8', ink: ROOMS.ink, line: ROOMS.violet, size: 28, point: 14, side: 'up' });
+    popIn(oldL, m('old', .4)); popIn(newL, m('new', .3));
+    const hiO = put(mk('rect', { x: at(OLD_NAME) - screensWidth(OLD_NAME, fs) / 2 - 8, y: 140, width: screensWidth(OLD_NAME, fs) + 16, height: 76, rx: 10, fill: 'none', stroke: ROBOT.talker.body, 'stroke-width': 5 }, p), { o: 0 });
+    const hiN = put(mk('rect', { x: at(NEW_NAME) - screensWidth(NEW_NAME, fs) / 2 - 8, y: 140, width: screensWidth(NEW_NAME, fs) + 16, height: 76, rx: 10, fill: 'none', stroke: ROOMS.violet, 'stroke-width': 5 }, p), { o: 0 });
+    tw(hiO, { o: 1 }, m('old', .2), .3); tw(hiN, { o: 1 }, m('new'), .3);
+    // the name on the left is the one in talker's code: its line, 'chatter' boxed, an arrow up to the rule's chatter
+    const src = nameRow(p, 'talker', { x: 410, y: 400, w: 780 });
+    fadeIn(src, m('old', 1.6), .4); tw(src.name, { o: 1 }, m('old', 2.2), .3);
+    const nb = { x: +src.name.getAttribute('x'), y: +src.name.getAttribute('y') }, lx = at(OLD_NAME) - screensWidth(OLD_NAME, fs) / 2 - 2;
+    const up = curveArrow(p, [nb.x + 10, nb.y - 4], [lx - 100, 360], [lx, 222], { color: ROBOT.talker.body });   // round the left of the pill under the rule
+    up.drawAt(m('old', 2.6), .6); pulse(hiO, m('old', 3.4), 1.08);
+    dim([src, up], m('new', -.3), .3); dim([src, up], m('reuse', -.3), 0, .3);
+    // the same program, not a line changed, joined to different places: talker run as it is and run with -r
+    const rig = (x, cmdLine, name, t0) => {
+      const g = G(p, { o: 0 });
+      const tp = termPanel(g, [cmdLine], { x: x - 40, y: 412, w: 700, rows: 1, size: 20, title: 'talker' }); tp.show(1);
+      const tube = roomsTube(g, { x0: x + 130, x1: x + 640, y: 650, h: 64, name }); tube.edges.forEach(e => put(e, { d: 1 }));
+      roomsBell(g, -1, { x: x + 130, y: 650, h: 64, color: ROBOT.talker.body, dark: ROBOT.talker.dark, light: ROBOT.talker.light });
+      robot(g, 'talker', { x: x + 20, y: 745, s: .55 }).live(D).flash(t0 + .5).face(t0 + .5, 'happy');
+      tw(g, { o: 1 }, t0, .4);
+      slipFlow(tube.inside, D, { te: k => t0 + .5 + k / RATE, k0: 0, k1: 50, v: 300, x0: x + 130 - 52, x1: x + 640, gapX: 1e9, y: 650 });
+      return g;
+    };
+    rig(70, CAPTURED.talkerPlain[0], `/${PUB_TOPIC}`, m('reuse', .2));
+    rig(870, REMAP_CMD, `/${NEW_NAME}`, m('reuse', .8));
+    const same = pill(p, '同一支 talker.py，一行都不用改', null, { x: 800, y: 376, bg: ROOMS.yellow, ink: ROOMS.ink, size: 26 });
+    popIn(same, m('reuse', 1.8));
+  }, { lead: false }],
+
+  ['q2', '小測驗', (m, D) => {
+    const p = panel(0), cam = camera(p, D, { x: 800, y: 450, z: 1 }), w = cam.world, W = pair(w, D);
+    W.tk.eyes(.4, .9, -.2); W.ls.eyes(.4, -.9, -.2).to(.4, 'tiltL', .5);
+    const sk = sticker(W.L.top, { x: 800, y: TUBE.y - TUBE.h / 2 - 92, o: 0 });
+    S.q2 = { sk, joint: W.joint, ls: W.ls, tk: W.tk, plateT: W.bT.sign, plateL: W.bL.sign };
+  }, { lead: false, ask: done => quiz(Q2_CARD, [{
+    id: 'c-remap', prompt: [bi(`要讓 ${LIS_NAME} 收到 talker 的訊息，talker 要怎麼執行？`, `How should talker be run so that ${LIS_NAME} receives its messages?`)],
+    build: choice(Q2_OPTS.map(o => [o]), Q2_RIGHT, Q2_WHY, Q2_OPTS.map((o, i) => i === Q2_RIGHT ? null : Q2_WRONG[i]),
+      () => { const { sk, joint } = S.q2; fx(sk, { o: 1 }, .1, .3); pulseFx(sk, 1.15); fx(joint.g, { o: 1 }, .5, .4); }),
+  }], done) }],
+
+  ['wrap', '整理', (m, D) => {
+    const p = panel(0);
+    const cells = [[24, 30], [812, 30], [24, 396], [812, 396]], CW = 764, CH = 346;
+    const box = ([x, y]) => { const g = G(p, { o: 0 }); mk('rect', { x, y, width: CW, height: CH, rx: 18, fill: '#fffdf8', stroke: '#e0d8c6', 'stroke-width': 3 }, g); return g; };
+    const gs = cells.map(box);
+    // 1: a plain program becomes a node: rclpy.init(), inherit Node, a name: the robot with its tag, on the roster
+    { const [x, y] = cells[0], g = gs[0];
+      counterBot(g, D, { x: x + 130, y: y + CH - 16, s: .62, tag: true }).live(D).count(0);
+      const r = termPanel(g, NODE_LIST, { x: x + 280, y: y + 110, w: 440, rows: 2, size: 26, title: 'ROS 的名冊', titleSize: 22 }); r.show(2);
+      tw(r.bar(1), { o: 1 }, m('w1', 2), .3); }
+    // 2: timer and spin instead of while and sleep
+    { const [x, y] = cells[1], g = gs[1];
+      const ck = roomsClock(g, { x: x + 150, y: y + 220, s: 1.3 });
+      const lp = robotPatrol(g, { x: x + 470, y: y + 240, rx: 210, ry: 70, color: ROBOT.counter.dark });
+      clockRun(t => { const u = Math.max(0, t - m('w2')) / 2, f = u % 1, ring = t > m('w2') && f < .25 ? 1 - f / .25 : 0; ck.time(t < m('w2') ? .7 : f, ring, ring * 6 * Math.sin(t * 60)); lp.set(.3 + u); }, D, { tail: true });
+      T(g, 'spin', { x: x + 470, y: y + 252, size: 34, weight: 800, fill: ROBOT.counter.dark, anchor: 'middle', font: MONO }); }
+    // 3: get_logger().info instead of print: the stamped line, and /rosout
+    { const [x, y] = cells[2], g = gs[2];
+      logCard(g, shortTs(COUNTER_LINES[2]), { x: x + CW / 2, y: y + 128, size: 24, o: 1 });
+      const cp = logCard(g, shortTs(COUNTER_LINES[2]), { x: x + CW / 2, y: y + 128, size: 24 });
+      tw(cp, { o: 1 }, m('w3', 1), .1); tw(cp, { y: y + 282, s: .3, x: x + 200 }, m('w3', 1.1), .7); tw(cp, { x: x + CW - 120 }, m('w3', 1.8), 1.4, lin); tw(cp, { o: 0 }, m('w3', 3), .3);
+      greyTube(g, { x0: x + 140, x1: x + CW - 60, y: y + 280, h: 54, name: '/rosout' }); }
+    // 4: topics that do not meet: --ros-args -r, the old name to the new
+    { const [x, y] = cells[3], g = gs[3];
+      const tp = termPanel(g, [REMAP_CMD], { x: x + 30, y: y + 68, w: CW - 60, rows: 1, size: 22, title: 'talker' }); tp.show(1);
+      const tube = roomsTube(g, { x0: x + 120, x1: x + CW - 60, y: y + 312, h: 50, name: `/${PUB_TOPIC}`, plateX: x + CW / 2 }); tube.edges.forEach(e => put(e, { d: 1 }));
+      const sk = sticker(g, { x: x + CW / 2, y: y + 312 - 25 - 92 }); popIn(sk, m('w4', 1.2)); }
+    const words = [['一般程式 → node：init、Node、名字', ROBOT.counter.dark], ['timer＋spin 取代 while＋sleep', ROBOT.counter.dark],
+      ['get_logger().info 取代 print', ROBOT.counter.dark], [`接不上：${ROS_ARGS} ${DASH_R} 舊:=新`, ROOMS.violet]];
+    ['w1', 'w2', 'w3', 'w4'].forEach((k, i) => {
+      const [x, y] = cells[i]; tw(gs[i], { o: 1 }, m(k, -.1), .4);
+      const tag = stepTag(p, i + 1, words[i][0], { x: x + 48, y: y + 48, color: words[i][1], size: 28 }); popIn(tag, m(k, .1));
+    });
+  }, { lead: false }],
+
+  ['final1', '本章練習', () => { panel(0); }, { ask: done => quiz(SCREEN, PRACTICE, done, bi('本章練習', 'Chapter practice')) }],
+  ['finish', '完成', () => { panel(0); }, { ask: finishCard }],
+].map(([id, title, run, extra]) => ({ id, title, run, ...extra }));
+
+/* ---------- questions: every option and every explanation from the sources ---------- */
+// Card texts are bi(Chinese, English): the card shows the English with English captions on (C). English: a draft.
+const PLAIN = 'plain_counter';
+// q1: what ros2 node list shows while plain_counter runs: nothing (the capture has the command line only)
+const Q1_CARD = { x: 580, y: 24, w: 800, cls: 'side', maxH: 470 };   // between the code panel (right edge 560) and the ROS door sign (x 1390): answered, it stays above the roster (y 400), the answer
+const Q1_OPTS = ['什麼都沒有', `/${PLAIN}`, NODE_LIST[1]], Q1_OPTS_EN = ['Nothing', `/${PLAIN}`, NODE_LIST[1]];
+const Q1_WHY = bi(`什麼都沒有：${PLAIN} 沒有呼叫 rclpy.init()、也沒有建立 Node，不是 ROS 的 node。`,
+  `Nothing: ${PLAIN} never calls rclpy.init() and creates no Node, so it is not a ROS node.`);
+const Q1_WRONG = [null,
+  bi(`檔名不會變成 node 的名字；要有 Node，ros2 node list 才看得到。`, `A file name does not become a node name; ros2 node list only shows a program that has a Node.`),
+  bi(`${NODE_LIST[1]} 是改寫後的 ${NODE_NAME}.py 才有的名字，這時候它沒有在執行。`, `${NODE_LIST[1]} is the name the rewritten ${NODE_NAME}.py has, and that is not running now.`)];
+// q2: how talker must be run: the three commands as captured, judged by their topic info
+const Q2_CARD = { x: 30, y: 16, w: 1540, cls: 'side', maxH: 436 };   // across the top: above the plates and the antennas
+const cmdOf = l => l.replace(/^\$ /, '');
+const Q2_OPTS = [cmdOf(CAPTURED.talkerReversed[0]), cmdOf(REMAP_CMD), cmdOf(CAPTURED.talkerPlainArg[0])], Q2_RIGHT = 1;
+if (pubCount(CAPTURED.infoCmdRemap) !== 1 || pubCount(CAPTURED.infoCmdReversed) !== 0 || pubCount(CAPTURED.infoCmdPlainArg) !== 0) throw new Error('q2: the captures changed');
+const Q2_WHY = bi(`${ROS_ARGS} 後面的 ${DASH_R} ${RULE}：把程式裡的 ${OLD_NAME} 換成 ${NEW_NAME}。這樣執行，/${NEW_NAME} 的 Publisher count 是 1。`,
+  `${DASH_R} ${RULE} after ${ROS_ARGS} renames the code's ${OLD_NAME} to ${NEW_NAME}. Run this way, /${NEW_NAME} has Publisher count 1.`);
+const Q2_WRONG = [
+  bi(`左右寫反了：talker 的程式裡沒有叫 ${NEW_NAME} 的 topic，什麼都沒改，/${NEW_NAME} 的 Publisher count 仍是 0。`,
+    `Left and right are swapped: talker's code has no topic called ${NEW_NAME}, so nothing changes and /${NEW_NAME} still has Publisher count 0.`), null,
+  bi(`只是多給程式一個參數，不是改名：沒有 ${ROS_ARGS} ${DASH_R}，/${NEW_NAME} 的 Publisher count 仍是 0。`,
+    `That only gives the program one more argument; it renames nothing. Without ${ROS_ARGS} ${DASH_R}, /${NEW_NAME} still has Publisher count 0.`)];
+
+/* ---------- chapter practice (full screen) ---------- */
+const RENAMED = CAPTURED.counterRenamed[1].match(/\] \[(\w+)\]:/)[1];   // my_counter: the node renamed, the brackets follow
+const EXEC_NAME = CAPTURED.counterBg[0].match(/ros2 run \S+ (\S+)$/)[1];  // counter_node, the executable's name in setup.py
+const LIS_FIX = cmdOf(CAPTURED.listenerToChatter[0]), LIS_WRONG = cmdOf(CAPTURED.listenerWrongSide[0]);
+if (!CAPTURED.listenerToChatter.some(l => l.includes('heard:')) || subCount(CAPTURED.infoChatterWrongSide) !== 0) throw new Error('practice 2: the captures changed');
+const PRACTICE = [
+  { id: 'p-logger-name', prompt: [bi(`${NODE_NAME} 印出 [INFO] [...] [${NODE_NAME}]: count = 0，中括號裡的 ${NODE_NAME} 是從哪裡來的？`,
+      `${NODE_NAME} prints [INFO] [...] [${NODE_NAME}]: count = 0. Where does the ${NODE_NAME} in the brackets come from?`)],
+    build: choice([[bi(`檔名 ${NODE_NAME}.py`, `The file name ${NODE_NAME}.py`)], [bi(`setup.py 裡的執行檔名稱 ${EXEC_NAME}`, `The executable's name ${EXEC_NAME} in setup.py`)], [`super().__init__('${NODE_NAME}')`]], 2,
+      bi(`logger 用的是 node 的名字，也就是 super().__init__('${NODE_NAME}') 取的名字。執行時把 node 改名成 ${RENAMED}，中括號就變成 [${RENAMED}]。`,
+        `The logger uses the node's name, the one given in super().__init__('${NODE_NAME}'). Rename the node to ${RENAMED} at run time and the brackets read [${RENAMED}].`),
+      [bi(`檔名只是存程式的地方：把 node 改名成 ${RENAMED} 時，檔名沒變，中括號卻變成 [${RENAMED}]。`, `The file name is only where the code is kept: rename the node to ${RENAMED} and the file name stays, yet the brackets read [${RENAMED}].`),
+        bi(`那是 ros2 run 找程式用的名字（上一章），不是 node 的名字。`, `That is the name ros2 run looks the program up by (last chapter), not the node's name.`), null]) },
+  { id: 'p-remap-listener', prompt: [bi(`talker 照原樣執行（送到 ${PUB_TOPIC}），不改 talker，${LIS_NAME} 要怎麼執行才收得到？`,
+      `talker runs as it is (sending to ${PUB_TOPIC}). Without changing talker, how should ${LIS_NAME} be run to receive its messages?`)],
+    build: choice([[LIS_FIX], [LIS_WRONG], [bi('收不到，一定要改 talker', 'It cannot: talker must be changed')]], 0,
+      bi(`在 ${LIS_NAME} 這邊把程式裡的 ${SUB_TOPIC} 換成 ${PUB_TOPIC}：兩邊最後都用 /${PUB_TOPIC}，${LIS_NAME} 就印出 heard。`,
+        `Rename ${SUB_TOPIC} in ${LIS_NAME}'s code to ${PUB_TOPIC}: both end up on /${PUB_TOPIC}, and ${LIS_NAME} prints heard.`),
+      [null, bi(`左右寫反了：${LIS_NAME} 的程式裡沒有 ${PUB_TOPIC}，什麼都沒改，/${PUB_TOPIC} 的 Subscription count 是 0。`,
+        `Left and right are swapped: ${LIS_NAME}'s code has no ${PUB_TOPIC}, so nothing changes and /${PUB_TOPIC} has Subscription count 0.`),
+        bi(`改名哪一邊都可以，只要兩邊最後用同一個名字。`, `Either side can be renamed, as long as both end up with the same name.`)]) },
+];
+boot();
+</script>
+</body>
+</html>
