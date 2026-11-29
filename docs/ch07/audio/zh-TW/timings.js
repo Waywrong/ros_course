@@ -1,0 +1,302 @@
+window.TIMINGS = {
+ "open": {
+  "dur": 24.432,
+  "marks": {
+   "two": 6.073,
+   "ask": 14.284,
+   "fail": 20.303
+  },
+  "cues": [
+   [
+    0,
+    "\u4e0a\u4e00\u7ae0\u7684\u5169\u500b node\uff0c\u90fd\u5728\u540c\u4e00\u53f0\u96fb\u8166\u4e0a\u3002"
+   ],
+   [
+    5.849,
+    "\u9019\u9031\u7684\u7df4\u7fd2\u662f\u5169\u4eba\u4e00\u7d44\uff1a\u4f60\u7684\u96fb\u8166\u8dd1 talker\uff0c\u540c\u5b78\u7684\u96fb\u8166\u8dd1 listener\u3002"
+   ],
+   [
+    14.084,
+    "\u5169\u53f0\u96fb\u8166\u8ab0\u4e5f\u4e0d\u8a8d\u8b58\u8ab0\uff0c\u5b83\u5011\u662f\u600e\u9ebc\u627e\u5230\u5f7c\u6b64\u7684\uff1f"
+   ],
+   [
+    19.958,
+    "\u5982\u679c\u6536\u4e0d\u5230\uff0c\u53c8\u8a72\u5f9e\u54ea\u88e1\u67e5\u8d77\uff1f"
+   ]
+  ]
+ },
+ "discover": {
+  "dur": 42.864,
+  "marks": {
+   "none": 7.805,
+   "shout": 11.175,
+   "hear": 21.987,
+   "name": 26.041,
+   "list": 32.474
+  },
+  "cues": [
+   [
+    0,
+    "ROS \u4e00\u4ee3\uff0c\u8981\u5148\u958b\u4e00\u500b roscore\uff0c\u5927\u5bb6\u90fd\u53bb\u90a3\u88e1\u5831\u5230\u3002"
+   ],
+   [
+    7.601,
+    "ROS 2 \u6c92\u6709\u9019\u500b\u4e2d\u5fc3\u3002"
+   ],
+   [
+    10.965,
+    "\u6bcf\u500b\u7a0b\u5f0f\u4e00\u555f\u52d5\uff0c\u5c31\u5728\u7db2\u8def\u4e0a\u7528\u7fa4\u64ad\u558a\u4e00\u8072\uff1a\u6211\u5728\u9019\u88e1\uff0c\u6211\u6709\u9019\u4e9b topic\u3002"
+   ],
+   [
+    21.791,
+    "\u807d\u5230\u7684\u7a0b\u5f0f\uff0c\u5c31\u76f4\u63a5\u8ddf\u5b83\u63a5\u4e0a\u7dda\u3002"
+   ],
+   [
+    26.041,
+    "\u9019\u4ef6\u4e8b\u53eb\u505a\u63a2\u7d22\uff0c\u662f\u5e95\u4e0b\u7684 DDS \u5728\u505a\u3002"
+   ],
+   [
+    32.474,
+    "\u6240\u4ee5\u5728\u540c\u5b78\u7684\u96fb\u8166\u4e0a\u7528 ros2 node list \u67e5\uff0c\u5c31\u770b\u5f97\u5230\u4f60\u96fb\u8166\u4e0a\u7684 talker\u3002"
+   ]
+  ]
+ },
+ "domain": {
+  "dur": 34.68,
+  "marks": {
+   "id": 7.685,
+   "same": 18.036,
+   "diff": 22.85,
+   "quiet": 30.944
+  },
+  "cues": [
+   [
+    0,
+    "\u53ef\u662f\u4e00\u9593\u6559\u5ba4\u88e1\uff0c\u5927\u5bb6\u90fd\u5728\u558a\uff0c\u4e0d\u5c31\u5168\u90e8\u6df7\u5728\u4e00\u8d77\u4e86\uff1f"
+   ],
+   [
+    7.489,
+    "\u6240\u4ee5\u6bcf\u500b\u7a0b\u5f0f\u90fd\u6709\u4e00\u500b\u983b\u9053\u865f\u78bc\uff0c\u53eb\u505a ROS_DOMAIN_ID\uff0c\u5c31\u50cf\u5c0d\u8b1b\u6a5f\u7684\u983b\u9053\u3002"
+   ],
+   [
+    17.844,
+    "\u5169\u53f0\u90fd\u8a2d\u4e09\u5341\u4e03\uff0c\u5c31\u807d\u5f97\u5230\u5f7c\u6b64\u3002"
+   ],
+   [
+    22.85,
+    "\u4e00\u53f0\u4e09\u5341\u4e03\u3001\u4e00\u53f0\u4e09\u5341\u516b\uff0c\u5c31\u50cf\u5728\u4e0d\u540c\u7684\u983b\u9053\uff0clistener \u4e00\u5247\u90fd\u6536\u4e0d\u5230\uff0c\u800c\u4e14\u6c92\u6709\u4efb\u4f55\u932f\u8aa4\u8a0a\u606f\u3002"
+   ]
+  ]
+ },
+ "zero": {
+  "dur": 33.576,
+  "marks": {
+   "empty": 2.93,
+   "class": 7.942,
+   "mix": 14.256,
+   "warn": 18.151,
+   "ours": 24.0
+  },
+  "cues": [
+   [
+    0,
+    "\u6c92\u6709\u8a2d\u5b9a\u7684\u8a71\u5462\uff1f"
+   ],
+   [
+    2.623,
+    "ROS_DOMAIN_ID \u662f\u7a7a\u7684\uff0c\u4e5f\u5c31\u662f\u96f6\u3002"
+   ],
+   [
+    7.744,
+    "\u5982\u679c\u5168\u73ed\u90fd\u6c92\u8a2d\uff0c\u5927\u5bb6\u90fd\u5728\u96f6\u865f\u983b\u9053\u3002"
+   ],
+   [
+    13.903,
+    "\u540c\u5b78\u7684 listener \u4e5f\u6703\u6536\u5230\u4f60\u7684 talker\uff0cros2 node list \u9084\u6703\u770b\u5230\u597d\u5e7e\u500b\u540c\u540d\u7684 listener\u3002"
+   ],
+   [
+    23.84,
+    "\u6240\u4ee5\u9019\u9580\u8ab2\uff0c\u6bcf\u500b\u4eba\u90fd\u6709\u81ea\u5df1\u7684\u865f\u78bc\uff0c\u7b2c\u4e00\u9031\u7684\u74b0\u5883\u6aa2\u67e5\u8868\u5df2\u7d93\u8a2d\u597d\u4e86\u3002"
+   ]
+  ]
+ },
+ "q1": {
+  "dur": 10.848,
+  "marks": {},
+  "cues": [
+   [
+    0,
+    "\u5c0f\u6e2c\u9a57\u3002"
+   ],
+   [
+    2.301,
+    "\u96fb\u8166 A \u8a2d\u4e09\u5341\u4e03\uff0c\u96fb\u8166 B \u8a2d\u4e09\u5341\u516b\uff0cB \u7684 listener \u6703\u600e\u6a23\uff1f"
+   ]
+  ]
+ },
+ "range": {
+  "dur": 33.864,
+  "marks": {
+   "subnet": 8.129,
+   "local": 15.392,
+   "solo": 20.826,
+   "when": 26.862
+  },
+  "cues": [
+   [
+    0,
+    "\u53e6\u4e00\u500b\u8a2d\u5b9a\u6c7a\u5b9a\u8981\u627e\u591a\u9060\uff0c\u53eb\u505a ROS_AUTOMATIC_DISCOVERY_RANGE\u3002"
+   ],
+   [
+    7.933,
+    "\u6c92\u8a2d\u7684\u6642\u5019\u662f subnet\uff0c\u6703\u627e\u540c\u4e00\u500b\u7db2\u6bb5\u88e1\u7684\u5176\u4ed6\u96fb\u8166\u3002"
+   ],
+   [
+    15.219,
+    "\u8a2d\u6210 LOCALHOST\uff0c\u5c31\u53ea\u627e\u81ea\u5df1\u9019\u53f0\u96fb\u8166\uff1a\u540c\u4e00\u53f0\u96fb\u8166\u88e1\u7167\u6a23\u6536\u5f97\u5230\uff0c\u5225\u53f0\u96fb\u8166\u7684\u5c31\u6536\u4e0d\u5230\u3002"
+   ],
+   [
+    26.797,
+    "\u4e00\u500b\u4eba\u7df4\u7fd2\u3001\u4e0d\u60f3\u88ab\u6253\u64fe\u7684\u6642\u5019\uff0c\u53ef\u4ee5\u9019\u6a23\u8a2d\u3002"
+   ]
+  ]
+ },
+ "vm": {
+  "dur": 25.104,
+  "marks": {
+   "nat": 2.925,
+   "bridge": 12.811,
+   "ping": 20.339
+  },
+  "cues": [
+   [
+    0,
+    "\u9084\u6709\u865b\u64ec\u6a5f\u7684\u7db2\u8def\u3002"
+   ],
+   [
+    2.925,
+    "VMware \u9810\u8a2d\u7684 NAT\uff0c\u8b93\u865b\u64ec\u6a5f\u8eb2\u5728\u81ea\u5df1\u7684\u96fb\u8166\u5f8c\u9762\uff0c\u5225\u53f0\u96fb\u8166\u627e\u4e0d\u5230\u5b83\u3002"
+   ],
+   [
+    12.811,
+    "\u6539\u6210\u6a4b\u63a5\uff0c\u865b\u64ec\u6a5f\u624d\u6703\u76f4\u63a5\u63a5\u4e0a\u6559\u5ba4\u7684\u7db2\u8def\u3002"
+   ],
+   [
+    20.339,
+    "\u5169\u53f0\u4e92\u76f8 ping \u5f97\u901a\uff0c\u624d\u7b97\u63a5\u4e0a\u4e86\u3002"
+   ]
+  ]
+ },
+ "multicast": {
+  "dur": 30.456,
+  "marks": {
+   "block": 7.052,
+   "none": 10.332,
+   "peers": 15.556,
+   "works": 24.658
+  },
+  "cues": [
+   [
+    0,
+    "\u6709\u4e9b\u7db2\u8def\uff0c\u50cf\u67d0\u4e9b\u5b78\u6821\u7684 Wi-Fi\uff0c\u6703\u64cb\u6389\u7fa4\u64ad\u3002"
+   ],
+   [
+    6.851,
+    "\u9019\u6642\u5019\u558a\u51fa\u53bb\u7684\u8a71\u50b3\u4e0d\u5230\uff0c\u865f\u78bc\u4e00\u6a23\u3001\u7db2\u8def\u4e5f\u901a\uff0c\u9084\u662f\u4e00\u5247\u90fd\u6536\u4e0d\u5230\u3002"
+   ],
+   [
+    15.321,
+    "\u89e3\u6cd5\u662f\u76f4\u63a5\u544a\u8a34\u5b83\u5c0d\u65b9\u5728\u54ea\u88e1\uff1a\u628a\u5c0d\u65b9\u96fb\u8166\u7684 IP\uff0c\u8a2d\u7d66 ROS_STATIC_PEERS\u3002"
+   ],
+   [
+    24.658,
+    "\u5b83\u5c31\u4e0d\u7528\u7b49\u4eba\u558a\uff0c\u76f4\u63a5\u9023\u904e\u53bb\uff0clistener \u5c31\u6536\u5230\u4e86\u3002"
+   ]
+  ]
+ },
+ "q2": {
+  "dur": 11.952,
+  "marks": {},
+  "cues": [
+   [
+    0,
+    "\u5c0f\u6e2c\u9a57\u3002"
+   ],
+   [
+    2.301,
+    "\u865f\u78bc\u4e00\u6a23\uff0c\u5169\u53f0 ping \u5f97\u901a\uff0c\u4e5f\u90fd\u662f subnet\uff0c\u9084\u662f\u6536\u4e0d\u5230\u3002"
+   ],
+   [
+    9.071,
+    "\u4e0b\u4e00\u6b65\u8981\u505a\u4ec0\u9ebc\uff1f"
+   ]
+  ]
+ },
+ "wrap": {
+  "dur": 29.688,
+  "marks": {
+   "w1": 5.703,
+   "w2": 11.696,
+   "w3": 15.834,
+   "w4": 21.915
+  },
+  "cues": [
+   [
+    0,
+    "\u6574\u7406\u4e00\u4e0b\uff0c\u6536\u4e0d\u5230\u7684\u6642\u5019\uff0c\u4f9d\u5e8f\u6aa2\u67e5\u3002"
+   ],
+   [
+    5.464,
+    "\u7b2c\u4e00\uff0c\u5169\u908a\u7684 ROS_DOMAIN_ID \u4e00\u6a23\u55ce\uff1f"
+   ],
+   [
+    11.696,
+    "\u7b2c\u4e8c\uff0c\u6709\u6c92\u6709\u4eba\u8a2d\u6210 LOCALHOST\uff1f"
+   ],
+   [
+    15.785,
+    "\u7b2c\u4e09\uff0c\u865b\u64ec\u6a5f\u662f\u6a4b\u63a5\u55ce\uff1f"
+   ],
+   [
+    19.579,
+    "\u5169\u53f0 ping \u5f97\u901a\u55ce\uff1f"
+   ],
+   [
+    21.915,
+    "\u7b2c\u56db\uff0c\u7db2\u8def\u662f\u4e0d\u662f\u64cb\u4e86\u7fa4\u64ad\uff1f"
+   ],
+   [
+    26.813,
+    "\u90a3\u5c31\u8a2d ROS_STATIC_PEERS\u3002"
+   ]
+  ]
+ },
+ "final1": {
+  "dur": 8.832,
+  "marks": {},
+  "cues": [
+   [
+    0,
+    "\u672c\u7ae0\u7df4\u7fd2\u3002"
+   ],
+   [
+    2.208,
+    "\u60f3\u4e00\u60f3\uff0c\u6bcf\u500b\u8a2d\u5b9a\u662f\u5728\u54ea\u4e00\u500b\u7d42\u7aef\u6a5f\u88e1\u751f\u6548\u7684\u3002"
+   ]
+  ]
+ },
+ "finish": {
+  "dur": 10.464,
+  "marks": {},
+  "cues": [
+   [
+    0,
+    "\u505a\u5f97\u597d\uff0c\u7b2c\u4e94\u9031\u7684\u5169\u7ae0\u5230\u9019\u88e1\u7d50\u675f\u3002"
+   ],
+   [
+    5.126,
+    "\u4e0b\u4e00\u9031\uff0c\u6211\u5011\u5b78 service\uff0c\u4e00\u554f\u4e00\u7b54\u7684\u901a\u8a0a\u65b9\u5f0f\u3002"
+   ]
+  ]
+ }
+};

@@ -1,0 +1,778 @@
+<!doctype html>
+<html lang="zh-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>兩台電腦怎麼找到彼此</title>
+<link rel="stylesheet" href="../lib/engine.css">
+<link rel="expect" href="#bar" blocking="render"><!-- hold the first frame until the player exists, so the page transition can run -->
+</head>
+<body>
+<script src="../lib/engine.js"></script>
+<script src="../lib/rooms.js"></script>
+<script src="../lib/robots.js"></script>
+<script src="../lib/screens.js"></script>
+<script src="captured.js"></script>
+<script src="audio/zh-TW/timings.js"></script>
+<script src="captions.en.js"></script>
+<script>
+'use strict';
+// Chapter 7, tier 2: how two computers find each other (DDS discovery, ROS_DOMAIN_ID, the discovery range, a VM's
+// network, ROS_STATIC_PEERS). The classroom: two computers on a desk (three in zero), each screen showing its own room
+// with its robot inside (talker orange on computer A, listener teal on computer B), joined by the classroom network (a
+// switch between them). open: last chapter's two rooms on one computer split onto two. discover: ROS 1's reception desk
+// (roscore) crossed out; talker shouts through a megaphone, the sound rings spread to B, listener hears and a line joins
+// them; B's real ros2 node list shows /talker. domain: each robot holds a walkie-talkie whose screen shows its channel
+// (ROS_DOMAIN_ID): 37 and 37 hear each other, 37 and 38 do not, and B's terminal stays silent (no error). zero: unset is
+// empty (0); three computers on channel 0, a classmate's listener hears too, and the node list warns of two /listener.
+// range: a dashed ring of how far a node looks: SUBNET round the whole classroom network, LOCALHOST round one computer.
+// vm: the computer's case opened: the VM is a box inside it; NAT hides it behind its computer, bridged gives it its own
+// cable to the classroom network; a ping goes there and back. multicast: a wall on the network stops the rings;
+// ROS_STATIC_PEERS: a note with A's address (the real one) in listener's hand and a straight line through the wall.
+// Every terminal line on stage is real output; the VM beat has none (it cannot be captured in a container).
+const CHAPTER = { number: 7, title: '兩台電腦怎麼找到彼此', minutes: 5, language: 'zh-TW', languages: ['en'] };   // English: captions.en.js and the cards (bi)
+
+/* ---------- the real terminal output (captured.js, generated from the real captures) ---------- */
+const shortTs = line => line.replace(/\[\d+\.\d+\]/, '[…]');   // the page shortens the timestamp to […] where time is not the point
+// a long line wrapped at most `cols` characters wide, broken after a space where it can be
+const wrapCols = (lines, cols) => lines.flatMap(l => { const o = []; let s = l; while (s.length > cols) { const k = s.lastIndexOf(' ', cols); const cut = k > cols / 2 ? k + 1 : cols; o.push(s.slice(0, cut).trimEnd()); s = s.slice(cut); } o.push(s); return o; });
+const C = CAPTURED;
+const SAME_ID = C.sameEnv[1], DIFF_ID = C.diffEnv[1];                     // '37', '38'
+const EMPTY_ID = C.envDefault[1];                                         // '[]': echo "[$ROS_DOMAIN_ID]" with nothing set
+const RANGE_DEFAULT = C.envDefault[3], RANGE_LOCAL = C.localEnv[1];       // 'SUBNET', 'LOCALHOST'
+const IP_A = C.peersIp[1].trim();                                         // A's hostname -I: 172.19.0.2
+const EXPORT_ID = C.exportTalker[0].match(/ROS_DOMAIN_ID=(\d+)/)[1];      // 37, exported in talker's terminal only
+const OWN_ID = C.exportEnv[1];                                            // 12, the new terminal's own number (.bashrc)
+const TALKER_CMD = C.sameTalker[0].replace(/^\$ /, ''), LISTENER_CMD = C.sameListener[0].replace(/^\$ /, '');
+// the captures this chapter's claims rest on: checked here, so a recapture that changes them stops the page
+{
+  const only = l => l.length === 1, heard = l => l.some(s => s.includes('I heard'));
+  const ok = SAME_ID === '37' && DIFF_ID === '38' && EMPTY_ID === '[]' && C.peersEnv[1] === IP_A
+    && only(C.diffListener) && only(C.localListener) && only(C.nomcListener) && only(C.exportListener) && only(C.nomcNodeList)
+    && heard(C.sameListener) && heard(C.zeroC) && heard(C.localSamePc) && heard(C.peersListener)
+    && C.sameNodeList.includes('/talker') && !C.diffNodeList.includes('/talker') && C.peersNodeList.includes('/talker')
+    && C.zeroNodeList.filter(l => l === '/listener').length === 2 && C.zeroNodeList.some(l => l.startsWith('WARNING'));
+  if (!ok) throw new Error('ch07: the captures changed');
+}
+const N_SENT_DIFF = C.diffTalker.filter(l => l.includes('hello world')).length;   // A sent this many while B heard none
+
+/* ---------- layout ---------- */
+const MONO = ROOMS.mono, DESK = 680;
+const CL = { wall: '#f3ebdd', wallLo: '#ece1cf', rail: '#dccdb4', desk: '#d9b27c', deskLt: '#e4c08e', deskFront: '#b98a52',
+  bezel: '#3a3633', stand: '#57514b', foot: '#47423e', cable: '#7b8590', sw: '#4d5560', range: '#3f74c4', bad: '#e0503f', good: '#3f8a4d' };
+// two computers (A: yours, talker; B: your partner's, listener), or three (C: a classmate's, listener): their screens
+const TWO = { A: { x: 60, y: 236, w: 620, h: 384 }, B: { x: 920, y: 236, w: 620, h: 384 } };
+const K3 = .74;                                                           // zero: the three computers, the two-computer ones at this scale
+const SW_AT = [800, 648];                                                 // the classroom network's switch, between them
+const TERM = { A: { x: 40, y: 22, w: 680 }, B: { x: 880, y: 22, w: 680 } };   // terminals above the screens
+const RATE = 2.5;   // messages a second on screen (talker's real ten, slowed four times)
+const WALL = { x: 766, y: 330, w: 68 };                                   // multicast: a wall standing on the switch
+const NOTE_Y = TWO.A.y + TWO.A.h - 110;                                   // the straight line (ROS_STATIC_PEERS): chest to chest, under the walkies
+// q1, q2: the computers drawn a little smaller and lower (about the desk's middle), so the card across the top, answered
+// and in English with a wide Latin face, stays above the antennas and the walkie-talkies (measured: card bottom <= 396)
+const Q_VIEW = { x: 800 * (1 - .85), y: DESK * (1 - .85) - 0, s: .85 };
+
+/* ---------- small helpers (as in ch04-ch06) ---------- */
+const clamp01 = q => Math.max(0, Math.min(1, q));
+const popIn = (e, t, d = .45) => { put(e, { o: 0, s: .6 }); tw(e, { o: 1, s: 1 }, t, d, back); return e; };
+const fadeIn = (e, t, d = .4) => { put(e, { o: 0 }); tw(e, { o: 1 }, t, d); return e; };
+function pill(p, main, sub, { x, y, bg, ink = '#fff', size = 28, point = 0, side = 'down', px = 0, line, font = UI } = {}) {
+  const g = G(p, { x, y, o: 0 });
+  ctx2d.font = `700 ${size}px ${font}`; const w1 = ctx2d.measureText(main).width;
+  ctx2d.font = `500 ${size * .82}px ${font}`; const w2 = sub ? ctx2d.measureText(' ' + sub).width : 0;
+  const w = w1 + w2 + size * 1.1, h = size * 1.55, k = side === 'up' ? -1 : 1, attrs = { fill: bg, stroke: line || 'none', 'stroke-width': 3 };
+  const sx = side === 'right' ? -1 : 1;
+  if (point) path(g, side === 'left' || side === 'right' ? `M${sx * (-w / 2 + 4)} ${px - 12}L${sx * (-w / 2 - point)} ${px}L${sx * (-w / 2 + 4)} ${px + 12}Z`
+    : `M${px - 13} ${k * (h / 2 - 2)}L${px} ${k * (h / 2 + point)}L${px + 13} ${k * (h / 2 - 2)}Z`, attrs);
+  mk('rect', { x: -w / 2, y: -h / 2, width: w, height: h, rx: h / 2, ...attrs }, g);
+  if (point && line) path(g, side === 'left' || side === 'right' ? `M${sx * (-w / 2 + 5.5)} ${px - 10}V${px + 10}` : `M${px - 11} ${k * (h / 2 - 1.5)}H${px + 11}`, { stroke: bg, 'stroke-width': 4 });
+  const t = put(mk('text', { 'font-size': size, 'font-weight': 700, 'font-family': font, fill: ink }, g), { x: -w / 2 + size * .55, y: size * .36 });
+  t.textContent = main; t.style.whiteSpace = 'pre';
+  if (sub) { const ts = mk('tspan', { 'font-size': size * .82, 'font-weight': 500 }, t); ts.textContent = ' ' + sub; }
+  return Object.assign(g, { w, h });
+}
+const note = (p, words, x, y, color = ROOMS.ink, o = {}) => pill(p, words, null, { x, y, bg: '#fffdf8', ink: ROOMS.ink, line: color, size: 26, ...o });
+const crossOut = (p, x, y, r = 40) => put(path(p, `M${x - r} ${y - r}L${x + r} ${y + r}M${x + r} ${y - r}L${x - r} ${y + r}`, { stroke: CL.bad, 'stroke-width': 10 }), { o: 0 });
+function stepTag(p, k, words, { x, y, color = ROOMS.ink, size = 32, side = 'right', o = 0 }) {
+  const g = G(p, { x, y, o }), r = size * .95;
+  const pl = pill(g, words, null, { x: 0, y: 0, bg: '#fffdf8', ink: ROOMS.ink, line: color, size });
+  put(pl, { o: 1, x: (side === 'left' ? -1 : 1) * (pl.w / 2 + r * .7) });
+  mk('circle', { r, fill: color, stroke: '#fffdf8', 'stroke-width': 4 }, g);
+  T(g, String(k), { y: size * .36, size: size * 1.05, weight: 800, fill: '#fff', anchor: 'middle' });
+  return Object.assign(g, { pill: pl });
+}
+// 「放慢」: a small badge, bottom right (clear of the captions, centred and at most 1180 wide), while the picture runs
+// slower than real time
+function slowBadge(p, spans, { xr = 1584, y = 852 } = {}) {
+  spans.forEach(([t0, t1, k]) => {
+    const b = pill(p, '放慢', k ? `${Math.round(k)} 倍` : null, { x: 0, y, bg: '#3d3833', ink: '#fff', size: 24 });
+    put(b, { x: xr - b.w / 2 }); tw(b, { o: .92 }, t0, .3); if (t1 != null) tw(b, { o: 0 }, t1, .3);
+  });
+}
+// a terminal's lines from the beat clock: steps [t0, n, typing] (from t0 the first n lines; with typing, line n is typed)
+function termAt(term, lines, steps, D, { cps = 26 } = {}) {
+  clockRun(t => {
+    let n = 0, k = 0;
+    for (const [t0, nn, typing] of steps) if (t >= t0) { n = nn; k = typing ? Math.min(lines[nn].length, 2 + Math.max(0, Math.floor((t - t0 - .35) * cps))) : 0; }
+    term.show(n, k);
+  }, D, { tail: true });
+  return term;
+}
+// a terminal that prints a line every 1 / RATE s from t0 (after its command line): `first` lines are shown before
+function termFlow(term, D, t0, { first = 1, rate = RATE } = {}) {
+  clockRun(t => term.show(t < t0 ? first : first + 1 + Math.floor((t - t0) * rate)), D, { tail: true });
+  return term;
+}
+const outline = (p, e, color, pad = 4) => put(mk('rect', { x: e.x - pad, y: e.y - pad, width: e.w + 2 * pad, height: e.h + 2 * pad, rx: 13, fill: 'none', stroke: color, 'stroke-width': 6 }, p), { o: 0 });
+// a box around `str` in a terminal's screen row `row` that shows `line` (o 0)
+function termBox(tp, row, line, str, { stroke = SCREENS.str } = {}) {
+  const k = line.indexOf(str);
+  const top = tp.y + 34 + 10 + row * tp.lineH, x0 = tp.x + 14 + screensWidth(line.slice(0, k), tp.size), w = screensWidth(str, tp.size);
+  return put(mk('rect', { x: x0 - 5, y: top - 1, width: w + 10, height: tp.lineH - 2, rx: 6, fill: 'none', stroke, 'stroke-width': 3.5 }, tp), { o: 0 });
+}
+const dim = (list, t0, o = .35, d = .4) => list.forEach(e => e && tw(e, { o }, t0, d));
+const term = (p, lines, at, { rows = 4, size = 20, title, o = 0, y } = {}) => termPanel(p, lines, { ...at, ...(y != null ? { y } : {}), rows, size, title, titleSize: 22, o });
+
+/* ---------- the classroom: wall, desk, computers, the network ---------- */
+function classroom(p) {
+  const g = G(p);
+  mk('rect', { x: -400, y: -100, width: 2400, height: 1100, fill: CL.wall }, g);   // wider than the stage: a camera may look past its edge
+  mk('rect', { x: -400, y: 500, width: 2400, height: 190, fill: CL.wallLo }, g);
+  mk('rect', { x: -400, y: 492, width: 2400, height: 9, fill: CL.rail }, g);
+  mk('rect', { x: -400, y: DESK, width: 2400, height: 24, fill: CL.desk }, g);
+  mk('rect', { x: -400, y: DESK + 2, width: 2400, height: 5, fill: CL.deskLt }, g);
+  mk('rect', { x: -400, y: DESK + 24, width: 2400, height: 1000 - DESK - 24, fill: CL.deskFront }, g);
+  return g;
+}
+// the classroom network: a switch with its lights, cables from each computer's foot (label: its name under it)
+function network(p, pcs, { label = true, at = SW_AT, s = 1, k = 1 } = {}) {
+  const g = G(p), [sx, sy] = at;   // k: the computers' own scale (their feet are 86 k wide each side)
+  pcs.forEach(({ x, w }) => { const cx = x + w / 2, side = cx < sx ? 1 : -1; path(g, k !== 1 ? `M${cx + side * 60 * k} ${DESK + 2}C${cx + side * 110 * k} ${DESK + 10} ${sx - side * 120 * s} ${sy + 18 * s} ${sx - side * 96 * s} ${sy + 8 * s}` : `M${cx + side * 70} ${DESK + 2}C${cx + side * 120} ${DESK + 12} ${sx - side * 140} ${sy + 22} ${sx - side * 96} ${sy + 10}`, { stroke: CL.cable, 'stroke-width': 7, fill: 'none' }); });
+  const box = G(g, { x: sx, y: sy, s });
+  mk('rect', { x: -100, y: -26, width: 200, height: 52, rx: 9, fill: CL.sw }, box);
+  mk('rect', { x: -100, y: -26, width: 200, height: 8, rx: 4, fill: '#646d79' }, box);
+  for (let k = 0; k < 6; k++) { mk('rect', { x: -78 + k * 26, y: -6, width: 18, height: 16, rx: 2, fill: '#262a30' }, box); mk('circle', { cx: -69 + k * 26, cy: -13, r: 3.5, fill: k % 3 === 1 ? '#f0b13a' : '#7fdc7a' }, box); }
+  const lab = label ? T(g, '教室的網路', { x: sx, y: sy + 58, size: 24, weight: 700, fill: ROOMS.ink, anchor: 'middle' }) : null;
+  return Object.assign(g, { box, label: lab });
+}
+// one computer: a monitor on its stand; its screen shows its own room with a robot inside. who: 'talker' | 'listener'
+// | null (an empty screen); pose: the robot's first pose; rx: where the robot stands
+function computer(p, D, scr, { who, label, labelSize, tag = true, s = .7, rx, pose = 'rest', o = 1, desk: DK = DESK } = {}) {
+  const { x, y, w, h } = scr, b = 16, g = G(p, { o }), cx = x + w / 2, warm = who === 'talker';
+  mk('rect', { x: cx - 22, y: y + h + b - 4, width: 44, height: DK - 10 - (y + h + b - 4), fill: CL.stand }, g);
+  path(g, `M${cx - 86} ${DK + 2}Q${cx - 86} ${DK - 12} ${cx - 64} ${DK - 12}H${cx + 64}Q${cx + 86} ${DK - 12} ${cx + 86} ${DK + 2}Z`, { fill: CL.foot, stroke: 'none' });
+  mk('rect', { x: x - b, y: y - b, width: w + 2 * b, height: h + 2 * b, rx: 16, fill: CL.bezel }, g);
+  mk('circle', { cx: x + w - 10, cy: y + h + b / 2, r: 3.5, fill: '#9fd48a' }, g);
+  const screen = G(g);
+  mk('rect', { x, y, width: w, height: h, fill: who ? (warm ? ROOMS.warm : ROOMS.cool) : '#e9e4da' }, screen);
+  const ln = warm ? ROOMS.warmLn : ROOMS.coolLn;
+  path(screen, `M${x + 30} ${y + 70}H${x + w * .3}L${x + w * .3 + 30} ${y + 40}H${x + w * .55}M${x + w * .6} ${y + 110}H${x + w * .8}L${x + w * .8 + 30} ${y + 80}H${x + w - 30}`, { stroke: ln, 'stroke-width': 3 });
+  mk('rect', { x, y: y + h - 34, width: w, height: 34, fill: ROOMS.floorC }, screen);
+  mk('rect', { x, y: y + h - 34, width: w, height: 4, fill: ROOMS.floorLt }, screen);
+  const cast = G(screen), hold = G(g), top = G(g);
+  let rb = null;
+  if (who) { rb = robot(cast, who, { x: rx ?? (warm ? x + w * .34 : x + w * .66), y: y + h - 16, s, pose }); if (tag) put(rb.tag, { o: 1, s: 1 }); }
+  let lab = null;
+  if (label) { lab = pill(top, label, null, { x: cx, y: y + h + b, bg: '#fffdf8', ink: ROOMS.ink, line: who ? ROBOT[who].dark : '#8d8a84', size: labelSize || (w > 500 ? 24 : 22) }); put(lab, { o: 1 }); }
+  return { g, screen, cast, hold, top, rb, lab, scr, cx, cy: y + h / 2 };
+}
+// a computer's foot: drawn at its place (cx0 on the desk) inside, it moves and scales about where its stand meets the
+// desk, so it stays standing on the desk (open: one computer becomes two; zero: two step back for a third).
+// f.at([x, y], {x, s}) is a point drawn inside, on the stage, for the foot placed at {x, s}
+function foot(p, cx0, { x = cx0, s = 1, o = 1 } = {}) {
+  const outer = G(p, { x, y: DESK, s, o }), inner = G(outer, { x: -cx0, y: -DESK });
+  return Object.assign(outer, { inner, cx0, at: ([lx, ly], st = { x, s }) => [st.x + st.s * (lx - cx0), DESK + st.s * (ly - DESK)] });
+}
+// a walkie-talkie (its channel = ROS_DOMAIN_ID) held in a hand: hand(t) -> [x, y]; keys [[t, '37'], …] the number
+// on its screen from t; lit(t) 0..1: it is hearing someone on its channel (its screen lights, waves at the antenna)
+function walkie(p, D, { hand, s = .8, keys = [[0, '']], lit = () => 0, dimNum = () => false }) {
+  const g = G(p), b = G(g, { s });
+  mk('rect', { x: 12, y: -150, width: 10, height: 48, rx: 4, fill: '#2e3136' }, b);
+  mk('circle', { cx: 17, cy: -152, r: 7, fill: '#2e3136' }, b);
+  mk('rect', { x: -32, y: -112, width: 64, height: 122, rx: 13, fill: '#3c4047', stroke: '#2a2d32', 'stroke-width': 3 }, b);
+  mk('rect', { x: -25, y: -102, width: 50, height: 40, rx: 6, fill: '#9db394' }, b);
+  const glow = put(mk('rect', { x: -25, y: -102, width: 50, height: 40, rx: 6, fill: '#d6ff9e' }, b), { o: 0 });
+  const num = T(b, '', { y: -71, size: 30, weight: 800, fill: '#1f2c1c', anchor: 'middle', font: MONO });
+  path(b, 'M-20 -46H20M-20 -34H20M-20 -22H20', { stroke: '#5d636c', 'stroke-width': 5 });
+  mk('circle', { cx: 0, cy: -4, r: 6, fill: '#e0623f' }, b);
+  const waves = put(path(b, 'M34 -164Q42 -152 34 -140M44 -172Q56 -152 44 -132M0 -164Q-8 -152 0 -140M-10 -172Q-22 -152 -10 -132', { stroke: '#5fbf5a', 'stroke-width': 4 }), { o: 0 });
+  let lastN = null, lastD = null;
+  clockRun(t => {
+    const [x, y] = hand(t); put(g, { x: Math.round(x * 2) / 2, y: Math.round(y * 2) / 2 });
+    let n = ''; for (const [t0, v] of keys) if (t >= t0) n = v;
+    if (n !== lastN) { lastN = n; num.textContent = n; }
+    const dd = dimNum(t); if (dd !== lastD) { lastD = dd; num.setAttribute('fill', dd ? '#6f8268' : '#1f2c1c'); }
+    const L = Math.round(clamp01(lit(t)) * 20) / 20; put(glow, { o: L }); put(waves, { o: L });
+  }, D, { tail: true });
+  return Object.assign(g, { tip: t => { const [x, y] = hand(t); return [x + 17 * s, y - 152 * s]; } });
+}
+// a walkie's keys tuning up to a channel from t0: the numbers run up to it (a dial turned)
+const tune = (t0, ch) => [[0, ''], ...[.08, .3, .55, .8].map((q, i) => [t0 + i * .22, String(Math.round(+ch * q)).padStart(2, '0')]), [t0 + .9, ch]];
+// a megaphone held in the right hand, pointing right; .mouth(t) its open end
+function megaphone(p, D, { hand, s = 1, o = 0 }) {
+  const g = G(p, { o }), b = G(g, { s });
+  mk('rect', { x: -8, y: -4, width: 16, height: 28, rx: 5, fill: '#5d636c' }, b);
+  path(b, 'M-6 -14L76 -44V26L-6 2Z', { fill: '#fffdf8', stroke: ROBOT.talker.dark, 'stroke-width': 4 });
+  mk('ellipse', { cx: 76, cy: -9, rx: 10, ry: 35, fill: ROBOT.talker.body, stroke: ROBOT.talker.dark, 'stroke-width': 4 }, b);
+  path(b, 'M20 -20L20 8M40 -28L40 14', { stroke: ROBOT.talker.light, 'stroke-width': 4 });
+  clockRun(t => { const [x, y] = hand(t); put(g, { x: Math.round(x * 2) / 2, y: Math.round(y * 2) / 2 }); }, D, { tail: true });
+  return Object.assign(g, { mouth: t => { const [x, y] = hand(t); return [x + 86 * s, y - 9 * s]; } });
+}
+// sound rings (a call to everyone: multicast discovery, or a walkie-talkie's call): every `period` s from t0 to t1 a
+// call of three arcs, ")))", spreads from `at` towards `dir` (degrees, 0 = right), each arc at most +-H high, fading
+// out by maxR or dying at stopR (a wall, the range's edge; a number or a function of t). Pure: drawn from t.
+// passing(t, [x, y]) 0..1: a call is passing that point now
+function rings(p, D, { at: [cx, cy], t0, t1 = Infinity, period = .8, speed = 520, maxR = 1000, stopR = Infinity, color = ROBOT.talker.body, span = 60, H = 110, dir = 0, width = 8, n = 3, gap = .12 }) {
+  const stop = typeof stopR === 'function' ? stopR : () => stopR, calls = Math.ceil(maxR / speed / period) + 1;
+  const D0 = dir * Math.PI / 180, half = r => Math.min(span * Math.PI / 180, Math.asin(Math.min(1, H / r)));
+  const pool = [...Array(calls * n)].map(() => put(path(p, '', { stroke: color, 'stroke-width': width, fill: 'none', 'stroke-linecap': 'round' }), { o: 0 }));
+  const live = t => {
+    const out = [], end = Math.min(maxR, stop(t));
+    if (t < t0) return out;
+    for (let c = Math.max(0, Math.floor((t - t0) / period) - calls + 1); ; c++) {
+      const tc = t0 + c * period; if (tc > t || tc > t1) break;
+      for (let j = 0; j < n; j++) { const r = 18 + (t - tc - j * gap) * speed; if (r >= 18 && r < end) out.push([r, j]); }
+    }
+    return out;
+  };
+  clockRun(t => {
+    const rs = live(t);
+    pool.forEach((e, k) => {
+      const it = rs[k];
+      if (!it) { put(e, { o: 0 }); if (e.getAttribute('d')) e.setAttribute('d', ''); return; }   // a hidden arc keeps no path: seeking and playing draw the same
+      const [r, j] = it, R = Math.round(r), h = half(R), a0 = D0 - h, a1 = D0 + h;
+      const d = `M${(cx + R * Math.cos(a0)).toFixed(1)} ${(cy + R * Math.sin(a0)).toFixed(1)}A${R} ${R} 0 0 1 ${(cx + R * Math.cos(a1)).toFixed(1)} ${(cy + R * Math.sin(a1)).toFixed(1)}`;
+      if (e.getAttribute('d') !== d) e.setAttribute('d', d);
+      const o = Math.min(1 - j * .2, (1 - r / maxR) * 2.5, (stop(t) - r) / 40, (r - 18) / 24);
+      put(e, { o: Math.round(Math.max(0, o) * 20) / 20 });
+    });
+  }, D, { tail: true });
+  const passing = (t, [x, y]) => { const d = Math.hypot(x - cx, y - cy); let v = 0; for (const [r] of live(t)) v = Math.max(v, 1 - Math.abs(r - d) / 90); return clamp01(v); };
+  return { pool, passing };
+}
+// the line two nodes talk on once they have found each other: a thin violet tube from a to b, its topic's name on a
+// plate, messages travelling it at RATE from t0 (te(k): when message k leaves a). drawAt(t) draws it on
+function link(p, D, { a, b, name = '/chatter', plate = true, t0 = Infinity, v = 380, k1 = 120, max = 10 }) {
+  const g = G(p), [ax, ay] = a, [bx, by] = b, len = Math.hypot(bx - ax, by - ay), d = `M${ax} ${ay}L${bx} ${by}`;
+  const outer = path(g, d, { stroke: ROOMS.violet, 'stroke-width': 22 }, { d: 0 }), inner = path(g, d, { stroke: ROOMS.glass, 'stroke-width': 11 }, { d: 0 });
+  const slips = [...Array(max)].map(() => roomsSlip(g, { o: 0, s: .34 }));
+  const pl = plate ? pill(g, name, null, { x: (ax + bx) / 2, y: (ay + by) / 2 - 48, bg: ROOMS.violet, ink: '#fff', size: 26, font: MONO, point: 12, line: ROOMS.violetDk }) : null;
+  clockRun(t => {
+    const on = new Set();
+    for (let k = 0; k <= k1; k++) {
+      const q = (t - (t0 + k / RATE)) * v / len; if (q < 0) break; if (q > 1) continue;
+      const j = k % max; on.add(j); put(slips[j], { o: Math.min(1, q * 8, (1 - q) * 8), x: ax + (bx - ax) * q, y: ay + (by - ay) * q });
+    }
+    slips.forEach((e, j) => { if (!on.has(j)) put(e, { o: 0, x: ax, y: ay }); });   // a hidden slip waits at the start (the same after a seek)
+  }, D, { tail: true });
+  const arrive = k => t0 + k / RATE + len / v;   // when message k reaches b
+  return Object.assign(g, { outer, inner, plate: pl, arrive, drawAt(t, dur = .7) { draw(outer, t, dur); draw(inner, t, dur); if (pl) popIn(pl, t + dur - .1); return g; },
+    shown() { put(outer, { d: 1 }); put(inner, { d: 1 }); if (pl) put(pl, { o: 1 }); return g; } });
+}
+// a brick wall: the network blocking multicast
+function wall(p, { x, y, w, h, o = 1 }) {
+  const g = G(p, { o });
+  mk('rect', { x, y, width: w, height: h, fill: ROOMS.part }, g);
+  let d = ''; for (let yy = y + 30, k = 0; yy < y + h; yy += 30, k++) { d += `M${x} ${yy}H${x + w}`; const jx = x + (k % 2 ? w / 2 : w / 4); d += `M${jx} ${yy - 30}v30`; if (!(k % 2)) d += `M${jx + w / 2} ${yy - 30}v30`; }
+  path(g, d, { stroke: ROOMS.partDk, 'stroke-width': 2, 'stroke-linecap': 'butt' });
+  mk('rect', { x, y, width: 6, height: h, fill: ROOMS.partDk }, g);
+  mk('rect', { x: x + w - 6, y, width: 6, height: h, fill: ROOMS.partLt }, g);
+  return g;
+}
+// a note with an address, held up: the other computer's IP for ROS_STATIC_PEERS
+function ipNote(p, { x, y, ip = IP_A, s = 1, o = 0 }) {
+  const g = G(p, { x, y, s, o, r: -3 }), fs = 30, w = screensWidth(ip, fs) + 40;
+  mk('rect', { x: -w / 2, y: -46, width: w, height: 92, rx: 8, fill: ROOMS.paper, stroke: ROOMS.yellowDk, 'stroke-width': 3 }, g);
+  T(g, 'A 的 IP', { x: -w / 2 + 16, y: -16, size: 20, weight: 700, fill: ROOMS.dim });
+  T(g, ip, { x: -w / 2 + 20, y: 28, size: fs, weight: 700, fill: ROOMS.ink, font: MONO });
+  return Object.assign(g, { w });
+}
+// how far a node looks for others (ROS_AUTOMATIC_DISCOVERY_RANGE): a dashed ring, tweened with a_cx, a_cy, a_rx, a_ry
+const rangeRing = (p, { cx, cy, rx, ry, o = 0 }) => put(mk('ellipse', { cx, cy, rx, ry, fill: CL.range, 'fill-opacity': .06, stroke: CL.range, 'stroke-width': 6, 'stroke-dasharray': '22 14', 'stroke-linecap': 'round' }, p), { o, a_cx: cx, a_cy: cy, a_rx: rx, a_ry: ry });
+
+// the usual two computers: A (talker) and B (listener), the network between; walkies when given their keys
+// ({ A: [[t, '37']], B: … }); returns everything a beat moves
+function pair(p, D, { walkies, lit = {}, pose = {}, labels = true, net = true } = {}) {
+  const L = { set: G(p), pcs: G(p), sound: G(p), mid: G(p), top: G(p) };
+  const nw = net ? network(L.set, [TWO.A, TWO.B]) : null;
+  const fA = foot(L.pcs, TWO.A.x + TWO.A.w / 2), fB = foot(L.pcs, TWO.B.x + TWO.B.w / 2);
+  const A = Object.assign(computer(fA.inner, D, TWO.A, { who: 'talker', label: labels ? 'A · 你的電腦' : null, pose: pose.A || (walkies ? 'holdR' : 'rest') }), { foot: fA });
+  const B = Object.assign(computer(fB.inner, D, TWO.B, { who: 'listener', label: labels ? 'B · 同學的電腦' : null, pose: pose.B || (walkies ? 'holdL' : 'rest') }), { foot: fB });
+  A.rb.eyes(0, .7, .1).live(D); B.rb.eyes(0, -.7, .1).live(D);   // keys added later still play (live reads them each frame)
+  let wA = null, wB = null;
+  if (walkies) {
+    wA = walkie(A.hold, D, { hand: t => A.rb.handAt(t, 'R'), keys: walkies.A, lit: lit.A || (() => 0) });
+    wB = walkie(B.hold, D, { hand: t => B.rb.handAt(t, 'L'), keys: walkies.B, lit: lit.B || (() => 0) });
+  }
+  return { L, A, B, tk: A.rb, ls: B.rb, wA, wB, net: nw };
+}
+// where talker's walkie (holdR) and listener's (holdL) hold their antennas, for rings: from the robot's pose at rest
+const antenna = (pc, side) => { const [x, y] = pc.rb.hand(side); return [x + 17 * .8, y - 152 * .8]; };
+
+/* ---------- vm: the computer's case, opened ---------- */
+const CASE = { A: { x: 80, y: 96, w: 540, h: 574 }, B: { x: 980, y: 96, w: 540, h: 574 } };
+const VM_SW = [800, 610];
+function tower(p, D, at, { who, label }) {
+  const { x, y, w, h } = at, g = G(p), left = who === 'talker', L = { box: G(g), vm: G(g), cab: G(g), top: G(g) };
+  mk('rect', { x, y, width: w, height: h, rx: 20, fill: '#d6cfc3', stroke: '#a59d90', 'stroke-width': 4 }, L.box);
+  mk('rect', { x: x + 22, y: y + 22, width: w - 44, height: h - 44, rx: 10, fill: '#3b3530' }, L.box);
+  path(L.box, `M${x + 50} ${y + h - 70}H${x + 180}L${x + 210} ${y + h - 100}H${x + 300}M${x + 60} ${y + h - 46}H${x + w - 120}`, { stroke: '#8a7040', 'stroke-width': 3 });
+  [[x + 60, y + h - 120], [x + 330, y + h - 80]].forEach(([cx, cy]) => mk('rect', { x: cx, y: cy, width: 70, height: 26, rx: 3, fill: '#1f1b18' }, L.box));
+  // the VM: a window inside the case, its own room and robot
+  const vx = x + 60, vy = y + 64, vw = w - 120, vh = 330;
+  mk('rect', { x: vx - 6, y: vy - 6, width: vw + 12, height: vh + 12, rx: 12, fill: '#6d5fb3' }, L.vm);
+  T(L.vm, 'VM（虛擬機）', { x: vx + 12, y: vy + 22, size: 22, weight: 700, fill: '#fff' });
+  const room = { x: vx, y: vy + 34, w: vw, h: vh - 34 };
+  mk('rect', { ...{ x: room.x, y: room.y, width: room.w, height: room.h }, fill: left ? ROOMS.warm : ROOMS.cool }, L.vm);
+  mk('rect', { x: room.x, y: room.y + room.h - 26, width: room.w, height: 26, fill: ROOMS.floorC }, L.vm);
+  const rb = robot(L.vm, who, { x: room.x + room.w / 2, y: room.y + room.h - 12, s: .5 }); put(rb.tag, { o: 1, s: 1 });
+  rb.eyes(0, left ? .7 : -.7, .1);
+  // NAT: the VM's cable runs to its own computer's NAT box, which alone goes out of the case's port
+  const port = [left ? x + w : x, y + h - 110], natAt = [left ? x + w - 90 : x + 90, y + h - 110];
+  const nat = G(L.cab);
+  path(nat, `M${room.x + room.w / 2} ${vy + vh + 6}V${natAt[1]}H${natAt[0]}`, { stroke: '#9aa3ad', 'stroke-width': 6, fill: 'none' });
+  mk('rect', { x: natAt[0] - 44, y: natAt[1] - 24, width: 88, height: 48, rx: 8, fill: '#5c6670', stroke: '#9aa3ad', 'stroke-width': 3 }, nat);
+  T(nat, 'NAT', { x: natAt[0], y: natAt[1] + 9, size: 24, weight: 800, fill: '#fff', anchor: 'middle', font: MONO });
+  mk('rect', { x: port[0] - 10, y: port[1] - 16, width: 20, height: 32, rx: 4, fill: '#262a30' }, L.box);
+  // bridged: its own cable, straight out through the case to the classroom network (hidden until shown)
+  const out = [left ? x + w : x, vy + 150];
+  const bridge = path(L.cab, `M${left ? vx + vw + 6 : vx - 6} ${vy + 150}H${out[0]}`, { stroke: ROOMS.yellow, 'stroke-width': 9 }, { d: 0 });
+  const lab = pill(L.top, label, null, { x: x + w / 2, y, bg: '#fffdf8', ink: ROOMS.ink, line: ROBOT[who].dark, size: 26 }); put(lab, { o: 1 });
+  return { g, L, rb, port, natAt, nat, out, bridge, vm: { x: vx, y: vy, w: vw, h: vh }, lab };
+}
+
+/* ---------- beats: [id, title, run(m, D), extra] ---------- */
+const BEATS = [
+  ['open', '兩台電腦', (m, D) => {
+    const p = panel(0); classroom(p);
+    // last chapter: both nodes on one computer (ch04's two rooms inside its screen)
+    const one = G(p), SC1 = { x: 400, y: 110, w: 800, h: 450 };
+    computer(one, D, SC1, { label: '一台電腦' });
+    const cam = camera(one, D, { box: [SC1.x, SC1.y, SC1.w, SC1.h], x: 800, y: 450 }), w = cam.world;
+    rooms(w); const tube = roomsTube(w, { x0: 400, x1: 1200, y: 630, h: 96 }); tube.edges.forEach(e => put(e, { d: 1 }));
+    roomsBell(w, -1, { x: 400, y: 630, h: 96, color: ROBOT.talker.body, dark: ROBOT.talker.dark, light: ROBOT.talker.light });
+    roomsBell(w, 1, { x: 1200, y: 630, h: 96, color: ROBOT.listener.body, dark: ROBOT.listener.dark, light: ROBOT.listener.light });
+    [robot(w, 'talker', { x: 200, y: ROOMS.floor, s: .9 }).eyes(0, .6, .2), robot(w, 'listener', { x: 1400, y: ROOMS.floor, s: .9 }).eyes(0, -.6, .2)].forEach(r => { put(r.tag, { o: 1, s: 1 }); r.live(D); });
+    // messages going down its tube, as in chapter 4 (one every 0.8 s on screen: a picture, no terminal here)
+    const slips = [...Array(4)].map(() => roomsSlip(tube.inside, { o: 0, y: 630, s: .55 }));
+    clockRun(t => slips.forEach((e, j) => { const q = ((t - .3 + j * .8) % 3.2) / 3.2; put(e, { o: t < .3 ? 0 : Math.min(1, q * 10, (1 - q) * 10), x: Math.round(452 + 696 * q) }); }), D, { tail: true });
+    const tOne = m('two', -.3), SPLIT = 1.2;
+    tw(one, { o: 0 }, tOne, .4);
+    clockRun(t => { const v = t > tOne + .5 ? 'none' : ''; if (one.style.display !== v) one.style.display = v; }, D, { tail: true });   // not drawn once gone (Firefox frame times)
+    // this week: two computers, yours (A, talker) and your partner's (B, listener): they come out of the one where it
+    // stood and slide apart, onto the classroom network
+    const W = pair(G(p), D), { tk, ls } = W;
+    [W.A.foot, W.B.foot].forEach((f, i) => { const x0 = f.cx0; put(f, { x: 800, o: 0 }); tw(f, { o: 1 }, tOne, .35); tw(f, { x: x0 }, tOne + .2, SPLIT, io); });
+    put(W.net, { o: 0 }); tw(W.net, { o: 1 }, tOne + SPLIT - .2, .5);
+    tk.eyes(tOne + .3, -.4, 0).eyes(tOne + SPLIT + .2, .7, .1); ls.eyes(tOne + .3, .4, 0).eyes(tOne + SPLIT + .2, -.7, .1);   // each looks where it goes, then at the other
+    // 「你的電腦跑 talker，同學的電腦跑 listener」: each waves as its computer is named, its plate jumps
+    tk.to(m('two', 3), 'wave', .35).to(m('two', 4.4), 'rest', .4).flash(m('two', 3.1)); pulse(W.A.lab, m('two', 3), 1.15);
+    ls.to(m('two', 5.6), 'waveL', .35).to(m('two', 7), 'rest', .4).flash(m('two', 5.7)); pulse(W.B.lab, m('two', 5.6), 1.15);
+    // how do they find each other? A question mark over the network; each looks for the other
+    const ask = robotSay(W.L.top, '?', { x: 800, y: 400, to: [800, 520], size: 64, o: 0 }); popIn(ask, m('ask', .3));
+    tk.eyes(m('ask'), .9, -.4).to(m('ask'), 'tiltR', .4); ls.eyes(m('ask', .3), -.9, -.4).to(m('ask', .3), 'tiltL', .4);
+    // and if nothing arrives? B's listener runs and prints nothing (a real run that heard nothing)
+    const tB = term(W.L.top, C.diffListener, TERM.B, { rows: 3, title: 'B · listener' }); tB.show(1); fadeIn(tB, m('fail', -.2));
+    const lit = outline(W.L.top, tB, CL.bad); tw(lit, { o: 1 }, m('fail', .6), .3);
+    const where = note(W.L.top, '收不到：從哪裡查起？', 0, 110, CL.bad, { point: 12, side: 'right' }); put(where, { x: TERM.B.x - 26 - where.w / 2 }); popIn(where, m('fail', 1));
+    ls.face(m('fail', .4), 'flat');
+  }, { lead: false }],
+
+  ['discover', '探索', (m, D) => {
+    const p = panel(0); classroom(p);
+    const W = pair(p, D), { tk, ls, A, B, L } = W;
+    // ROS 1: the reception desk everyone reports to first (roscore)
+    const desk = G(L.mid, { x: 800, y: 540, s: .8 });   // in the gap between the two screens
+    mk('rect', { x: -112, y: -78, width: 224, height: 82, rx: 8, fill: ROOMS.wood }, desk);
+    mk('rect', { x: -124, y: -92, width: 248, height: 18, rx: 6, fill: ROOMS.woodDk }, desk);
+    path(desk, 'M-14 -92Q-14 -110 0 -110Q14 -110 14 -92Z', { fill: ROOMS.brass, stroke: 'none' });
+    mk('rect', { x: -6, y: -186, width: 12, height: 94, fill: ROOMS.woodDk }, desk);
+    mk('rect', { x: -100, y: -238, width: 200, height: 60, rx: 10, fill: '#fffdf8', stroke: ROOMS.ink, 'stroke-width': 3 }, desk);
+    T(desk, 'roscore', { y: -198, size: 32, weight: 700, fill: ROOMS.ink, anchor: 'middle', font: MONO });
+    T(desk, '報到處', { y: -36, size: 26, weight: 700, fill: '#fff', anchor: 'middle' });
+    const ros1 = note(L.mid, 'ROS 1：大家先去報到', 800, 230, ROOMS.dim); popIn(ros1, .5);
+    put(desk, { o: 0, s: .5 }); tw(desk, { o: 1, s: .8 }, .3, .45, back);
+    tk.to(.6, 'pointR', .4).to(m('none', -.4), 'rest', .4); ls.to(.9, 'pointL', .4).to(m('none', -.4), 'rest', .4);
+    // ROS 2 has no such centre
+    const x = crossOut(L.mid, 800, 410, 90); tw(x, { o: 1 }, m('none'), .25);
+    dim([desk, x], m('none', 1.6), .45); tw(ros1, { o: 0 }, m('none', -.3), .3);
+    const ros2 = note(L.mid, 'ROS 2：沒有中心', 800, 230, ROOMS.violet); popIn(ros2, m('none', .4)); tw(ros2, { o: 0 }, m('shout', -.3), .3);
+    tw(desk, { o: 0 }, m('shout', -.4), .4); tw(x, { o: 0 }, m('shout', -.4), .4);
+    // every program, as it starts, calls out on the network: here I am, these are my topics (a megaphone, rings)
+    tk.to(m('shout', -.3), 'reachR', .4);
+    const mg = megaphone(A.hold, D, { hand: t => tk.handAt(t, 'R'), s: .8 }); tw(mg, { o: 1 }, m('shout', -.2), .3);
+    const mouth = mg.mouth(m('shout', 1)), R = rings(L.sound, D, { at: mouth, t0: m('shout', .3), t1: m('name', 2), maxR: 1150, span: 34 });
+    const say = robotSay(L.top, ['我在這裡！', '我有 /chatter'], { x: 300, y: 172, to: [290, 330], size: 30, o: 0 }); popIn(say, m('shout', .4)); tw(say, { o: 0 }, m('name', -.3), .3);
+    // whoever hears it connects straight to it: listener looks up, a line joins them
+    ls.eyes(m('hear', -.3), -.9, -.5).face(m('hear'), 'o').hop(m('hear', .2), 12).face(m('hear', .8), 'happy');
+    const yl = TWO.A.y + TWO.A.h - 120, lk = link(L.mid, D, { a: [tk.xAt(0) + 70, yl], b: [ls.xAt(0) - 70, yl], t0: m('hear', 1.6) });
+    lk.drawAt(m('hear', .6));
+    tk.to(m('hear', 1.4), 'rest', .5); tw(mg, { o: 0 }, m('hear', 1.3), .3);
+    slowBadge(p, [[m('hear', 1.6), null, 10 / RATE]]);
+    // this is called discovery, and DDS underneath does it
+    const nm = note(L.top, '探索 discovery：底下的 DDS 在做', 800, 196, ROOMS.violet); popIn(nm, m('name', .2)); tw(nm, { o: 0 }, m('list', -.4), .3);
+    // so on your partner's computer, ros2 node list shows your talker (the real output)
+    const tN = term(L.top, C.sameNodeList, TERM.B, { rows: 3, size: 24, title: 'B · ros2 node list' });
+    termAt(tN, C.sameNodeList, [[m('list', .6), 0, true], [m('list', 2), 3]], D, { cps: 22 }); fadeIn(tN, m('list', .2));
+    const row = C.sameNodeList.indexOf('/talker'); tw(tN.bar(row), { o: 1 }, m('list', 2.6), .3);
+    const seen = note(L.top, '看得到 A 的 talker', 0, 22 + 34 + 10 + (row + .5) * tN.lineH, ROBOT.talker.dark, { point: 12, side: 'right' });
+    put(seen, { x: TERM.B.x - 24 - seen.w / 2 }); popIn(seen, m('list', 3));
+  }, { lead: false }],
+
+  ['domain', '頻道號碼', (m, D) => {
+    const p = panel(0); classroom(p);
+    const tSame = m('same', .2), tDiff = m('diff', .4), tTune = m('id', 1.2);
+    let RA = null;
+    const W = pair(p, D, { walkies: { A: tune(tTune, SAME_ID), B: [...tune(tTune + .4, SAME_ID), [tDiff, DIFF_ID]] },
+      lit: { B: t => t < tDiff && RA ? RA.passing(t, antenna(W.B, 'L')) : 0 } });
+    const { tk, ls, wA, wB, L, A, B } = W;
+    [wA, wB].forEach(w => popIn(w, m('id', .3))); pulse(wB, tDiff, 1.2);
+    tk.eyes(tTune - .3, .5, .2).eyes(tTune + 2.2, .7, .1); ls.eyes(tTune + .1, -.5, .2).eyes(tTune + 2.6, -.7, .1);   // each looks at its walkie as it tunes
+    // a classroom where everyone calls out: rings from every side, all mixed up
+    const others = [[[-60, 300], 0, '#b5aa98'], [[1660, 380], 180, '#a9b8b2']].map(([at, dir, color], i) =>
+      rings(L.sound, D, { at, dir, t0: .3 + i * .25, t1: m('id', -.8), period: .9, speed: 420, color, span: 30, maxR: 1100 }));
+    rings(L.sound, D, { at: antenna(A, 'R'), t0: .5, t1: m('id', -.8), period: .9, maxR: 1100, span: 30 });
+    const mixed = robotSay(L.top, '?', { x: 1420, y: 300, to: [1380, 360], size: 50, o: 0 }); popIn(mixed, 1.6); tw(mixed, { o: 0 }, m('id', -.3), .3);
+    ls.to(1.4, 'tiltL', .4).to(m('id', -.3), 'holdL', .4); tk.to(1.6, 'tiltR', .4).to(m('id', -.3), 'holdR', .4);
+    // so every program has a channel number, ROS_DOMAIN_ID: like a walkie-talkie's channel
+    const idL = note(L.top, 'ROS_DOMAIN_ID ＝ 對講機的頻道', 800, 150, ROOMS.ink); popIn(idL, m('id', 1)); tw(idL, { o: 0 }, m('same', -.3), .3);
+    // both on 37: talker's call reaches listener's walkie, which lights (the real output on both sides)
+    RA = rings(L.sound, D, { at: antenna(A, 'R'), t0: tSame, period: .8, maxR: 1200, span: 30 });
+    const tA = term(L.top, C.sameTalker.map(shortTs), TERM.A, { rows: 4, title: 'A · talker' }); fadeIn(tA, m('same', -.3)); termFlow(tA, D, tSame);
+    const tB = term(L.top, C.sameListener.map(shortTs), TERM.B, { rows: 4, title: 'B · listener' }); fadeIn(tB, m('same', -.3));
+    const tHear = tSame + (antenna(B, 'L')[0] - antenna(A, 'R')[0]) / 520;
+    termFlow(tB, D, tHear); tw(tB, { o: 0 }, tDiff - .3, .3);
+    ls.eyes(tHear - .2, -.9, -.3).face(tHear, 'happy').hop(tHear, 12);
+    const sameL = note(L.top, `${SAME_ID} 和 ${SAME_ID}：聽得到`, 800, 300, CL.good); popIn(sameL, m('same', 1.4)); tw(sameL, { o: 0 }, m('diff', -.2), .3);
+    slowBadge(p, [[tSame, null, 10 / RATE]]);
+    // 37 and 38: the rings still pass, but listener's walkie stays dark; its terminal prints nothing (real)
+    const tA2 = term(L.top, C.diffTalker.map(shortTs), TERM.A, { rows: 4, title: 'A · talker' }); fadeIn(tA2, tDiff - .3); termFlow(tA2, D, tDiff); tw(tA, { o: 0 }, tDiff, .3);
+    const tB2 = term(L.top, C.diffListener, TERM.B, { rows: 4, title: 'B · listener' }); tB2.show(1); fadeIn(tB2, tDiff - .3);
+    ls.face(tDiff + .4, 'smile').eyes(tDiff + .8, -.9, -.3);
+    const diffL = note(L.top, `${SAME_ID} 和 ${DIFF_ID}：不同的頻道`, 800, 300, CL.bad); popIn(diffL, m('diff', 1.2));
+    // and no error message at all
+    const litB = outline(L.top, tB2, CL.bad); tw(litB, { o: 1 }, m('quiet'), .3);
+    const quiet = note(L.top, '沒有任何錯誤訊息', TERM.B.x + TERM.B.w / 2, 22 + tB2.h + 30, CL.bad, { point: 12, side: 'up' }); popIn(quiet, m('quiet', .5));
+    const dots = robotSay(L.top, '…', { x: 1430, y: 300, to: [1380, 360], size: 40, o: 0 }); popIn(dots, m('quiet', .8)); ls.face(m('quiet', .4), 'flat');
+  }, { lead: false }],
+
+  ['zero', '沒設定就是零', (m, D) => {
+    const p = panel(0); classroom(p);
+    const tC = m('class', -.5), MOVE = 1.2, tOurs = m('ours', .4);
+    const L = { set: G(p), pcs: G(p), sound: G(p), top: G(p) };
+    // nothing set: echo shows it empty, that is 0 (the real output); the walkie-talkies' screens blank, then 0
+    const net2 = network(L.set, [TWO.A, TWO.B]); tw(net2, { o: 0 }, tC, .4);
+    const env = term(L.top, C.envDefault.slice(0, 2), { x: 560, y: 22, w: 480 }, { rows: 2, size: 26, title: '沒設定的時候' });
+    termAt(env, C.envDefault, [[.3, 0, true], [1.4, 2]], D, { cps: 24 }); fadeIn(env, .1);
+    const box = termBox(env, 1, EMPTY_ID, EMPTY_ID, { stroke: SCREENS.str }); tw(box, { o: 1 }, m('empty', .2), .3);
+    const zeroL = note(L.top, '空的 ＝ 零號頻道', 800, 22 + env.h + 34, ROOMS.ink, { point: 12, side: 'up' }); popIn(zeroL, m('empty', 1));
+    tw(env, { o: 0 }, tC, .4); tw(zeroL, { o: 0 }, tC, .4);
+    // the whole class on 0: the two step back (smaller) and a classmate's computer (C) slides in from the right
+    const SPOT = { A: { x: 280, s: K3 }, B: { x: 800, s: K3 }, C: { x: 1320, s: K3 } };
+    const pc = (k, who, scr, pose) => { const f = foot(L.pcs, scr.x + scr.w / 2); return Object.assign(computer(f.inner, D, scr, { who, pose }), { foot: f }); };
+    const pcs = { A: pc('A', 'talker', TWO.A, 'holdR'), B: pc('B', 'listener', TWO.B, 'holdL'), C: pc('C', 'listener', TWO.B, 'holdL') };
+    put(pcs.C.foot, { x: 1980, s: K3 });
+    ['A', 'B', 'C'].forEach((k, i) => tw(pcs[k].foot, SPOT[k], tC + i * .12, MOVE, io));
+    const net3 = network(L.set, [{ x: 279, w: 2 }, { x: 799, w: 2 }, { x: 1319, w: 2 }], { label: false, at: [540, 668], s: .8, k: K3 }); put(net3, { o: 0 }); tw(net3, { o: 1 }, tC + MOVE - .2, .4);
+    // their name plates in stage space, the same size before and after the move
+    const plate = (words, x, y, who, t0, t1) => { const g = note(L.top, words, x, y, ROBOT[who].dark, { size: 24 }); if (t0 != null) popIn(g, t0); else put(g, { o: 1 }); if (t1 != null) tw(g, { o: 0 }, t1, .3); return g; };
+    const by2 = TWO.A.y + TWO.A.h + 16, by3 = DESK + K3 * (by2 - DESK);
+    plate('A · 你的電腦', 370, by2, 'talker', null, tC); plate('B · 同學的電腦', 1230, by2, 'listener', null, tC);
+    plate('A · 你', 280, by3, 'talker', tC + MOVE); plate('B · 你的同組', 800, by3, 'listener', tC + MOVE + .1); plate('C · 別組的同學', 1320, by3, 'listener', tC + MOVE + .2);
+    // the channels: nothing (0) for everyone; then each their own: A 37, B 25, C 12 (the user's choice: all different)
+    const mine = { A: SAME_ID, B: '25', C: OWN_ID }, flip = { A: tOurs, B: tOurs + .35, C: tOurs + .7 };
+    const ant = (k, side) => { const [x, y] = pcs[k].rb.hand(side); return pcs[k].foot.at([x + 17 * .8, y - 152 * .8], SPOT[k]); };   // where it stands after the move
+    const tRing = tC + MOVE + .3;
+    const R0 = rings(L.sound, D, { at: ant('A', 'R'), t0: tRing, t1: tOurs + .4, maxR: 1300, H: 90 });
+    const ws = {};
+    ['A', 'B', 'C'].forEach(k => {
+      const r = pcs[k].rb, side = k === 'A' ? 'R' : 'L';
+      r.eyes(0, k === 'A' ? .7 : -.7, .1).live(D);
+      const keys = k === 'C' ? [[0, '0'], [flip.C, mine.C]] : [[0, ''], [m('empty', 1.2), '0'], [flip[k], mine[k]]];
+      ws[k] = walkie(pcs[k].hold, D, { hand: t => r.handAt(t, side), keys, dimNum: t => t < m('empty', 1.2) + 1.2 && k !== 'C',
+        lit: k === 'A' ? () => 0 : t => t < flip[k] ? R0.passing(t, ant(k, side)) : 0 });
+      pulse(ws[k], flip[k], 1.2);
+    });
+    pulse(ws.A, m('empty', 1.2), 1.15); pulse(ws.B, m('empty', 1.35), 1.15);
+    // a classmate's listener hears your talker too (C's real output)
+    const tHearC = tRing + (ant('C', 'L')[0] - ant('A', 'R')[0]) / 520;
+    pcs.C.rb.eyes(tHearC - .3, -.9, -.4).face(tHearC, 'o').hop(tHearC, 10).face(m('warn'), 'flat');
+    pcs.B.rb.face(tHearC - .3, 'happy');
+    const tCl = term(L.top, C.zeroC.map(shortTs), TERM.B, { rows: 4, title: 'C · listener' }); fadeIn(tCl, m('mix', -.3)); termFlow(tCl, D, m('mix', .2));
+    const mixL = note(L.top, 'C 也收到了', 0, 110, ROBOT.listener.dark, { point: 12, side: 'right' }); put(mixL, { x: TERM.B.x - 24 - mixL.w / 2 }); popIn(mixL, m('mix', .8));
+    tw(tCl, { o: 0 }, m('warn', -.3), .3); tw(mixL, { o: 0 }, m('warn', -.3), .3);
+    slowBadge(p, [[m('mix', .2), m('warn', -.3), 10 / RATE]]);
+    // ros2 node list on C: two listeners with the same name, and the warning (real, the long line wrapped)
+    const NL = wrapCols(C.zeroNodeList, 56);
+    const tNl = term(L.top, NL, TERM.B, { rows: NL.length, size: 20, title: 'C · ros2 node list' }); tNl.show(NL.length); fadeIn(tNl, m('warn', -.3));
+    NL.forEach((l, i) => { if (l === '/listener') tw(termBox(tNl, i, l, l), { o: 1 }, m('warn', 1 + i * .3), .3); });
+    const wi = NL.findIndex(l => l.startsWith('WARNING')); tw(tNl.bar(wi), { o: 1 }, m('warn', 2), .3); tw(tNl.bar(wi + 1), { o: 1 }, m('warn', 2), .3);
+    const twoL = note(L.top, '兩個同名的 listener', 0, 22 + 44 + 1.5 * tNl.lineH, CL.bad, { point: 12, side: 'right' }); put(twoL, { x: TERM.B.x - 24 - twoL.w / 2 }); popIn(twoL, m('warn', 1.4));
+    // so in this course everyone has a number of their own, set by week 1's checklist
+    dim([tNl, twoL], m('ours', -.2), .25);
+    const oursL = note(L.top, '每個人有自己的號碼（第一週的環境檢查表）', 0, 220, ROOMS.ink); put(oursL, { x: 40 + oursL.w / 2 }); popIn(oursL, m('ours', .2));
+    pcs.C.rb.face(flip.C + .5, 'smile');
+    // week 1's checklist: a clipboard, its ROS_DOMAIN_ID line ticked
+    const cb = G(L.top, { x: 720, y: 214, o: 0 });
+    mk('rect', { x: -120, y: -82, width: 240, height: 164, rx: 10, fill: '#fffdf8', stroke: ROOMS.woodDk, 'stroke-width': 4 }, cb);
+    mk('rect', { x: -36, y: -94, width: 72, height: 20, rx: 6, fill: '#8d8a84' }, cb);
+    T(cb, '環境檢查表', { y: -44, size: 24, weight: 800, fill: ROOMS.ink, anchor: 'middle' });
+    // three of its section C items, in its order (the course's environment checklist): the first two already ticked
+    ['ros2 --help', 'turtlesim_node', 'ROS_DOMAIN_ID'].forEach((w, i) => {
+      mk('rect', { x: -100, y: -24 + i * 34, width: 22, height: 22, rx: 4, fill: 'none', stroke: ROOMS.dim, 'stroke-width': 3 }, cb);
+      T(cb, w, { x: -68, y: -6 + i * 34, size: 19, weight: i === 2 ? 700 : 500, fill: i === 2 ? ROOMS.ink : ROOMS.dim, font: MONO });
+      if (i < 2) path(cb, `M-98 ${-14 + i * 34}L-89 ${-5 + i * 34}L-72 ${-28 + i * 34}`, { stroke: '#9cbf9f', 'stroke-width': 5 });
+    });
+    const tick = path(cb, 'M-98 54L-89 63L-72 40', { stroke: CL.good, 'stroke-width': 6 }, { d: 0 });
+    put(cb, { s: .6 }); tw(cb, { o: 1, s: 1 }, m('ours', 2.6), .45, back); draw(tick, m('ours', 3.4), .4);
+  }, { lead: false }],
+
+  ['q1', '小測驗', (m, D) => {
+    const p = panel(0); classroom(p);
+    const W = pair(G(p, Q_VIEW), D, { walkies: { A: [[0, SAME_ID]], B: [[0, DIFF_ID]] } });
+    rings(W.L.sound, D, { at: antenna(W.A, 'R'), t0: .4, period: .9, maxR: 1200, span: 30 });
+    const dots = robotSay(W.L.top, '…', { x: 1480, y: 410, to: [1418, 440], size: 40, o: 0 });   // beside its head: below the answered card
+    S.q1 = { tk: W.tk, ls: W.ls, wA: W.wA, wB: W.wB, dots };
+  }, { lead: false, ask: done => quiz(Q1_CARD, [{
+    id: 'c-domain-diff', prompt: [bi(`電腦 A 設 ROS_DOMAIN_ID=${SAME_ID} 跑 talker，電腦 B 設 ${DIFF_ID} 跑 listener，B 的 listener 會怎樣？`,
+      `Computer A sets ROS_DOMAIN_ID=${SAME_ID} and runs talker; computer B sets ${DIFF_ID} and runs listener. What does B's listener do?`)],
+    build: choice(Q1_OPTS.map(o => [o]), Q1_RIGHT, Q1_WHY, Q1_WRONG, () => { const { dots, ls } = S.q1; fx(dots, { o: 1 }, .1, .3); pulseFx(dots, 1.1); }),
+  }], done) }],
+
+  ['range', '找多遠', (m, D) => {
+    const p = panel(0); classroom(p);
+    const tLocal = m('local', .3);
+    let RA = null;
+    const W = pair(p, D, { walkies: { A: [[0, SAME_ID]], B: [[0, SAME_ID]] }, lit: { B: t => t < tLocal && RA ? RA.passing(t, antenna(W.B, 'L')) : 0 } });
+    const { tk, ls, L, A, B } = W;
+    // ROS_AUTOMATIC_DISCOVERY_RANGE: how far it looks. Unset, SUBNET: the whole classroom network (the real value)
+    const nameL = note(L.top, 'ROS_AUTOMATIC_DISCOVERY_RANGE：要找多遠', 800, 150, CL.range); popIn(nameL, 1.6); tw(nameL, { o: 0 }, m('subnet', -.5), .3);
+    const ring = rangeRing(L.mid, { cx: 800, cy: 430, rx: 790, ry: 262 });
+    put(ring, { a_rx: 160, a_ry: 60 }); tw(ring, { o: 1 }, m('subnet', -.5), .3); tw(ring, { a_rx: 790, a_ry: 262 }, m('subnet', -.5), 1, out);   // it opens out round the classroom
+    const env = term(L.top, C.envDefault.slice(2), TERM.A, { rows: 2, size: 22, title: '沒設定的時候' }); env.show(2); fadeIn(env, m('subnet', -.3));
+    tw(termBox(env, 1, RANGE_DEFAULT, RANGE_DEFAULT), { o: 1 }, m('subnet', .4), .3);
+    const subL = note(L.top, 'SUBNET：同一個網段都找', 800, 430 - 262, CL.range); popIn(subL, m('subnet', .6)); tw(subL, { o: 0 }, m('local', -.3), .3);
+    // LOCALHOST: only its own computer. The ring shrinks round B; A's call dies at its edge (B's real setting)
+    const edge = TWO.B.x - 40, src = antenna(A, 'R');
+    tw(ring, { a_cx: TWO.B.x + TWO.B.w / 2, a_cy: 428, a_rx: TWO.B.w / 2 + 40, a_ry: 232 }, tLocal - .2, .9, io);
+    RA = rings(L.sound, D, { at: src, t0: 1, period: .9, maxR: 1200, span: 30, stopR: t => t < tLocal + .5 ? Infinity : edge - src[0] });
+    tw(env, { o: 0 }, m('local', -.3), .3);
+    const envB = term(L.top, C.localEnv, TERM.B, { rows: 2, size: 22, title: 'B 的設定' }); envB.show(2); fadeIn(envB, m('local', -.3));
+    tw(termBox(envB, 1, RANGE_LOCAL, RANGE_LOCAL), { o: 1 }, m('local', .6), .3);
+    const locL = note(L.top, 'LOCALHOST：只找自己這台', TWO.B.x + TWO.B.w / 2, 186, CL.range); popIn(locL, m('local', .8));
+    const xx = crossOut(L.top, edge, src[1], 24); tw(xx, { o: 1 }, m('solo', .9), .25);
+    const far = note(L.top, '別台的：收不到', edge - 140, src[1] - 70, CL.bad); popIn(far, m('solo', 1.2));
+    // inside the same computer it still works: a talker on B too, its messages reach listener (the real output)
+    const tk2 = robot(B.cast, 'talker', { x: TWO.B.x + 120, y: TWO.B.y + TWO.B.h - 16, s: .5 }); put(tk2.tag, { o: 1, s: 1 }); tk2.eyes(0, .8, .1).live(D);
+    fadeIn(tk2, m('solo', -.2), .4);
+    const lk = link(B.hold, D, { a: [TWO.B.x + 160, TWO.B.y + TWO.B.h - 70], b: [ls.hand('L')[0] - 50, TWO.B.y + TWO.B.h - 70], plate: false, t0: m('solo', .9), v: 260 });
+    lk.drawAt(m('solo', .3), .5);
+    tw(envB, { o: 0 }, m('solo', -.1), .3);
+    const tB = term(L.top, C.localSamePc.map(shortTs), TERM.B, { rows: 3, title: 'B · listener' }); fadeIn(tB, m('solo', -.1)); termFlow(tB, D, lk.arrive(0));
+    ls.eyes(m('solo', .4), -.9, .2).face(lk.arrive(0), 'happy');
+    const sameL = note(L.top, '同一台：照樣收得到', TWO.B.x + TWO.B.w / 2, 300, CL.good); popIn(sameL, m('solo', .6));
+    slowBadge(p, [[m('solo', .9), null, 10 / RATE]]);
+    // when to use it: practising alone, not wanting to be disturbed
+    const when = note(L.top, '一個人練習、不想被打擾的時候', 380, 120, ROOMS.ink); popIn(when, m('when', .3));
+  }, { lead: false }],
+
+  ['vm', '虛擬機的網路', (m, D) => {
+    // the camera starts close on A's opened case (the VM hiding inside) and pulls back as another computer comes looking
+    const p = panel(0), cam = camera(p, D, { x: 450, y: 390, z: 1.22 }), w = cam.world; classroom(w);
+    cam.to({ x: 800, y: 450, z: 1 }, m('nat', 2.4), 1.6, soft);
+    const L = { set: G(w), pcs: G(w), mid: G(w), top: G(w) };
+    const A = tower(L.pcs, D, CASE.A, { who: 'talker', label: 'A · 你的電腦' }), B = tower(L.pcs, D, CASE.B, { who: 'listener', label: 'B · 同學的電腦' });
+    [A, B].forEach(t => t.rb.live(D));
+    const sw = network(L.set, [], { at: VM_SW });
+    put(sw.label, { o: 0 }); tw(sw.label, { o: 1 }, m('nat', 3.4), .4);   // shown once the camera has pulled back: close up, it lay under the captions
+    const toSw = (port, dy = 10) => path(L.set, `M${port[0]} ${port[1]}C${(port[0] + VM_SW[0]) / 2} ${port[1]} ${(port[0] + VM_SW[0]) / 2} ${VM_SW[1] + dy} ${VM_SW[0] + (port[0] < VM_SW[0] ? -96 : 96)} ${VM_SW[1] + dy}`, { stroke: CL.cable, 'stroke-width': 7, fill: 'none' });
+    toSw(A.port); toSw(B.port);
+    // NAT (VMware's default): the VM hides behind its own computer; others cannot find it
+    const natL = note(L.top, 'NAT：躲在自己的電腦後面', CASE.A.x + CASE.A.w / 2 - 40, A.natAt[1] - 64, ROOMS.dim); popIn(natL, m('nat', 1.5)); tw(natL, { o: 0 }, m('bridge', -.3), .3);
+    [A.nat, B.nat].forEach(n => put(n, { o: 1 }));
+    const look = path(L.mid, `M${B.port[0] - 10} ${B.port[1] - 30}C${VM_SW[0] + 80} 300 ${VM_SW[0] - 80} 300 ${A.port[0] + 26} ${A.port[1] - 40}`, { stroke: ROBOT.listener.dark, 'stroke-width': 6, 'stroke-dasharray': '14 10' }, { d: 0 });
+    draw(look, m('nat', 3), .8); tw(look, { o: 0 }, m('bridge', -.3), .3);
+    const xx = crossOut(L.mid, A.port[0] + 26, A.port[1] - 40, 22); tw(xx, { o: 1 }, m('nat', 3.8), .25); tw(xx, { o: 0 }, m('bridge', -.3), .3);
+    // B keeps trying: a probe runs along the arc and stops at A's case, again and again, until A's VM is bridged
+    const bez = (q, a, b, c, d) => { const u = 1 - q; return u * u * u * a + 3 * u * u * q * b + 3 * u * q * q * c + q * q * q * d; };
+    const P = [[B.port[0] - 10, B.port[1] - 30], [VM_SW[0] + 80, 300], [VM_SW[0] - 80, 300], [A.port[0] + 26, A.port[1] - 40]];
+    const probe = put(mk('circle', { r: 13, fill: ROBOT.listener.body, stroke: '#fffdf8', 'stroke-width': 4 }, L.mid), { o: 0 });
+    const P0 = m('nat', 4.4), PER = 2.4, TRIP = 1.5, PEND = m('bridge', -.6);
+    clockRun(t => {
+      const q = ((t - P0) % PER) / TRIP;
+      if (t < P0 || t > PEND || q > 1) return put(probe, { o: 0, x: P[0][0], y: P[0][1] });
+      put(probe, { o: Math.min(1, (1 - q) * 6), x: Math.round(bez(q, ...P.map(v => v[0]))), y: Math.round(bez(q, ...P.map(v => v[1]))) });
+    }, D, { tail: true });
+    // A's VM lit at the start, while the camera is close on it
+    const vmLit = put(mk('rect', { x: A.vm.x - 16, y: A.vm.y - 16, width: A.vm.w + 32, height: A.vm.h + 32, rx: 16, fill: 'none', stroke: ROOMS.violetLt, 'stroke-width': 9 }, L.mid), { o: 0 });
+    tw(vmLit, { o: 1 }, .8, .4); tw(vmLit, { o: 0 }, m('nat', 2.2), .4);
+    const lost = note(L.top, '別台找不到它', VM_SW[0], 260, CL.bad); popIn(lost, m('nat', 4)); tw(lost, { o: 0 }, m('bridge', -.3), .3);
+    // bridged: the VM gets its own cable, straight to the classroom network
+    const bridgeTo = t => path(L.mid, `M${t.out[0]} ${t.out[1]}C${(t.out[0] + VM_SW[0]) / 2} ${t.out[1]} ${(t.out[0] + VM_SW[0]) / 2} ${VM_SW[1] - 20} ${VM_SW[0] + (t.out[0] < VM_SW[0] ? -96 : 96)} ${VM_SW[1] - 20}`, { stroke: ROOMS.yellow, 'stroke-width': 9 }, { d: 0 });
+    const bA = bridgeTo(A), bB = bridgeTo(B);
+    draw(A.bridge, m('bridge', .3), .3); draw(bA, m('bridge', .55), .7); draw(B.bridge, m('bridge', 1.2), .3); draw(bB, m('bridge', 1.45), .7);
+    // once both are on, data runs along the yellow cables (light dashes moving towards the network and back)
+    const flow = [A.bridge, bA, B.bridge, bB].map((e, i) => put(path(L.mid, e.getAttribute('d'), { stroke: '#fff6cc', 'stroke-width': 4, 'stroke-dasharray': '6 26' }), { o: 0 }));
+    flow.forEach(e => tw(e, { o: .9 }, m('bridge', 2.4), .4));
+    let lastOff = null;
+    clockRun(t => { const off = String(-Math.round((t * 70) % 32)); if (off !== lastOff) { lastOff = off; flow.forEach(e => e.setAttribute('stroke-dashoffset', off)); } }, D, { tail: true });
+    dim([A.nat, B.nat], m('bridge', .3), .35);
+    const brL = note(L.top, '橋接：直接接上教室的網路', VM_SW[0], 260, ROOMS.yellowDk); popIn(brL, m('bridge', 1)); tw(brL, { o: 0 }, m('ping', -.3), .3);
+    // a ping there and back along the cables: connected
+    const route = [[A.vm.x + A.vm.w, A.out[1]], [A.out[0], A.out[1]], [(A.out[0] + VM_SW[0]) / 2, A.out[1] + 60], [VM_SW[0] - 96, VM_SW[1] - 20], [VM_SW[0] + 96, VM_SW[1] - 20], [(B.out[0] + VM_SW[0]) / 2, B.out[1] + 60], [B.out[0], B.out[1]], [B.vm.x, B.out[1]]];
+    const segs = route.slice(1).map((q, i) => Math.hypot(q[0] - route[i][0], q[1] - route[i][1])), total = segs.reduce((a, b) => a + b, 0);
+    const along = u => { let d = u * total; for (let i = 0; i < segs.length; i++) { if (d <= segs[i]) { const q = d / segs[i]; return [route[i][0] + (route[i + 1][0] - route[i][0]) * q, route[i][1] + (route[i + 1][1] - route[i][1]) * q]; } d -= segs[i]; } return route[route.length - 1]; };
+    const pk = pill(L.top, 'ping', null, { x: 0, y: 0, bg: ROOMS.ink, ink: '#fff', size: 22, font: MONO });
+    const rp = pill(L.top, '回覆', null, { x: 0, y: 0, bg: ROBOT.listener.dark, ink: '#fff', size: 22 });
+    const T0 = m('ping', .2), GO = 1.3;
+    clockRun(t => {
+      const u = (t - T0) / GO, v = (t - T0 - GO - .2) / GO;
+      if (u >= 0 && u <= 1) put(pk, { o: 1, x: along(u)[0], y: along(u)[1] - 30 }); else put(pk, { o: 0, x: 0, y: 0 });
+      if (v >= 0 && v <= 1) put(rp, { o: 1, x: along(1 - v)[0], y: along(1 - v)[1] - 30 }); else put(rp, { o: 0, x: 0, y: 0 });
+    }, D, { tail: true });
+    const okL = note(L.top, 'ping 得通：接上了', VM_SW[0], 260, CL.good); popIn(okL, T0 + 2 * GO + .3);
+    A.rb.face(T0 + 2 * GO + .3, 'happy'); B.rb.face(T0 + GO, 'happy');
+  }, { lead: false }],
+
+  ['multicast', '擋掉群播', (m, D) => {
+    const p = panel(0); classroom(p);
+    let RA = null;
+    const W = pair(p, D, { walkies: { A: [[0, SAME_ID]], B: [[0, SAME_ID]] }, lit: { B: t => RA ? RA.passing(t, antenna(W.B, 'L')) : 0 } }), { tk, ls, L, A, B } = W;
+    // some networks block multicast: a wall rises on the network; the calls that reached B before die at it now
+    const tWall = 2, wl = wall(L.mid, { x: WALL.x, y: WALL.y, w: WALL.w, h: SW_AT[1] - 26 - WALL.y, o: 0 }); put(wl, { y: 40 }); tw(wl, { o: 1, y: 0 }, tWall, .6, out);
+    mk('ellipse', { cx: WALL.x + WALL.w / 2, cy: NOTE_Y, rx: 10, ry: 16, fill: '#6e6156' }, wl);   // the small hole the straight line will pass
+    const src = antenna(A, 'R');
+    RA = rings(L.sound, D, { at: src, t0: .6, period: .8, maxR: 1200, span: 30, stopR: t => t < tWall + .4 ? Infinity : WALL.x - src[0] });
+    const blk = note(L.top, '擋掉群播', 800, WALL.y - 40, CL.bad); popIn(blk, m('block', .4));
+    // the same number, the network works, and still nothing (B's real terminals)
+    const tL = term(L.top, C.nomcListener, TERM.B, { rows: 1, title: 'B · listener' }); tL.show(1); fadeIn(tL, m('none', -.3));
+    const tN = term(L.top, C.nomcNodeList, TERM.B, { rows: 1, title: 'B · ros2 node list', y: 22 + tL.h + 10 }); tN.show(1); fadeIn(tN, m('none', .3));
+    const none = note(L.top, '號碼一樣，還是一則都收不到', 0, 22 + tL.h + 5, CL.bad, { point: 12, side: 'right' }); put(none, { x: TERM.B.x - 24 - none.w / 2 }); popIn(none, m('none', 1));
+    ls.face(m('none', .5), 'flat').eyes(m('none', .5), -.9, -.3);
+    // the fix: tell it where the other one is. A's address (hostname -I, real) on a note in listener's hand
+    tw(tL, { o: 0 }, m('peers', -.3), .3); tw(tN, { o: 0 }, m('peers', -.3), .3); tw(none, { o: 0 }, m('peers', -.3), .3);
+    const tIp = term(L.top, C.peersIp, TERM.A, { rows: 2, size: 24, title: 'A · 終端機' }); tIp.show(2); fadeIn(tIp, m('peers', -.2));
+    tw(termBox(tIp, 1, C.peersIp[1], IP_A), { o: 1 }, m('peers', 1), .3);
+    const tE = term(L.top, C.peersEnv, TERM.B, { rows: 2, size: 24, title: 'B 的設定' }); tE.show(2); fadeIn(tE, m('peers', .2));
+    tw(termBox(tE, 1, IP_A, IP_A), { o: 1 }, m('peers', 1.4), .3);
+    ls.to(m('peers', .3), { ...ROBOT_POSE.holdL, R: ROBOT_POSE.showR.R, head: 2 }, .4);   // the note up in one hand, the walkie still in the other
+    const nt = ipNote(B.hold, { x: 0, y: 0, s: .85 });
+    clockRun(t => { const [x, y] = ls.handAt(t, 'R'); put(nt, { x: Math.round(x - 20), y: Math.round(y - 140) }); }, D, { tail: true });   // held up over its head, its face clear
+    tw(nt, { o: 1 }, m('peers', .6), .3);
+    // no waiting for a call: it goes straight there, through the wall, and listener hears (real output, from 154)
+    const y0 = NOTE_Y;
+    const line = path(L.mid, `M${ls.hand('L')[0] - 20} ${y0}L${tk.hand('R')[0] + 20} ${y0}`, { stroke: ROOMS.ink, 'stroke-width': 6 }, { d: 0 });
+    draw(line, m('peers', 2.4), .8);
+    const lk = link(L.mid, D, { a: [tk.hand('R')[0] + 20, y0], b: [ls.hand('L')[0] - 20, y0], plate: false, t0: m('works', .6) });
+    lk.drawAt(m('works', -.1), .6);
+    const goL = note(L.top, '直接連過去', 800, y0 + 70, ROOMS.ink); popIn(goL, m('works', .4));
+    tw(tE, { o: 0 }, m('works', -.3), .3);
+    const tB = term(L.top, C.peersListener.map(shortTs), TERM.B, { rows: 4, title: 'B · listener' }); fadeIn(tB, m('works', -.3)); termFlow(tB, D, lk.arrive(0));
+    ls.face(lk.arrive(0), 'happy').hop(lk.arrive(0), 12).to(lk.arrive(0) + .4, 'holdL', .5);
+    tw(nt, { o: 0 }, lk.arrive(0) + .4, .3);
+    slowBadge(p, [[m('works', .6), null, 10 / RATE]]);
+  }, { lead: false }],
+
+  ['q2', '小測驗', (m, D) => {
+    const p = panel(0); classroom(p);
+    const W = pair(G(p, Q_VIEW), D, { walkies: { A: [[0, SAME_ID]], B: [[0, SAME_ID]] } }), { tk, ls, L, A, B } = W;
+    ls.face(.3, 'flat');
+    const wl = wall(L.mid, { x: WALL.x, y: WALL.y, w: WALL.w, h: SW_AT[1] - 26 - WALL.y });
+    mk('ellipse', { cx: WALL.x + WALL.w / 2, cy: NOTE_Y, rx: 10, ry: 16, fill: '#6e6156' }, wl);
+    const src = antenna(A, 'R');
+    rings(L.sound, D, { at: src, t0: .3, period: .8, maxR: 1200, span: 30, stopR: WALL.x - src[0] });
+    const y0 = NOTE_Y, line = path(L.mid, `M${ls.hand('L')[0] - 20} ${y0}L${tk.hand('R')[0] + 20} ${y0}`, { stroke: ROOMS.ink, 'stroke-width': 6 }, { o: 0 });
+    const nt = ipNote(B.hold, { x: ls.hand('R')[0] - 20, y: ls.hand('R')[1] - 190, s: .85 });
+    S.q2 = { wl, line, nt, tk, ls, wA: W.wA, wB: W.wB };
+  }, { lead: false, ask: done => quiz(Q2_CARD, [{
+    id: 'c-static-peers', prompt: [bi(`號碼一樣、兩台 ping 得通、ROS_AUTOMATIC_DISCOVERY_RANGE 也都是 ${RANGE_DEFAULT}，還是收不到。下一步要做什麼？`,
+      `Same number, the two computers can ping each other, and ROS_AUTOMATIC_DISCOVERY_RANGE is ${RANGE_DEFAULT} on both, yet nothing arrives. What do you do next?`)],
+    build: choice(Q2_OPTS.map(o => [o]), Q2_RIGHT, Q2_WHY, Q2_WRONG, () => { const { line, nt } = S.q2; fx(nt, { o: 1 }, .1, .3); fx(line, { o: 1 }, .5, .4); }),
+  }], done) }],
+
+  ['wrap', '整理', (m, D) => {
+    const p = panel(0); mk('rect', { x: 0, y: 0, width: 1600, height: 900, fill: CL.wall }, p);
+    const cells = [[24, 30], [812, 30], [24, 396], [812, 396]], CW = 764, CH = 346;
+    const gs = cells.map(([x, y]) => { const g = G(p, { o: 0 }); mk('rect', { x, y, width: CW, height: CH, rx: 18, fill: '#fffdf8', stroke: '#e0d8c6', 'stroke-width': 3 }, g); return g; });
+    // the heading while it is said: when nothing arrives, check in order (four steps), then the four cells come
+    const head = G(p, { x: 800, y: 420 });
+    T(head, '收不到的時候，依序檢查', { y: 0, size: 54, weight: 800, fill: ROOMS.ink, anchor: 'middle' });
+    const dots = [ROOMS.ink, CL.range, ROOMS.yellowDk, CL.bad].map((c, i) => { const d = G(head, { x: (i - 1.5) * 110, y: 90 }); mk('circle', { r: 34, fill: c }, d); T(d, String(i + 1), { y: 13, size: 38, weight: 800, fill: '#fff', anchor: 'middle' }); return d; });
+    put(head, { o: 0, s: .8 }); tw(head, { o: 1, s: 1 }, .3, .5, back);
+    dots.forEach((d, i) => popIn(d, 1.2 + i * .35));
+    tw(head, { o: 0 }, m('w1', -.4), .35);
+    // 1: the two walkie-talkies on the same channel
+    { const [x, y] = cells[0], g = gs[0];
+      walkie(g, D, { hand: () => [x + 260, y + 300], s: 1.3, keys: [[0, SAME_ID]] });
+      const call = rings(g, D, { at: [x + 300, y + 200], t0: m('w1', .8), period: 1.4, speed: 220, maxR: 300, H: 60, width: 6 });   // one calls, the other hears
+      walkie(g, D, { hand: () => [x + 500, y + 300], s: 1.3, keys: [[0, SAME_ID]], lit: t => call.passing(t, [x + 460, y + 200]) });
+      T(g, '＝', { x: x + 380, y: y + 225, size: 64, weight: 800, fill: ROOMS.ink, anchor: 'middle' }); }
+    // 2: the range ring: is someone on LOCALHOST?
+    { const [x, y] = cells[1], g = gs[1], s = .42;
+      const pc = G(g, { x: x + 120, y: y + 90, s }); const c1 = computer(pc, D, { x: 0, y: 0, w: 560, h: 330 }, { who: 'talker', s: .6, desk: 440 }); c1.rb.live(D, { still: 0 });
+      const pc2 = G(g, { x: x + 450, y: y + 90, s }); const c2 = computer(pc2, D, { x: 0, y: 0, w: 560, h: 330 }, { who: 'listener', s: .6, desk: 440 }); c2.rb.live(D, { still: 0 });
+      const r = rangeRing(g, { cx: x + 400, cy: y + 168, rx: 360, ry: 140, o: 1 });
+      tw(r, { a_cx: x + 568, a_rx: 160, a_ry: 118 }, m('w2', 1), .9, io);   // SUBNET round both, then LOCALHOST round one
+      T(g, RANGE_LOCAL, { x: x + 568, y: y + 322, size: 26, weight: 700, fill: CL.range, anchor: 'middle', font: MONO }); }
+    // 3: the VM's own cable to the network, and a ping both ways
+    { const [x, y] = cells[2], g = gs[2];
+      [[x + 90, ROBOT.talker.body], [x + 494, ROBOT.listener.body]].forEach(([bx, c], i) => {
+        mk('rect', { x: bx, y: y + 110, width: 180, height: 180, rx: 14, fill: '#d6cfc3', stroke: '#a59d90', 'stroke-width': 3 }, g);
+        mk('rect', { x: bx + 30, y: y + 140, width: 120, height: 90, rx: 8, fill: '#6d5fb3' }, g);
+        T(g, 'VM', { x: bx + 90, y: y + 196, size: 30, weight: 800, fill: '#fff', anchor: 'middle', font: MONO });
+        path(g, i ? `M${bx + 30} ${y + 185}H${x + 382}` : `M${bx + 150} ${y + 185}H${x + 382}`, { stroke: ROOMS.yellow, 'stroke-width': 8 });
+      });
+      mk('rect', { x: x + 330, y: y + 165, width: 104, height: 40, rx: 7, fill: CL.sw }, g);
+      const pk = pill(g, 'ping', null, { x: x + 300, y: y + 150, bg: ROOMS.ink, ink: '#fff', size: 22, font: MONO }); put(pk, { o: 1 });
+      clockRun(t => { const u = Math.max(0, t - m('w3', .6)) / 1.6, q = u % 2 < 1 ? u % 1 : 1 - u % 1; put(pk, { x: Math.round(x + 250 + 270 * (.5 - .5 * Math.cos(Math.PI * q))) }); }, D, { tail: true });   // there and back
+      const ok = note(g, '橋接 · ping ✓', x + 382, y + 300, CL.good); put(ok, { o: 1 }); }
+    // 4: the wall that stops the calls, and the straight line to the address on the note
+    { const [x, y] = cells[3], g = gs[3];
+      wall(g, { x: x + 350, y: y + 110, w: 56, h: 200 });
+      rings(g, D, { at: [x + 120, y + 190], t0: m('w4', .3), period: .8, maxR: 600, span: 34, stopR: 220, width: 6 });
+      draw(path(g, `M${x + 640} ${y + 280}L${x + 120} ${y + 280}`, { stroke: ROOMS.ink, 'stroke-width': 6 }, { d: 0 }), m('w4', 2.6), .8);   // from the note's side to the other
+      mk('ellipse', { cx: x + 378, cy: y + 280, rx: 9, ry: 14, fill: '#6e6156' }, g);
+      const nt = ipNote(g, { x: x + 600, y: y + 180, s: .8, o: 1 }); }
+    const words = [['ROS_DOMAIN_ID 一樣嗎？', ROOMS.ink], ['有人設成 LOCALHOST 嗎？', CL.range], ['虛擬機橋接？ping 得通？', ROOMS.yellowDk], ['擋了群播？設 ROS_STATIC_PEERS', CL.bad]];
+    ['w1', 'w2', 'w3', 'w4'].forEach((k, i) => {
+      const [x, y] = cells[i]; tw(gs[i], { o: 1 }, m(k, -.1), .4);
+      const tag = stepTag(p, i + 1, words[i][0], { x: x + 48, y: y + 48, color: words[i][1], size: 28 }); popIn(tag, m(k, .1));
+    });
+  }, { lead: false }],
+
+  ['final1', '本章練習', () => { panel(0); }, { ask: done => quiz(SCREEN, PRACTICE, done, bi('本章練習', 'Chapter practice')) }],
+  ['finish', '完成', () => { panel(0); }, { ask: finishCard }],
+].map(([id, title, run, extra]) => ({ id, title, run, ...extra }));
+
+/* ---------- questions: every option and every explanation from the captures ---------- */
+// Card texts are bi(Chinese, English): the card shows the English with English captions on (C). English: a draft.
+// q1: A on 37, B on 38: B's listener prints nothing, no error (the capture has the command line only)
+const Q1_CARD = { x: 30, y: 16, w: 1540, cls: 'side', maxH: 380 };   // across the top: above the robots' antennas and the walkie-talkies
+const Q1_OPTS = [bi('印出錯誤訊息，說找不到 talker', 'It prints an error saying talker cannot be found'), bi('一則都收不到，也沒有錯誤訊息', 'It receives nothing, and there is no error message'),
+  bi('照樣收得到，號碼只是名字', 'It receives as usual; the number is only a name')], Q1_RIGHT = 1;
+const Q1_WHY = bi(`一則都收不到，也沒有錯誤訊息：B 的終端機只有指令那一行。`, `It receives nothing and shows no error: B's terminal has only the command line.`);
+const Q1_WRONG = [bi('不會有任何訊息，只是安靜地什麼都收不到。', 'No message appears at all; it just quietly receives nothing.'), null,
+  bi('號碼不同就像不同的頻道，聽不到彼此（8 秒內 0 則）。', 'Different numbers are like different channels: they cannot hear each other (0 messages in 8 seconds).')];
+// q2: same number, ping works, SUBNET on both, still nothing: the network may block multicast, so name the other's IP
+const Q2_CARD = { x: 30, y: 16, w: 1540, cls: 'side', maxH: 380 };   // across the top: above the wall and the robots
+const Q2_OPTS = [bi('把對方電腦的 IP 設給 ROS_STATIC_PEERS', "Set the other computer's IP in ROS_STATIC_PEERS"), bi('先開 roscore', 'Start roscore first'), bi('兩邊都改回零號頻道', 'Set both back to channel 0')], Q2_RIGHT = 0;
+const Q2_WHY = bi('可能是網路擋了群播，指定 IP 就不用靠群播。', 'The network may be blocking multicast; with the IP given, it does not rely on multicast.');
+const Q2_WRONG = [null, bi('ROS 2 沒有 roscore，探索是每個程式自己做的。', 'ROS 2 has no roscore; every program does its own discovery.'),
+  bi('號碼本來就一樣，換號碼不會讓被擋掉的群播通過；零號還會和全班混在一起。', 'The numbers are already the same, and changing them does not get blocked multicast through; channel 0 would also mix you up with the whole class.')];
+
+/* ---------- chapter practice (full screen) ---------- */
+const PRACTICE = [
+  { id: 'p-export-terminal', prompt: [bi(`你在一個終端機打 export ROS_DOMAIN_ID=${EXPORT_ID} 跑 talker，再開一個新的終端機跑 listener（.bashrc 裡是你自己的號碼 ${OWN_ID}）。listener 收得到嗎？`,
+      `In one terminal you type export ROS_DOMAIN_ID=${EXPORT_ID} and run talker, then open a new terminal and run listener (your .bashrc has your own number, ${OWN_ID}). Does listener receive anything?`)],
+    build: choice([[bi('收得到，同一台電腦一定收得到', 'Yes: on the same computer it always does')], [bi('listener 會印出錯誤訊息', 'listener prints an error message')], [bi('收不到', 'No')]], 2,
+      bi(`收不到：export 只對那個終端機有效，新終端機用的是 ${OWN_ID}。`, `No: export only holds in that terminal; the new terminal uses ${OWN_ID}.`),
+      [bi('號碼不同，同一台電腦也收不到。', 'With different numbers, even the same computer receives nothing.'), bi('不會，只是安靜地收不到。', 'No: it just quietly receives nothing.'), null]) },
+  { id: 'p-static-peers-value', prompt: [bi('ROS_STATIC_PEERS 要填什麼？', 'What goes in ROS_STATIC_PEERS?')],
+    build: choice([[bi('對方的 ROS_DOMAIN_ID', "The other side's ROS_DOMAIN_ID")], [bi('對方電腦的 IP', "The other computer's IP")], [bi('對方 node 的名字（/talker）', "The other node's name (/talker)")]], 1,
+      bi(`對方電腦的 IP：B 設的 ${IP_A} 就是 A 的 hostname -I。`, `The other computer's IP: the ${IP_A} that B sets is A's hostname -I.`),
+      [bi('號碼是另一個變數，本來就要設成一樣。', 'The number is a different variable, and it must be the same anyway.'), null, bi('它找的是電腦，不是 node。', 'It looks for a computer, not a node.')]) },
+];
+boot();
+</script>
+</body>
+</html>

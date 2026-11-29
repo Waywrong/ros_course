@@ -29,7 +29,7 @@
 // mismatch / remap / rule: ch04's two rooms; listener wears cmd_listener and its tube's plate reads /cmd, talker's
 // reads /chatter, the tubes do not meet; --ros-args -r chatter:=cmd pastes a /cmd sticker over talker's plate while its
 // code still says 'chatter'; the tubes join, cmd_listener prints heard (from 15, as captured); topic info 0 → 1.
-const CHAPTER = { number: 6, title: '一般程式怎麼變成 node', minutes: 6, language: 'zh-TW', languages: ['en'] };   // English: captions.en.js and the cards (bi)
+const CHAPTER = { number: 6, title: '一般程式怎麼變成 node', minutes: 6, language: 'zh-TW', languages: ['en'], next: '../ch07/' };   // English: captions.en.js and the cards (bi)
 
 /* ---------- the real terminal output and the course's code (captured.js, generated from the real captures) ---------- */
 const shortTs = line => line.replace(/\[\d+\.\d+\]/, '[…]');   // the page shortens the timestamp to […] where time is not the point
