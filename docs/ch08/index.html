@@ -1,0 +1,930 @@
+<!doctype html>
+<html lang="zh-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>service：一問一答</title>
+<link rel="stylesheet" href="../lib/engine.css">
+<link rel="expect" href="#bar" blocking="render"><!-- hold the first frame until the player exists, so the page transition can run -->
+</head>
+<body>
+<script src="../lib/engine.js"></script>
+<script src="../lib/rooms.js"></script>
+<script src="../lib/robots.js"></script>
+<script src="../lib/screens.js"></script>
+<script src="captured.js"></script>
+<script src="audio/zh-TW/timings.js"></script>
+<script src="captions.en.js"></script>
+<script>
+'use strict';
+// Chapter 8, tier 2: service, a question and its answer. A ticket-booth window: the server (a blue robot) sits inside it,
+// the service's name on the sign over it; a client (a pink robot) hands in a yellow slip (the request, a and b) and gets
+// a slip back (the response, result). The slip's form is the srv file: request above the three dashes, response below.
+// server and client: the course's add_server.py and add_client.py on code panels, the window acting them out. call: the
+// command asks instead of a client; next to the window the seven grey windows every node has for its parameters (only
+// hinted). turtle: turtlesim, drawn here (its blue field, turtles of our own, the pen's line) at the real coordinates of
+// the captured runs; its own windows take the Spawn, TeleportAbsolute and Reset forms. wait: the server not running is
+// the window's roller shutter down; the client prints waiting every second; the trap: service list shows the name all
+// the same (the client registered it), service info's Services count: 0 tells. name: a client waiting at an empty
+// window with no sign (the name typed without _srv) beside the real one. when: topic's tubes against service's windows.
+// talker and listener appear only in open and when. Every terminal line on stage is real output.
+const CHAPTER = { number: 8, title: 'service：一問一答', minutes: 7, language: 'zh-TW', languages: ['en'] };   // English: captions.en.js and the cards (bi)
+
+/* ---------- the real terminal output and the course's files (captured.js, generated from the real captures) ---------- */
+const C = CAPTURED;
+const shortTs = line => line.replace(/\[\d+\.\d+\]/, '[…]');   // the page shortens the timestamp to […] where time is not the point
+const tsOf = line => +line.match(/\[(\d+\.\d+)\]/)[1];
+// a long line wrapped at most `cols` characters wide, broken after a space (dropped) or a slash, where it can be
+const wrapCols = (lines, cols) => lines.flatMap(l => {
+  const o = []; let s = l;
+  while (s.length > cols) { const sp = s.lastIndexOf(' ', cols), sl = s.lastIndexOf('/', cols - 1) + 1, k = Math.max(sp, sl); const cut = k >= cols / 2 ? k : cols; o.push(s.slice(0, cut).trimEnd()); s = s.slice(cut === sp ? cut + 1 : cut); }
+  o.push(s); return o;
+});
+// a line of a course file as in the file, its trailing comment left out unless asked for; only the code after the docstring is searched
+const codeBody = file => { const L = CODE[file], a = L.findIndex(l => l.trim().startsWith('"""')), b = L.findIndex((l, i) => i > a && l.includes('"""')); return L.slice(b + 1); };
+const codeLine = (file, needle, comment = false) => {
+  const line = codeBody(file).find(l => l.includes(needle));
+  if (!line) throw new Error(`codeLine: no line with "${needle}" in ${file}.py`);
+  return comment ? line : line.replace(/\s+#.*$/, '');
+};
+const pick = (file, keys) => keys.map(k => k === '⋮' || k === '' ? k : Array.isArray(k) ? codeLine(file, k[0], true) : codeLine(file, k));
+// fields of a request or response as ros2 service call prints them: …_Request(a=2, b=3) -> { a: '2', b: '3' }
+const fieldsOf = line => Object.fromEntries([...line.slice(line.indexOf('(')).matchAll(/(\w+)=('[^']*'|[\w.]+)/g)].map(([, k, v]) => [k, v.replace(/'/g, '')]));
+const lineWith = (lines, s) => { const l = lines.find(x => x.includes(s)); if (!l) throw new Error(`ch08: no line with ${s}`); return l; };
+const resultOf = l => +l.match(/result: (\d+)/)[1];
+const SRV = C.serviceList[1];                                             // /ros_tutorial_srv
+const SRV_TYPE = C.serviceType[1];                                        // course_interfaces/srv/SrvTutorial
+const SRV_FILE = CODE.SrvTutorial;                                        // the .srv file: int64 a, int64 b, ---, int64 result
+const DASH_AT = SRV_FILE.indexOf('---');
+const CALL_REQ = fieldsOf(lineWith(C.serviceCall, '_Request(')), CALL_RES = fieldsOf(lineWith(C.serviceCall, '_Response('));   // a 2, b 3 -> result 5
+const TWO_ARGS = [...C.clientTwo[0].matchAll(/add_client (\d+) (\d+)/g)].map(m => [+m[1], +m[2]]);   // [7, 8], [100, 1]
+const TWO_RES = C.clientTwo.filter(l => l.includes('result:')).map(resultOf);                          // 15, 101
+const SERVER_REQS = C.server.filter(l => l.includes('request:')).map(l => fieldsOf('(' + l.split('request: ')[1].replace(' -> ', ', ') + ')'));
+const WAIT_ARGS = C.clientWaiting[0].match(/add_client (\d+) (\d+)/).slice(1);                       // 4 5
+const WAIT_TS = C.clientWaiting.filter(l => l.includes('waiting for')).map(tsOf);
+const READY_TS = tsOf(C.serverLate[1]), LATE_REQ_TS = tsOf(C.serverLate[2]), WAIT_RES_TS = tsOf(C.clientWaiting.at(-1));
+const WAIT_RES = resultOf(C.clientWaiting.at(-1));                        // 9
+const ONLY_A = fieldsOf(lineWith(C.serviceCallOnlyA, '_Request(')), ONLY_A_RES = fieldsOf(lineWith(C.serviceCallOnlyA, '_Response('));
+const TYPO = C.serviceCallTypo[0].split(' ')[4];                          // /ros_tutorial
+const USAGE = C.clientOneArg[1];
+// turtlesim: the field is 0 to twice turtle1's start (11.09) on both axes, turtle1 starts in its middle
+const poseOf = lines => Object.fromEntries(lines.filter(l => /^\w+: -?\d/.test(l)).map(l => { const [k, v] = l.split(': '); return [k, +v]; }));
+const P1 = poseOf(C.tsPose1Start), FIELD = 2 * P1.x;
+const nv = v => +v;
+const SPAWN2 = fieldsOf(lineWith(C.tsSpawn2, '_Request(')), SPAWN2_RES = fieldsOf(lineWith(C.tsSpawn2, '_Response('));
+const NONAME = fieldsOf(lineWith(C.tsSpawnNoname, '_Request(')), NONAME_RES = fieldsOf(lineWith(C.tsSpawnNoname, '_Response('));
+const TELE = fieldsOf(lineWith(C.tsTeleport, '_Request('));
+const DUP = fieldsOf(lineWith(C.tsSpawnDup, '_Request(')), DUP_RES = fieldsOf(lineWith(C.tsSpawnDup, '_Response('));
+const DUP_ERR = lineWith(C.tsNode, 'already exists');
+const TS_OWN = C.tsServiceList.slice(1).filter(l => !l.startsWith('/turtlesim/'));   // turtlesim's own 7 windows
+const SPAWN_UP = C.tsInterfaceSpawn.slice(1, C.tsInterfaceSpawn.indexOf('---')).map(l => l.split(/\s+/)[1]);   // x y theta name
+// the captures this chapter's claims rest on: checked here, so a recapture that changes them stops the page
+{
+  const p2 = poseOf(C.tsPose2), p3 = poseOf(C.tsPose3), pt = poseOf(C.tsPose1Teleport), pr = poseOf(C.tsPose1Reset);
+  const ok = SRV === '/ros_tutorial_srv' && SRV_TYPE.endsWith('/SrvTutorial') && C.interfaceShow.slice(1).join('|') === SRV_FILE.join('|')
+    && CALL_REQ.a === '2' && CALL_REQ.b === '3' && CALL_RES.result === '5'
+    && TWO_RES.join() === TWO_ARGS.map(([a, b]) => a + b).join() && TWO_ARGS.every(([a, b]) => SERVER_REQS.some(r => +r.a === a && +r.b === b))
+    && WAIT_TS.length === 5 && WAIT_RES === +WAIT_ARGS[0] + +WAIT_ARGS[1] && READY_TS > WAIT_TS.at(-1)
+    && ONLY_A.b === '0' && ONLY_A_RES.result === '2' && TYPO === '/ros_tutorial' && C.serviceCallTypo.length === 2
+    && C.serviceListWaiting.includes(SRV) && C.serviceInfoWaiting.includes('Services count: 0') && C.serviceInfo.includes('Services count: 1')
+    && !C.topicListServer.some(l => l.includes('ros_tutorial')) && USAGE.startsWith('Usage:') && C.clientOneArg.length === 3
+    && !SERVER_REQS.some(r => r.a === '2' && r.b === undefined) && TS_OWN.length === 7
+    && SPAWN2_RES.name === SPAWN2.name && NONAME.name === '' && NONAME_RES.name === 'turtle3' && DUP_RES.name === '' && DUP.name === SPAWN2.name
+    && !C.tsSpawnDup.some(l => /error/i.test(l)) && DUP_ERR.includes('[ERROR]')
+    && p2.x === nv(SPAWN2.x) && p3.x === nv(NONAME.x) && pt.x === nv(TELE.x) && pt.y === nv(TELE.y) && pr.x === P1.x && pr.theta === 0;
+  if (!ok) throw new Error('ch08: the captures changed');
+}
+
+/* ---------- the cast: the server (blue, in the window) and the client (pink); slips are yellow (a message) ---------- */
+ROBOT.server = { body: '#4d8ed8', dark: '#2d64a6', light: '#aacdf2', name: 'server' };
+ROBOT.client = { body: '#e47cb4', dark: '#b04f88', light: '#f6c6e0', name: 'client' };
+ROBOT_POSE.giveR = { L: [10, -4], R: [100, 110], head: 4 };     // R hand out at the counter's height: handing in a slip
+ROBOT_POSE.giveL = { L: [100, 110], R: [10, -4], head: -4 };
+ROBOT_POSE.liftR = { L: [10, -4], R: [150, 175], head: -4 };   // R hand up over its head: an answer held up, its face clear
+ROBOT_POSE.liftL = { L: [150, 175], R: [10, -4], head: 4 };
+
+/* ---------- layout ---------- */
+const MONO = ROOMS.mono, FLOOR = 700;
+const CL = { wall: '#f3ebdd', wallLo: '#ece1cf', rail: '#dccdb4', floor: '#d9c19c', floorLt: '#e6d2b0',
+  booth: '#f6ead2', boothDk: '#dcc9a6', trim: ROBOT.server.dark, inside: '#4a4038', insideLt: '#5d5047',
+  shutter: '#bcb6ab', shutterDk: '#8f897f', counter: '#c9955c', counterDk: '#9e6f3d', sign: '#fffdf8',
+  bad: '#e0503f', good: '#3f8a4d', grey: '#b3ada3', greyDk: '#8d877d', ts: '#4556ff', pen: '#b3b8ff', tsChrome: '#d9d4cb' };
+const RATE = 2.5;                                  // topic messages a second on screen (talker's real ten, slowed four times)
+const REACH = 152;                                 // giveR: the hand this far right of a robot's feet at s = 1, at y -160
+const SHELF = -186;                                // a slip lying on the counter: its centre this high over the booth's floor
+// the question beats: the window scene drawn smaller on the left, the card on the right (measured: answered, in English
+// and with a wide Latin face, the card stays right of x 860 and the scene left of it)
+const Q_VIEW = { x: 430 - 800 * .82, y: FLOOR - FLOOR * .82, s: .82 };
+const Q_CARD = { x: 870, y: 24, w: 700, cls: 'side', maxH: 840 };
+
+/* ---------- small helpers (as in ch04-ch07) ---------- */
+const clamp01 = q => Math.max(0, Math.min(1, q));
+const ease2 = q => q < .5 ? 2 * q * q : 1 - 2 * (1 - q) * (1 - q);
+const popIn = (e, t, d = .45) => { put(e, { o: 0, s: .6 }); tw(e, { o: 1, s: 1 }, t, d, back); return e; };
+const fadeIn = (e, t, d = .4) => { put(e, { o: 0 }); tw(e, { o: 1 }, t, d); return e; };
+function pill(p, main, sub, { x, y, bg, ink = '#fff', size = 28, point = 0, side = 'down', px = 0, line, font = UI } = {}) {
+  const g = G(p, { x, y, o: 0 });
+  ctx2d.font = `700 ${size}px ${font}`; const w1 = ctx2d.measureText(main).width;
+  ctx2d.font = `500 ${size * .82}px ${font}`; const w2 = sub ? ctx2d.measureText(' ' + sub).width : 0;
+  const w = w1 + w2 + size * 1.1, h = size * 1.55, k = side === 'up' ? -1 : 1, attrs = { fill: bg, stroke: line || 'none', 'stroke-width': 3 };
+  const sx = side === 'right' ? -1 : 1;
+  if (point) path(g, side === 'left' || side === 'right' ? `M${sx * (-w / 2 + 4)} ${px - 12}L${sx * (-w / 2 - point)} ${px}L${sx * (-w / 2 + 4)} ${px + 12}Z`
+    : `M${px - 13} ${k * (h / 2 - 2)}L${px} ${k * (h / 2 + point)}L${px + 13} ${k * (h / 2 - 2)}Z`, attrs);
+  mk('rect', { x: -w / 2, y: -h / 2, width: w, height: h, rx: h / 2, ...attrs }, g);
+  if (point && line) path(g, side === 'left' || side === 'right' ? `M${sx * (-w / 2 + 5.5)} ${px - 10}V${px + 10}` : `M${px - 11} ${k * (h / 2 - 1.5)}H${px + 11}`, { stroke: bg, 'stroke-width': 4 });
+  const t = put(mk('text', { 'font-size': size, 'font-weight': 700, 'font-family': font, fill: ink }, g), { x: -w / 2 + size * .55, y: size * .36 });
+  t.textContent = main; t.style.whiteSpace = 'pre';
+  if (sub) { const ts = mk('tspan', { 'font-size': size * .82, 'font-weight': 500 }, t); ts.textContent = ' ' + sub; }
+  return Object.assign(g, { w, h });
+}
+const note = (p, words, x, y, color = ROOMS.ink, o = {}) => pill(p, words, null, { x, y, bg: '#fffdf8', ink: ROOMS.ink, line: color, size: 26, ...o });
+function stepTag(p, k, words, { x, y, color = ROOMS.ink, size = 32, side = 'right', o = 0 }) {
+  const g = G(p, { x, y, o }), r = size * .95;
+  const pl = pill(g, words, null, { x: 0, y: 0, bg: '#fffdf8', ink: ROOMS.ink, line: color, size });
+  put(pl, { o: 1, x: (side === 'left' ? -1 : 1) * (pl.w / 2 + r * .7) });
+  mk('circle', { r, fill: color, stroke: '#fffdf8', 'stroke-width': 4 }, g);
+  T(g, String(k), { y: size * .36, size: size * 1.05, weight: 800, fill: '#fff', anchor: 'middle' });
+  return Object.assign(g, { pill: pl });
+}
+// 「放慢」: a small badge, bottom right (clear of the captions, centred and at most 1180 wide), while the picture runs
+// slower than real time
+function slowBadge(p, spans, { xr = 1584, y = 852 } = {}) {
+  spans.forEach(([t0, t1, k]) => {
+    const b = pill(p, '放慢', k ? `${Math.round(k)} 倍` : null, { x: 0, y, bg: '#3d3833', ink: '#fff', size: 24 });
+    put(b, { x: xr - b.w / 2 }); tw(b, { o: .92 }, t0, .3); if (t1 != null) tw(b, { o: 0 }, t1, .3);
+  });
+}
+// a terminal's lines from the beat clock: steps [t0, n, typing] (from t0 the first n lines; with typing, line n is typed)
+function termAt(term, lines, steps, D, { cps = 26 } = {}) {
+  clockRun(t => {
+    let n = 0, k = 0;
+    for (const [t0, nn, typing] of steps) if (t >= t0) { n = nn; k = typing ? Math.min(lines[nn].length, 2 + Math.max(0, Math.floor((t - t0 - .35) * cps))) : 0; }
+    term.show(n, k);
+  }, D, { tail: true });
+  return term;
+}
+const outline = (p, e, color, pad = 4) => put(mk('rect', { x: e.x - pad, y: e.y - pad, width: e.w + 2 * pad, height: e.h + 2 * pad, rx: 13, fill: 'none', stroke: color, 'stroke-width': 6 }, p), { o: 0 });
+// a box around `str` in a terminal's screen row `row` that shows `line` (o 0)
+function termBox(tp, row, line, str, { stroke = SCREENS.str, nth = 0 } = {}) {
+  let k = -1; for (let i = 0; i <= nth; i++) k = line.indexOf(str, k + 1);
+  const top = tp.y + 34 + 10 + row * tp.lineH, x0 = tp.x + 14 + screensWidth(line.slice(0, k), tp.size), w = screensWidth(str, tp.size);
+  return put(mk('rect', { x: x0 - 5, y: top - 1, width: w + 10, height: tp.lineH - 2, rx: 6, fill: 'none', stroke, 'stroke-width': 3.5 }, tp), { o: 0 });
+}
+// the middle of `str` in a terminal row, on the stage (where a slip leaves from)
+const termAtStr = (tp, row, line, str) => [tp.x + 14 + screensWidth(line.slice(0, line.indexOf(str)) + str.slice(0, str.length / 2), tp.size), tp.y + 34 + 10 + (row + .5) * tp.lineH];
+const dim = (list, t0, o = .35, d = .4) => list.forEach(e => e && tw(e, { o }, t0, d));
+const term = (p, lines, at, { rows = 4, size = 22, title, o = 0, y } = {}) => termPanel(p, lines, { ...at, ...(y != null ? { y } : {}), rows, size, title, titleSize: 22, o });
+// something carried: keys [[t0, pos, dur]]: from t0 it moves to pos over dur (pos [x, y], or t => [x, y], which it then
+// follows: a hand). Pure: drawn from t, so seeking and playing agree
+function track(e, D, keys) {
+  const at = (k, t) => { const v = keys[k][1]; return typeof v === 'function' ? v(t) : v; };
+  const posAt = t => {
+    let k = -1; for (let i = 0; i < keys.length; i++) if (t >= keys[i][0]) k = i;
+    if (k < 0) return at(0, keys[0][0]);
+    const [t0, , d = 0] = keys[k], to = at(k, t);
+    if (!d || k === 0 || t >= t0 + d) return to;
+    const from = posAt(t0 - 1e-6), q = ease2((t - t0) / d);
+    return [from[0] + (to[0] - from[0]) * q, from[1] + (to[1] - from[1]) * q];
+  };
+  clockRun(t => { const [x, y] = posAt(t); put(e, { x: Math.round(x * 2) / 2, y: Math.round(y * 2) / 2 }); }, D, { tail: true });
+  return e;
+}
+const above = (f, dy = -34) => t => { const [x, y] = f(t); return [x, y + dy]; };
+// a slip held up (liftR / liftL): beside the raised hand, towards the window, clear of the face
+const lifted = (rb, k) => t => { const [x, y] = rb.handAt(t, k), s = st(rb).s; return [x + (k === 'R' ? 1 : -1) * 78 * s / .9, y - 46 * s / .9]; };
+
+/* ---------- the room the window stands in ---------- */
+function lobby(p, { floor = FLOOR } = {}) {
+  const g = G(p);
+  mk('rect', { x: -400, y: -100, width: 2400, height: 1100, fill: CL.wall }, g);
+  mk('rect', { x: -400, y: floor - 190, width: 2400, height: 190, fill: CL.wallLo }, g);
+  mk('rect', { x: -400, y: floor - 198, width: 2400, height: 9, fill: CL.rail }, g);
+  mk('rect', { x: -400, y: floor, width: 2400, height: 1000, fill: CL.floor }, g);
+  mk('rect', { x: -400, y: floor, width: 2400, height: 6, fill: CL.floorLt }, g);
+  return g;
+}
+const plain = p => mk('rect', { x: -400, y: -100, width: 2400, height: 1100, fill: CL.wall }, p);
+
+/* ---------- the service window: a ticket booth ---------- */
+// Drawn around the middle of its floor (x, y), at scale s: 480 wide at the counter, its sign's top 610 over the floor.
+// who: the robot inside ('server', or null: an empty window); name: its sign (null: no sign); shut 0..1: the roller
+// shutter (1 = down: the server is not running). b.local([lx, ly]) is a point of the booth on its parent; b.shelf(lx)
+// where a slip lies on the counter; b.shutTo(t, q, dur) rolls the shutter; b.rb the server
+function booth(p, D, { x = 800, y = FLOOR, s = 1, name = SRV, who = 'server', shut = 0, o = 1, signSize = 34, grey = false } = {}) {
+  const g = G(p, { x, y, s, o }), L = { back: G(g), inside: G(g), front: G(g), shutter: G(g), top: G(g) };
+  const trim = grey ? CL.greyDk : CL.trim, wall = grey ? '#e3ded5' : CL.booth;
+  mk('rect', { x: -170, y: -440, width: 340, height: 280, fill: CL.inside }, L.back);
+  mk('rect', { x: -170, y: -440, width: 340, height: 70, fill: CL.insideLt }, L.back);
+  path(L.back, 'M-150 -330H-60M60 -330H150', { stroke: '#6b5d51', 'stroke-width': 8 });            // shelves on its back wall
+  const rb = who ? robot(L.inside, who, { x: 0, y: -137, s: .8 }) : null;
+  if (rb) { put(rb.tag, { o: 1, s: 1 }); rb.live(D); }
+  // the booth's front, the window cut out of it
+  path(L.front, 'M-220 -500H220V0H-220Z M-170 -440V-160H170V-440Z', { fill: wall, stroke: grey ? CL.greyDk : '#b9a37c', 'stroke-width': 5, 'fill-rule': 'evenodd' });
+  mk('rect', { x: -220, y: -500, width: 26, height: 500, fill: grey ? '#d5cfc5' : ROBOT.server.light }, L.front);
+  mk('rect', { x: 194, y: -500, width: 26, height: 500, fill: grey ? '#d5cfc5' : ROBOT.server.light }, L.front);
+  mk('rect', { x: -176, y: -446, width: 352, height: 292, rx: 8, fill: 'none', stroke: trim, 'stroke-width': 12 }, L.front);
+  mk('rect', { x: -186, y: -128, width: 372, height: 104, rx: 8, fill: 'none', stroke: grey ? '#cfc8bd' : CL.boothDk, 'stroke-width': 6 }, L.front);
+  mk('rect', { x: -240, y: -172, width: 480, height: 22, rx: 6, fill: grey ? CL.grey : CL.counter }, L.front);
+  mk('rect', { x: -240, y: -156, width: 480, height: 8, rx: 4, fill: grey ? CL.greyDk : CL.counterDk }, L.front);
+  // the awning, striped, and its cap
+  const aw = G(L.top);
+  for (let k = 0; k < 8; k++) path(aw, `M${-240 + k * 60} -540H${-180 + k * 60}V-506Q${-210 + k * 60} -484 ${-240 + k * 60} -506Z`, { fill: k % 2 ? '#fffdf8' : trim, stroke: trim, 'stroke-width': 3 });
+  mk('rect', { x: -252, y: -552, width: 504, height: 16, rx: 6, fill: trim }, aw);
+  // the shutter: its housing at the window's top; its slats come down to shut it (q 0 open .. 1 shut), drawn from the
+  // beat clock: shutTo(t, q, dur) keys, eased one after another (pure: seeking and playing draw the same)
+  const keys = [], SL = 16, SH = 280 / SL;
+  const sl = [...Array(SL)].map((_, k) => mk('rect', { x: -170, y: -440 + k * SH, width: 340, height: 0, fill: CL.shutter }, L.shutter));
+  const seams = [...Array(SL)].map((_, k) => mk('rect', { x: -170, y: -440 + k * SH + SH - 4, width: 340, height: 0, fill: CL.shutterDk }, L.shutter));
+  const bar = mk('rect', { x: -174, y: -448 + 280 * shut, width: 348, height: 12, rx: 4, fill: CL.shutterDk }, L.shutter);
+  mk('rect', { x: -182, y: -460, width: 364, height: 20, rx: 6, fill: CL.shutterDk }, L.shutter);
+  const qAt = t => { let q = shut; for (const [t0, q1, d] of keys) { if (t < t0) break; q = q + (q1 - q) * ease2(Math.min(1, (t - t0) / d)); } return q; };
+  let lastH = -1;
+  const drawShut = t => {
+    const h = Math.round(280 * qAt(t)); if (h === lastH) return; lastH = h;
+    sl.forEach((e, k) => e.setAttribute('height', Math.max(0, Math.min(SH, h - k * SH))));
+    seams.forEach((e, k) => e.setAttribute('height', h >= (k + 1) * SH ? 4 : 0));
+    bar.setAttribute('y', -448 + h);
+  };
+  drawShut(0); clockRun(drawShut, D, { tail: true });
+  // the sign: the service's name
+  let sign = null;
+  if (name) {
+    const w = Math.max(300, screensWidth(name, signSize) + 56);
+    sign = G(L.top, { x: 0, y: -592 });
+    path(sign, `M${-w / 2 + 40} 34V60M${w / 2 - 40} 34V60`, { stroke: trim, 'stroke-width': 6 });
+    mk('rect', { x: -w / 2, y: -38, width: w, height: 76, rx: 14, fill: CL.sign, stroke: trim, 'stroke-width': 5 }, sign);
+    sign.text = T(sign, name, { y: signSize * .36, size: signSize, weight: 700, fill: ROOMS.ink, anchor: 'middle', font: MONO });
+    sign.w = w;
+  }
+  const local = ([lx, ly]) => [x + s * lx, y + s * ly];
+  return Object.assign(g, { L, rb, sign, bar, local, s, x, y,
+    shelf: lx => local([lx, SHELF]),
+    shutTo(t, q, dur = .8) { keys.push([t, q, dur]); keys.sort((a, b) => a[0] - b[0]); return g; },
+    hand: (t, k = 'L') => local(rb.handAt(t, k)) });
+}
+// a yellow slip: rows as ros2 prints the fields (a: 2), a small heading (request / response). Drawn around its middle
+function paper(p, rows, { x = 0, y = 0, s = 1, head, o = 0, size = 24, lit } = {}) {
+  const g = G(p, { x, y, s, o });
+  const w = Math.max(96, ...rows.map(r => screensWidth(r, size))) + 34, hh = head ? 26 : 0, h = rows.length * size * 1.3 + hh + 22;
+  mk('rect', { x: -w / 2, y: -h / 2, width: w, height: h, rx: 8, fill: ROOMS.paper, stroke: lit || ROOMS.yellowDk, 'stroke-width': lit ? 4 : 3 }, g);
+  if (head) T(g, head, { x: -w / 2 + 14, y: -h / 2 + 22, size: 17, weight: 700, fill: ROOMS.dim });
+  const texts = rows.map((r, i) => T(g, r, { x: -w / 2 + 17, y: -h / 2 + hh + 12 + (i + .78) * size * 1.3, size, weight: 700, fill: ROOMS.ink, font: MONO }));
+  return Object.assign(g, { w, h, texts });
+}
+// a response slip whose number is written in later: s.num (o 0) is the number after 'result: '
+function answerPaper(p, r, o = {}) {
+  const g = paper(p, ['result: ' + ' '.repeat(String(r).length)], { head: 'response', ...o }), size = o.size || 24;   // room for the number
+  g.num = put(T(g, String(r), { x: -g.w / 2 + 17 + screensWidth('result: ', size), y: st(g.texts[0]).y, size, weight: 800, fill: ROBOT.server.dark, font: MONO }), { o: 0 });
+  return g;
+}
+// a form: the slip's layout, request above the three dashes, response below. upper / lower: rows (an empty half shows
+// （空的）). f.up / f.low: { tint (o 0), y0, y1, rows }; f.dash the dashes' row; f.h, f.w. Drawn from its top left
+function form(p, upper, lower, { x, y, w, size = 30, title, o = 1, upTint = ROBOT.client.light, lowTint = ROBOT.server.light } = {}) {
+  const g = G(p, { o }), rowH = size * 1.6, pad = size * .5, th = title ? size * 1.5 : 0;
+  const half = (rows, y0, tint) => {
+    const hgt = Math.max(1, rows.length) * rowH + 2 * pad;
+    const tn = put(mk('rect', { x: x + 10, y: y0 + 4, width: w - 20, height: hgt - 8, rx: 10, fill: tint }, g), { o: 0 });
+    const texts = rows.length ? rows.map((r, i) => T(g, r, { x: x + size * .9, y: y0 + pad + (i + .7) * rowH, size, weight: 700, fill: ROOMS.ink, font: MONO }))
+      : [T(g, '（空的）', { x: x + w / 2, y: y0 + pad + .7 * rowH, size: size * .85, weight: 500, fill: '#b9ab8c', anchor: 'middle' })];
+    return { tint: tn, y0, y1: y0 + hgt, rows: texts, row: i => y0 + pad + (i + .5) * rowH };
+  };
+  const card = mk('rect', { x, y, width: w, height: 10, rx: 14, fill: ROOMS.paper, stroke: ROOMS.yellowDk, 'stroke-width': 4 }, g);
+  if (title) { mk('rect', { x, y, width: w, height: th, rx: 14, fill: '#f4dc84' }, g); mk('rect', { x, y: y + th - 14, width: w, height: 14, fill: '#f4dc84' }, g); T(g, title, { x: x + size * .6, y: y + th * .68, size: size * .8, weight: 700, fill: ROOMS.dim, font: MONO }); }
+  const up = half(upper, y + th, upTint);
+  const dy = up.y1, dash = G(g);
+  T(dash, '---', { x: x + w / 2, y: dy + rowH * .68, size: size * 1.1, weight: 800, fill: ROOMS.yellowDk, anchor: 'middle', font: MONO });
+  const low = half(lower, dy + rowH, lowTint);
+  card.setAttribute('height', low.y1 - y + 6);
+  g.insertBefore(card, g.firstChild);
+  return Object.assign(g, { up, low, dash, dashY: dy + rowH / 2, h: low.y1 - y + 6, w, x, y });
+}
+// "waiting" puffs over a waiting client: one at each time, rising and fading (pure)
+function puffs(p, D, { at, times, word = 'waiting', life = 1.7, size = 22 }) {
+  // each puff waits, hidden, where it will start (so a hidden one is drawn the same after a seek as after playing)
+  const pool = times.map(t0 => { const [x, y] = at(t0); return put(pill(p, word, null, { x: 0, y: 0, bg: '#fffdf8', ink: ROOMS.dim, line: '#cfc6b6', size }), { x: Math.round(x), y: Math.round(y) }); });
+  clockRun(t => times.forEach((t0, k) => {
+    const q = (t - t0) / life, e = pool[k], [x, y] = at(t0);
+    if (q < 0 || q > 1) return put(e, { o: 0, x: Math.round(x), y: Math.round(y) });
+    put(e, { o: Math.round(Math.min(1, q * 8, (1 - q) * 2.5) * 20) / 20, x: Math.round(x + 14 * q), y: Math.round(y - 70 * q) });
+  }), D, { tail: true });
+  return pool;
+}
+// a small window of its own (turtlesim's, or a node's parameter windows): opening, counter, a sign over it
+function miniWindow(p, { x, y, w, h = 70, name, size = 17, grey = false, o = 1 }) {
+  const g = G(p, { o }), trim = grey ? CL.greyDk : CL.trim;
+  mk('rect', { x: x - 6, y: y - 6, width: w + 12, height: h + 18, rx: 8, fill: grey ? '#e3ded5' : CL.booth, stroke: trim, 'stroke-width': 4 }, g);
+  mk('rect', { x: x + 6, y: y + 6, width: w - 12, height: h - 12, rx: 4, fill: CL.inside }, g);
+  mk('rect', { x: x - 10, y: y + h - 2, width: w + 20, height: 10, rx: 4, fill: grey ? CL.grey : CL.counter }, g);
+  if (name !== undefined) {
+    const sw = name ? screensWidth(name, size) + 18 : w * .7;
+    mk('rect', { x: x + w / 2 - sw / 2, y: y - 40, width: sw, height: 30, rx: 7, fill: grey ? '#ece8e1' : CL.sign, stroke: trim, 'stroke-width': 3 }, g);
+    if (name) T(g, name, { x: x + w / 2, y: y - 19, size, weight: 700, fill: ROOMS.ink, anchor: 'middle', font: MONO });
+  }
+  const lit = put(mk('rect', { x: x - 14, y: y - 48, width: w + 28, height: h + 68, rx: 12, fill: 'none', stroke: SCREENS.str, 'stroke-width': 5 }, g), { o: 0 });   // lit while it is named
+  return Object.assign(g, { mouth: [x + w / 2, y + h / 2], lit });
+}
+
+/* ---------- turtlesim, drawn: its blue field (0 to FIELD on both axes, y up), turtles of our own, the pen's lines ---------- */
+function turtlesimWin(p, { x, y, size }) {
+  const g = G(p);
+  mk('rect', { x: x - 8, y: y - 40, width: size + 16, height: size + 48, rx: 10, fill: CL.tsChrome }, g);
+  T(g, 'TurtleSim', { x: x + size / 2, y: y - 13, size: 20, weight: 700, fill: '#57524b', anchor: 'middle' });
+  [0, 1, 2].forEach(k => mk('circle', { cx: x + size - 44 + k * 18, cy: y - 20, r: 6, fill: k === 2 ? '#e8743b' : '#9a948b' }, g));
+  mk('rect', { x, y, width: size, height: size, fill: CL.ts }, g);
+  const at = (tx, ty) => [x + tx / FIELD * size, y + size - ty / FIELD * size];
+  return { g, at, pen: G(g), crit: G(g), x, y, size };
+}
+// a paper-cut turtle facing +x (theta 0) at the field's scale: about 52 px nose to tail at s = 1
+function turtle(p, { x, y, th = 0, s = 1, shell = '#6fae5d', o = 1 }) {
+  const g = G(p, { x, y, s, o, r: -th * 180 / Math.PI }), skin = '#b7dc8f', line = '#3e6b35';
+  [[11, 15], [11, -15], [-11, 15], [-11, -15]].forEach(([lx, ly]) => mk('ellipse', { cx: lx, cy: ly, rx: 7, ry: 5, fill: skin, stroke: line, 'stroke-width': 2 }, g));
+  path(g, 'M-20 -3L-31 0L-20 3Z', { fill: skin, stroke: line, 'stroke-width': 2 });
+  mk('circle', { cx: 24, cy: 0, r: 8, fill: skin, stroke: line, 'stroke-width': 2 }, g);
+  [-3.5, 3.5].forEach(ey => mk('circle', { cx: 27, cy: ey, r: 1.8, fill: '#26331f' }, g));
+  mk('ellipse', { rx: 20, ry: 16, fill: shell, stroke: line, 'stroke-width': 3 }, g);
+  path(g, 'M-7 -6L7 -6L11 0L7 6L-7 6L-11 0Z M-7 -6L-12 -13M7 -6L12 -13M-7 6L-12 13M7 6L12 13', { stroke: line, 'stroke-width': 2, fill: 'none' });
+  return g;
+}
+const SHELLS = { turtle1: '#6fae5d', turtle2: '#c49a55', turtle3: '#8f9b4a' };
+
+// a topic's tube from a to b (as in ch07): violet glass, its name on a plate, messages travelling it at RATE from t0
+function link(p, D, { a, b, name = '/chatter', plate = true, t0 = Infinity, v = 380, k1 = 120, max = 10, size = 26, s = .34, type = 'String' }) {
+  const g = G(p), [ax, ay] = a, [bx, by] = b, len = Math.hypot(bx - ax, by - ay), d = `M${ax} ${ay}L${bx} ${by}`;
+  const outer = path(g, d, { stroke: ROOMS.violet, 'stroke-width': 22 }), inner = path(g, d, { stroke: ROOMS.glass, 'stroke-width': 11 });
+  const slips = [...Array(max)].map(() => roomsSlip(g, { o: 0, s, type }));
+  const pl = plate ? pill(g, name, null, { x: (ax + bx) / 2, y: (ay + by) / 2 - 46, bg: ROOMS.violet, ink: '#fff', size, font: MONO, point: 12, line: ROOMS.violetDk }) : null;
+  if (pl) put(pl, { o: 1 });
+  clockRun(t => {
+    const on = new Set();
+    for (let k = 0; k <= k1; k++) {
+      const q = (t - (t0 + k / RATE)) * v / len; if (q < 0) break; if (q > 1) continue;
+      const j = k % max; on.add(j); put(slips[j], { o: Math.min(1, q * 8, (1 - q) * 8), x: ax + (bx - ax) * q, y: ay + (by - ay) * q });
+    }
+    slips.forEach((e, j) => { if (!on.has(j)) put(e, { o: 0, x: ax, y: ay }); });   // a hidden slip waits at the start (the same after a seek)
+  }, D, { tail: true });
+  return Object.assign(g, { plate: pl });
+}
+
+/* ---------- the window scene: the booth in the middle, a client either side (window, q1) ---------- */
+const BOOTH_X = 800, CLIENT_X = [BOOTH_X - 240 - REACH * .9 + 20, BOOTH_X + 240 + REACH * .9 - 20];   // 433, 1167
+const req = (a, b) => [`a: ${a}`, `b: ${b}`], res = r => [`result: ${r}`];
+
+/* ---------- beats: [id, title, run(m, D), extra] ---------- */
+const BEATS = [
+  ['open', 'service', (m, D) => {
+    // the camera goes to the client while it asks, and back for the title
+    const p = panel(0), cam = camera(p, D), w = cam.world; lobby(w);
+    cam.to({ x: 1080, y: 500, z: 1.3 }, m('topic', 1.6), 1.8, soft);
+    cam.to({ x: 800, y: 450, z: 1 }, m('service', .3), 1.5, soft);
+    // topic: talker keeps sending down its tube, whoever wants it listens; it never waits for an answer
+    const top = G(w), ks = .72;
+    const tk = robot(top, 'talker', { x: 190, y: FLOOR, s: ks }).eyes(0, .6, .1), ls = robot(top, 'listener', { x: 930, y: FLOOR, s: ks }).eyes(0, -.6, .1);
+    [tk, ls].forEach(r => { put(r.tag, { o: 1, s: 1 }); r.live(D); });
+    const ty = FLOOR - 150 * ks;
+    link(top, D, { a: [190 + 80, ty], b: [930 - 80, ty], t0: .4 });
+    tk.to(.3, 'reachR', .4).flash(1.9); ls.face(2.9, 'happy').hop(2.9, 10);   // 「前兩章的 talker，一直在送訊息」
+    const tl = note(top, 'topic：一直送，誰想聽就聽', 560, 330, ROOMS.violet); popIn(tl, 2.7);
+    const nw = note(top, '不等回答', 560, 395, ROOMS.dim, { size: 24 }); popIn(nw, m('topic', -1.7));
+    ls.eyes(m('topic', -1.7), -.6, .4); tk.eyes(m('topic', -1.7), .6, .4);
+    slowBadge(p, [[.4, m('topic', .2), 10 / RATE]]);
+    dim([top], m('topic', .2), .3);
+    // but sometimes you want to ask, and wait for the answer: the client walks in, hand up
+    const cl = robot(w, 'client', { x: 1800, y: FLOOR, s: .9 }); put(cl.tag, { o: 1, s: 1 });
+    cl.walk(m('topic', .1), 1290, 330);
+    cl.to(m('topic', 2.2), 'raiseR', .45).eyes(m('topic', 2.2), -.3, -.5)                    // 「你想問一個問題」
+      .to(m('topic', 5.7), { ...ROBOT_POSE.raiseR, head: 14 }, .5).face(m('topic', 5.7), 'o')  // 「而且要等到答案」
+      .to(m('ask', 1), 'raiseR', .4).face(m('ask', 1), 'smile').live(D);
+    const q = robotSay(w, '?', { x: 1420, y: 300, to: [1360, 360], size: 46, o: 0 }); popIn(q, m('topic', 2.6)); tw(q, { o: 0 }, m('ask', .7), .3);
+    const ask = robotSay(w, ['二加三是多少？'], { x: 1210, y: 230, to: [1300, 340], size: 38, o: 0 }); popIn(ask, m('ask', 1));   // 「例如：二加三是多少？」
+    // this kind of question and answer is a service
+    const title = G(p, { x: 640, y: 170, o: 0 });
+    const tp = pill(title, 'service', '一問一答', { x: 0, y: 0, bg: ROBOT.server.dark, ink: '#fff', size: 56 }); put(tp, { o: 1 });
+    put(title, { s: .7 }); tw(title, { o: 1, s: 1 }, m('service', 1.1), .5, back);
+    pulse(title, m('service', 5.2), 1.08);                                                    // 「叫做 service」
+    cl.face(m('service', 1.2), 'happy').hop(m('service', 5.2), 12);
+  }, { lead: false }],
+
+  ['window', '窗口', (m, D) => {
+    const p = panel(0); lobby(p);
+    const L = { set: G(p), cast: G(p), top: G(p) };
+    // the server opens its window, its name on the sign
+    const B = booth(L.set, D, { x: BOOTH_X, shut: 1 }), sv = B.rb;
+    // 「service 有兩個角色」: the two, named before they act
+    const roles = [pill(L.top, 'server', null, { x: BOOTH_X, y: 330, bg: ROBOT.server.dark, size: 32 }), pill(L.top, 'client', null, { x: CLIENT_X[0], y: 520, bg: ROBOT.client.dark, size: 32 })];
+    roles.forEach((r, i) => { popIn(r, 1.6 + i * .5); tw(r, { o: 0 }, m('server', i ? 2 : .2), .3); });
+    B.shutTo(m('server', .4), 0, 1);                                              // 「開一個窗口」
+    put(B.sign, { o: 0, s: .7 }); tw(B.sign, { o: 1, s: 1 }, m('server', 3.2), .45, back);   // 「窗口上掛著名字」
+    pulse(B.sign, m('server', 5.8), 1.1);                                         // 「這裡叫 ros_tutorial_srv」
+    sv.to(m('server', 1.4), 'waveL', .35).to(m('server', 2.6), 'rest', .4).flash(m('server', 1.5));
+    const sL = note(L.top, 'server：開窗口、掛名字', 1310, 250, ROBOT.server.dark); popIn(sL, m('server', 3.6)); tw(sL, { o: 0 }, m('own', -.6), .3);
+    // a client comes with a slip: the request
+    const cl = robot(L.cast, 'client', { x: -160, y: FLOOR, s: .9, pose: 'holdR' }); put(cl.tag, { o: 1, s: 1 });
+    const tArr = cl.walk(m('client', -.6), CLIENT_X[0], 300); cl.live(D);         // 「client 走到窗口前」
+    const tGive = Math.max(tArr + .1, m('client', 2.2)), tLay = tGive + .7;       // 「遞上一張單子」
+    cl.to(tGive, 'giveR', .45).to(tLay + .3, 'rest', .45).eyes(tArr, .7, -.2);
+    sv.eyes(tLay - .3, -.5, .5);
+    const s1 = paper(L.top, req(CALL_REQ.a, CALL_REQ.b), { head: 'request' });
+    tw(s1, { o: 1 }, m('client', -.6), .3);
+    const onCounter = B.shelf(-120), svHand = above(t => B.hand(t, 'L'), -12);
+    const cL = note(L.top, 'client：遞上 request', 260, 300, ROBOT.client.dark); popIn(cL, m('client', 4.7)); tw(cL, { o: 0 }, m('response', -.3), .3);
+    // the server works it out, writes the answer on another slip and hands it back: the response
+    sv.to(m('response', -.2), 'takeL', .4).to(m('response', 4.3), 'giveL', .35).to(m('response', 5.4), 'rest', .4);
+    track(s1, D, [[0, above(t => cl.handAt(t, 'R'), -40)], [tLay, onCounter, .4], [m('response', .3), svHand, .4]]);
+    tw(s1, { o: 0 }, m('response', 1.1), .3);
+    const r1 = answerPaper(L.top, CALL_RES.result);
+    tw(r1, { o: 1 }, m('response', 1.6), .3); tw(r1.num, { o: 1 }, m('response', 3), .3);   // 「把答案寫在另一張單子上」
+    const tTake = m('response', 5.7);
+    cl.to(tTake - .4, 'giveR', .4).to(tTake + .4, 'liftR', .5).face(tTake + .3, 'happy');
+    track(r1, D, [[0, svHand], [m('response', 4.6), onCounter, .5], [tTake, lifted(cl, 'R'), .35]]);   // 「遞回來」
+    const rL = note(L.top, 'response：答案遞回來', 260, 300, ROBOT.server.dark); popIn(rL, m('response', 6.3)); tw(rL, { o: 0 }, m('own', -.4), .3);
+    // two clients at once: each asks its own, each gets its own answer
+    tw(r1, { o: 0 }, m('own', -.4), .3);
+    const cl2 = robot(L.cast, 'client', { x: 1800, y: FLOOR, s: .9, pose: 'holdL' }); put(cl2.tag, { o: 1, s: 1 });
+    const tArr2 = cl2.walk(m('own', -.1), CLIENT_X[1], 330); cl2.live(D);
+    cl.to(m('own', -.4), 'holdR', .4).face(m('own', -.4), 'smile');
+    const T0 = Math.max(tArr2 + .1, m('own', 2.4)), TL = T0 + .7, TA = TL + 1.1, TB = TA + .8;   // 「各問各的，各自拿到自己的答案」
+    cl.to(T0, 'giveR', .4).to(TL + .3, 'rest', .4); cl2.to(T0, 'giveL', .4).to(TL + .3, 'rest', .4).eyes(tArr2 - .3, -.7, -.2);
+    const qs = TWO_ARGS.map(([a, b]) => paper(L.top, req(a, b), { head: 'request' }));
+    const as = TWO_RES.map(r => paper(L.top, res(r), { head: 'response', lit: ROBOT.server.dark }));
+    const side = [{ rb: cl, k: 'R', lx: -120 }, { rb: cl2, k: 'L', lx: 120 }];
+    side.forEach(({ rb, k, lx }, i) => {
+      tw(qs[i], { o: 1 }, i ? m('own', -.1) : m('own', -.2), .3);
+      track(qs[i], D, [[0, above(t => rb.handAt(t, k), -40)], [TL, B.shelf(lx), .4], [TA - .4, B.local([lx / 2, -230]), .3]]);
+      tw(qs[i], { o: 0 }, TA - .1, .2);
+      tw(as[i], { o: 1 }, TA, .25);
+      track(as[i], D, [[0, B.local([lx / 2, -230])], [TA + .1, B.shelf(lx), .4], [TB, lifted(rb, k), .3]]);
+      rb.to(TB - .4, k === 'R' ? 'giveR' : 'giveL', .4).to(TB + .5, k === 'R' ? 'liftR' : 'liftL', .5).face(TB + .3, 'happy');
+    });
+    sv.to(TA - .8, 'shrug', .4).to(TA + .5, 'rest', .4).eyes(TA - .8, 0, .4);
+    const oL = note(L.top, '各問各的，各自拿到自己的答案', 800, 36, ROOMS.ink); popIn(oL, TB + .4);
+  }, { lead: false }],
+
+  ['srv', 'srv 檔', (m, D) => {
+    const p = panel(0); plain(p);
+    // the slip's fields are written in the srv file: the two slips become the form, request above the dashes, response below
+    const f = form(p, SRV_FILE.slice(0, DASH_AT), SRV_FILE.slice(DASH_AT + 1), { x: 110, y: 170, w: 540, size: 40, title: 'SrvTutorial.srv', o: 0 });
+    const s1 = paper(p, req(CALL_REQ.a, CALL_REQ.b), { x: 300, y: 370, head: 'request' }), r1 = paper(p, res(CALL_RES.result), { x: 470, y: 400, head: 'response' });
+    [s1, r1].forEach((e, i) => { tw(e, { o: 1 }, .2 + i * .2, .3); tw(e, { x: 380, y: 430, s: 1.6, o: 0 }, 2.9, .5, io); });   // 「寫在 S R V 檔裡」
+    tw(f, { o: 1 }, 3.1, .5);
+    // three dashes: above is request, two integers a and b (the example's values beside them)
+    const val = (y, v, c) => { const g = G(p, { o: 0 }); mk('rect', { x: 500, y: y - 30, width: 110, height: 60, rx: 10, fill: '#fffdf8', stroke: c, 'stroke-width': 4 }, g); T(g, String(v), { x: 555, y: y + 14, size: 38, weight: 800, fill: ROOMS.ink, anchor: 'middle', font: MONO }); return g; };
+    const dl = put(mk('rect', { x: f.x + 14, y: f.dashY - 26, width: f.w - 28, height: 52, rx: 10, fill: 'none', stroke: SCREENS.str, 'stroke-width': 5 }, p), { o: 0 });
+    tw(dl, { o: 1 }, m('upper', -.1), .3); tw(dl, { o: 0 }, m('upper', 1.4), .3);              // 「三條橫線」
+    tw(f.up.tint, { o: 1 }, m('upper', 1.2), .4);                                           // 「上面是 request」
+    const rq = note(p, 'request', 0, (f.up.y0 + f.up.y1) / 2, ROBOT.client.dark, { point: 12, side: 'left', size: 32 }); put(rq, { x: 690 + rq.w / 2 }); popIn(rq, m('upper', 2.2));
+    [CALL_REQ.a, CALL_REQ.b].forEach((v, i) => popIn(val(f.up.row(i), v, ROBOT.client.dark), m('upper', 5 + i * .7)));   // 「a 和 b」
+    // below: response, one integer, result
+    tw(f.low.tint, { o: 1 }, m('lower'), .4);
+    const rs = note(p, 'response', 0, (f.low.y0 + f.low.y1) / 2, ROBOT.server.dark, { point: 12, side: 'left', size: 32 }); put(rs, { x: 690 + rs.w / 2 }); popIn(rs, m('lower', .8));
+    popIn(val(f.low.row(0), CALL_RES.result, ROBOT.server.dark), m('lower', 3.7));        // 「result」
+    // ros2 interface show prints the same table (real)
+    const IS = wrapCols(C.interfaceShow, 34);
+    const tI = term(p, IS, { x: 930, y: 214, w: 630 }, { rows: IS.length, size: 30, title: 'ros2 interface show' });
+    termAt(tI, IS, [[m('show', .1), 0, true], [m('show', 1), 1, true], [m('show', 2.4), IS.length]], D, { cps: 30 }); fadeIn(tI, m('show', -.3));
+    const di = IS.indexOf('---');
+    tw(termBox(tI, di, '---', '---'), { o: 1 }, m('show', 3.3), .3); tw(dl, { o: 1 }, m('show', 3.3), .3);   // 「就看得到這張表」
+  }, { lead: false }],
+
+  ['server', 'server 的程式', (m, D) => {
+    const p = panel(0); lobby(p);
+    // add_server.py: create_service (the form, the name, the function to call), then the function fills and returns
+    const rows = pick('add_server', ['class AddServer', 'def __init__', 'super().__init__', 'self.create_service', "info('ready", '', 'def on_request', 'response.result =', '⋮', ['return response']]);
+    const cp = codePanel(p, rows, { x: 30, y: 28, w: 1150, size: 24, title: 'add_server.py', tint: ROBOT.server.body });
+    const R = { create: 3, ready: 4, cb: 6, fill: 7, ret: 9 };
+    const B = booth(p, D, { x: 1400, s: .75, shut: 1, signSize: 34 }), sv = B.rb;
+    put(B.sign, { o: 0, s: .7 });
+    // first: create_service opens the window: its form, its name, the function called when a slip comes
+    [R.create, R.cb, R.fill, R.ret].forEach((r, i) => { tw(cp.row(r).bar, { o: .35 }, 2.8 + (i ? .5 : 0), .3); tw(cp.row(r).bar, { o: 0 }, m('create', .2), .3); });   // 「只做兩件事」
+    tw(cp.row(R.create).bar, { o: 1 }, m('create', .6), .3); tw(cp.row(R.create).bar, { o: 0 }, m('fill', -.3), .3);   // 「用 create service」
+    B.shutTo(m('create', 2.3), 0, .9);                                                                                     // 「開窗口」
+    const parts = [['SrvTutorial', '格式', ROOMS.yellowDk, m('sname', -1.4)], ["'ros_tutorial_srv'", '名字', ROBOT.server.dark, m('sname')], ['self.on_request', '收到時呼叫', ROBOT.client.dark, m('cb', .3)]];
+    parts.forEach(([str, words, c, t0]) => {
+      const bx = cp.box(R.create, str, { stroke: c }); tw(bx, { o: 1 }, t0, .3); tw(bx, { o: 0 }, m('fill', -.3), .3);
+      const line = cp.row(R.create).line, k = line.indexOf(str), x0 = cp.x + 18 + screensWidth(line.slice(0, k) + str.slice(0, str.length / 2), cp.size);
+      const tg = note(p, words, x0, cp.row(1).y - 4, c, { point: 14, side: 'down', size: 24 }); popIn(tg, t0 + .1); tw(tg, { o: 0 }, m('fill', -.3), .3);
+    });
+    tw(B.sign, { o: 1, s: 1 }, m('sname', .3), .45, back);                                                               // 「窗口的名字」
+    sv.eyes(m('cb', .3), -.4, .5);
+    // second: in that function, a + b into the response...
+    tw(cp.row(R.cb).bar, { o: .6 }, m('fill', .6), .3); tw(cp.row(R.cb).bar, { o: 0 }, m('return', -.2), .3);           // 「在這個函式裡」
+    tw(cp.row(R.fill).bar, { o: 1 }, m('fill', 2.4), .3); tw(cp.row(R.fill).bar, { o: 0 }, m('return', -.2), .3);        // 「把 a 加 b 填進 response」
+    const inHand = above(t => B.hand(t, 'L'), -12);
+    const sR = paper(p, req(CALL_REQ.a, CALL_REQ.b), { head: 'request', s: .95 });
+    tw(sR, { o: 1 }, m('fill', .6), .3); track(sR, D, [[0, B.shelf(-330)], [m('fill', .6), B.shelf(-150), .6], [m('fill', 1.8), inHand, .4]]);   // a slip comes in
+    tw(sR, { o: 0 }, m('fill', 2.6), .3);
+    sv.to(m('fill', 1.4), 'takeL', .4).eyes(m('fill', 1.6), -.4, .5);
+    const rp = answerPaper(p, CALL_RES.result, { s: .95 });
+    tw(rp, { o: 1 }, m('fill', 2.8), .3); tw(rp.num, { o: 1 }, m('fill', 4.3), .3);
+    // ...and returns it: the slip goes out on the counter (ROS 1 returned true; the line's own comment says so)
+    tw(cp.row(R.ret).bar, { o: 1 }, m('return', -.1), .3);                                                               // 「再把 response 回傳」
+    track(rp, D, [[0, inHand], [m('return', 1.2), B.shelf(-150), .5]]);
+    sv.to(m('return', .9), 'giveL', .35).to(m('return', 1.9), 'rest', .4).face(m('return', 1.6), 'happy');
+    const line = cp.row(R.ret).line, [one, two] = line.slice(line.indexOf('#') + 2).split('；');
+    tw(cp.box(R.ret, one, { stroke: SCREENS.dim }), { o: 1 }, m('return', 2.1), .3);                                     // 「Ross 一代回傳的是 true」
+    tw(cp.box(R.ret, two, { stroke: SCREENS.str }), { o: 1 }, m('return', 5.3), .3);                                     // 「Ross two 回傳填好的 response」
+    // run: it prints ready, and waits for someone to ask (real)
+    const TR = C.server.slice(0, 2).map(shortTs);
+    const tS = term(p, TR, { x: 30, y: cp.y + cp.h + 24, w: 1150 }, { rows: 2, size: 24, title: 'server 的終端機' });
+    termAt(tS, TR, [[m('run', .1), 0, true], [m('run', 2.2), 2]], D); fadeIn(tS, m('run', -.3));                          // 「執行之後印出 ready」
+    tw(termBox(tS, 1, TR[1], 'ready srv server!'), { o: 1 }, m('run', 2.6), .3);
+    tw(rp, { o: 0 }, m('run', -.3), .3);
+    sv.to(m('run', 3.3), 'waveL', .35).to(m('run', 4.4), 'rest', .4).eyes(m('run', 3.3), -.7, 0);                       // 「就在等人來問了」
+  }, { lead: false }],
+
+  ['call', '用指令問', (m, D) => {
+    const p = panel(0); lobby(p);
+    const B = booth(p, D, { x: 1270, s: .7 });
+    // ros2 service list: ours, and seven more every node has, for its parameters (real)
+    const LS = C.serviceList;
+    const tL = term(p, LS, { x: 30, y: 28, w: 900 }, { rows: LS.length, size: 24, title: 'ros2 service list' });
+    termAt(tL, LS, [[m('list', 0), 0, true], [m('list', 2.4), LS.length]], D); fadeIn(tL, 2.6);   // 「用指令問問看」               // 「列出所有的窗口」
+    tw(tL.bar(1), { o: 1 }, m('ours'), .3); pulse(B.sign, m('ours', .2), 1.1);                                      // 「除了我們的」
+    for (let r = 2; r < LS.length; r++) tw(tL.bar(r), { o: .5 }, m('own'), .3);                                     // 「每個 node 還自帶七個」
+    const grey = G(p), GW = 66, GX = 1010;
+    for (let k = 0; k < 7; k++) { const w = miniWindow(grey, { x: GX + k * (GW + 14), y: 140, w: GW, h: 58, name: '', grey: true }); fadeIn(w, m('own', k * .15), .3); }
+    const gL = note(p, '每個 node 自帶 7 個：6 個 parameter 用、1 個查型別', GX + 3.5 * (GW + 14) - 7, 58, CL.greyDk, { size: 22 }); popIn(gL, m('six'));   // 「六個是設定用的」（第 7 個是 get_type_description）
+    tw(tL, { o: 0 }, m('call', -.4), .3);
+    // ros2 service call: the window's name, the form, then a and b (real, the long lines wrapped)
+    const CL1 = wrapCols(C.serviceCall, 52), ri = CL1.findIndex(l => l.includes('_Response('));
+    const tC = term(p, CL1, { x: 30, y: 28, w: 900 }, { rows: CL1.length, size: 24, title: 'ros2 service call' });
+    const tSend = m('call', 8.3), tGot = m('answer', 1.7);
+    termAt(tC, CL1, [[m('call', .1), 0, true], [m('call', 1.5), 1, true], [m('call', 3.3), 2], [tSend, 3], [tSend + .5, ri - 1], [tGot, CL1.length]], D, { cps: 30 }); fadeIn(tC, m('call', -.3));
+    const args = CL1[1].slice(CL1[1].indexOf('"'));
+    [[0, SRV, '窗口的名字', ROBOT.server.body, m('call', 4)], [1, SRV_TYPE, '單子的格式', ROOMS.yellow, m('call', 5.6)], [1, args, 'a 和 b', ROBOT.client.body, m('call', 7.4)]].forEach(([r, str, words, c, t0], i) => {
+      tw(termBox(tC, r, CL1[r], str, { stroke: c }), { o: 1 }, t0, .3);
+      const tg = note(p, words, 0, tC.y + tC.h + 40, c, { size: 26 }); put(tg, { x: 30 + 130 + i * 250 }); popIn(tg, t0 + .2);
+    });
+    // the request goes in, the response comes out
+    const sR = paper(p, req(CALL_REQ.a, CALL_REQ.b), { head: 'request', s: .8 });
+    tw(sR, { o: 1 }, tSend, .3); track(sR, D, [[0, termAtStr(tC, 1, CL1[1], args)], [tSend + .2, B.shelf(-150), .9], [m('answer', .2), B.local([-50, -230]), .3]]);
+    tw(sR, { o: 0 }, m('answer', .7), .2);
+    B.rb.to(m('answer', -.2), 'takeL', .4).eyes(m('answer', .2), -.4, .5).to(m('answer', 1.1), 'giveL', .35).to(m('answer', 2.2), 'rest', .4);
+    const rp = paper(p, res(CALL_RES.result), { head: 'response', s: 1 });
+    tw(rp, { o: 1 }, m('answer', 1), .25); track(rp, D, [[0, B.local([-50, -230])], [m('answer', 1.3), B.shelf(-150), .4]]);
+    // the answer: result is five
+    tw(termBox(tC, ri, CL1[ri], `result=${CALL_RES.result}`), { o: 1 }, m('answer', 2.4), .3);                           // 「result 等於五」
+    tw(tC.bar(ri), { o: 1 }, m('answer', 2.4), .3);
+  }, { lead: false }],
+
+  ['turtle', 'turtlesim', (m, D) => {
+    const p = panel(0); plain(p);
+    const W = turtlesimWin(p, { x: 64, y: 214, size: 440 });
+    fadeIn(W.g, .3, .5);                                                                     // 「第三週用過的 turtle sim」
+    // turtlesim's own windows (from its service list): spawn, kill, reset, clear, teleport_absolute
+    const wins = {}, WIN = [['/spawn', 98], ['/kill', 86], ['/reset', 98], ['/clear', 98], ['/turtle1/teleport_absolute', 272]];
+    let wx = 40;
+    WIN.forEach(([name, w], i) => { if (!TS_OWN.includes(name)) throw new Error('ch08: turtlesim window ' + name); wins[name] = miniWindow(p, { x: wx, y: 72, w, h: 58, name, size: name.length > 10 ? 16 : 18, o: 0 }); fadeIn(wins[name], m('list', -3 + i * .25), .35); wx += w + 20; });   // 「也開了好幾個窗口」
+    const at = W.at, tsT = (name, pose, t0) => { const [x, y] = at(nv(pose.x), nv(pose.y)); const g = turtle(W.crit, { x, y, th: nv(pose.theta), shell: SHELLS[name] }); popIn(g, t0, .5); return g; };
+    const t1 = turtle(W.crit, { x: at(P1.x, P1.y)[0], y: at(P1.x, P1.y)[1], th: P1.theta, shell: SHELLS.turtle1 }); popIn(t1, 2.4, .5);
+    const litWin = (name, t0, t1x) => { tw(wins[name].lit, { o: 1 }, t0, .25); tw(wins[name].lit, { o: 0 }, t1x, .3); };
+    // service list (real): its own seven windows lit; spawn, kill, reset named
+    const TL = C.tsServiceList, TERM = { x: 820, y: 28, w: 750 };
+    const tL = term(p, TL, TERM, { rows: TL.length, size: 22, title: 'ros2 service list' });
+    termAt(tL, TL, [[m('list'), 0, true], [m('list', 1.6), TL.length]], D); fadeIn(tL, m('list', -.3));
+    const named = { '/spawn': 2.9, '/kill': 3.7, '/reset': 4.4 };   // 「看得到 spawn、kill、reset 這些」
+    TL.forEach((l, r) => { if (TS_OWN.includes(l)) tw(tL.bar(r), { o: 1 }, m('list', named[l] ?? 5), .3); });
+    Object.entries(named).forEach(([n, dt]) => litWin(n, m('list', dt), m('list', 5.6)));
+    tw(tL, { o: 0 }, m('spawn', -.3), .3);
+    // spawn: position, angle and name above; its name back below. Called once, one more turtle (real)
+    const FORM = { x: 548, w: 252 }, fY = 260;
+    const spawnTerm = (lines, t0, tAns, t1x) => { const L2 = wrapCols(lines, 52), k = L2.findIndex(l => l.startsWith('waiting')); const tp = term(p, L2, TERM, { rows: L2.length, size: 22, title: 'ros2 service call' }); termAt(tp, L2, [[t0 + .1, 0, true], [t0 + 1.6, k], [t0 + 2, k + 1], [tAns, L2.length]], D, { cps: 40 }); fadeIn(tp, t0 - .2); if (t1x) tw(tp, { o: 0 }, t1x, .3); return { tp, L2 }; };
+    const goIn = (f, win, t0) => { put(f, { x: 0, y: 0, s: 1 }); tw(f, { o: 0, s: .25, x: win.mouth[0] - (f.x + f.w / 2) * .25, y: win.mouth[1] - (f.y + f.h / 2) * .25 }, t0, .6, io); litWin(Object.keys(wins).find(n => wins[n] === win), t0 + .2, t0 + 1.6); };
+    const spawnForm = (pose, t0, tUp, tLow) => {
+      const f = form(p, SPAWN_UP.map(n => `${n}: ${n === 'name' ? pose.name : pose[n]}`), [], { x: FORM.x, y: fY, w: FORM.w, size: 22, title: 'Spawn', o: 0 });
+      tw(f, { o: 1 }, t0, .4); tw(f.up.tint, { o: 1 }, tUp, .3); if (tLow != null) tw(f.low.tint, { o: 1 }, tLow, .3);
+      return f;
+    };
+    const tSp = m('spawn'), f1 = spawnForm(SPAWN2, tSp, m('spawn', 1.5), m('spawn', 5));   // 「上面填位置、角度和名字，下面回覆名字」
+    const tOnce = m('once');                                                                 // 「叫一次」
+    spawnTerm(C.tsSpawn2, tSp, tOnce + 1.6, m('noname', -.3));
+    goIn(f1, wins['/spawn'], tOnce);
+    const t2 = tsT('turtle2', SPAWN2, tOnce + 1.4);                                          // 「畫面上就多一隻烏龜」
+    const back1 = paper(p, [`name: ${SPAWN2_RES.name}`], { head: 'response', size: 22 });
+    tw(back1, { o: 1 }, tOnce + 1.6, .25); track(back1, D, [[0, wins['/spawn'].mouth], [tOnce + 1.7, [FORM.x + FORM.w / 2, 560], .6]]); tw(back1, { o: 0 }, m('noname', -.3), .3);
+    // no name: it makes one up and says so in the response: turtle3
+    const tNo = m('noname'), f2 = spawnForm(NONAME, tNo, m('noname', .6));                  // 「名字不填」
+    const { tp: tN, L2: LN } = spawnTerm(C.tsSpawnNoname, tNo, tNo + 4.6, m('teleport', -.3));
+    goIn(f2, wins['/spawn'], tNo + 2.2);                                                    // 「它會自己取一個」
+    const t3 = tsT('turtle3', NONAME, tNo + 3);
+    const back2 = paper(p, [`name: ${NONAME_RES.name}`], { head: 'response', size: 26, lit: CL.good });
+    tw(back2, { o: 1 }, tNo + 4.6, .25); track(back2, D, [[0, wins['/spawn'].mouth], [tNo + 4.7, [FORM.x + FORM.w / 2, 560], .6]]); pulse(back2, tNo + 7.1, 1.15); tw(back2, { o: 0 }, m('teleport', -.3), .3);   // 「用回覆告訴你：turtle 三」
+    const ni = LN.findIndex(l => l.includes('_Response('));
+    tw(termBox(tN, ni, LN[ni], `name='${NONAME_RES.name}'`, { stroke: '#9fe3a0' }), { o: 1 }, tNo + 7.1, .3);
+    // teleport_absolute: turtle1 goes straight there, its pen drawing a line (real: at once; here in .6 s)
+    const tTe = m('teleport'), f3 = form(p, ['x', 'y', 'theta'].map(n => `${n}: ${TELE[n]}`), [], { x: FORM.x, y: fY, w: FORM.w, size: 22, title: 'TeleportAbsolute', o: 0 });
+    tw(f3, { o: 1 }, tTe, .4); tw(f3.up.tint, { o: 1 }, tTe + .8, .3);
+    goIn(f3, wins['/turtle1/teleport_absolute'], tTe + 2);
+    const [ax, ay] = at(P1.x, P1.y), [bx, by] = at(nv(TELE.x), nv(TELE.y)), tMove = tTe + 3.4;   // 「直接移過去」
+    spawnTerm(C.tsTeleport, tTe, tMove + .6, m('reset', -.3));
+    const line = path(W.pen, `M${ax} ${ay}L${bx} ${by}`, { stroke: CL.pen, 'stroke-width': 3 }, { d: 0 });
+    draw(line, tMove, .6, lin);
+    tw(t1, { x: bx, y: by, r: -nv(TELE.theta) * 180 / Math.PI }, tMove, .6, lin);
+    put(line, { 'a_stroke-width': 3 }); tw(line, { 'a_stroke-width': 8 }, tTe + 5.3, .3); tw(line, { 'a_stroke-width': 3 }, tTe + 6.4, .4);   // 「筆跡畫出一條線」
+    slowBadge(p, [[tMove, tMove + 2]]);
+    // reset: both halves empty; called once, everything back to the start
+    const tRe = m('reset'), f4 = form(p, [], [], { x: FORM.x, y: fY, w: FORM.w, size: 22, title: 'Empty', o: 0 });
+    tw(f4, { o: 1 }, tRe, .4); tw(f4.up.tint, { o: 1 }, tRe + 1.6, .3); tw(f4.low.tint, { o: 1 }, tRe + 2.1, .3);   // 「上下都是空的」
+    goIn(f4, wins['/reset'], tRe + 3.9);                                                     // 「叫一次」
+    const tBack = tRe + 5.1;                                                                 // 「全部回到一開始」
+    spawnTerm(C.tsReset, tRe, tBack);
+    [t2, t3].forEach(e => tw(e, { o: 0 }, tBack, .3)); tw(line, { o: 0 }, tBack, .3);
+    tw(t1, { o: 0 }, tBack, .2); tw(t1, { x: ax, y: ay, r: 0 }, tBack + .25, 0); tw(t1, { o: 1 }, tBack + .3, .3);
+  }, { lead: false }],
+
+  ['q1', '小測驗', (m, D) => {
+    const p = panel(0); lobby(p);
+    const v = G(p, Q_VIEW), B = booth(v, D, { x: BOOTH_X });
+    const cs = CLIENT_X.map((x, i) => { const r = robot(v, 'client', { x, y: FLOOR, s: .9 }); put(r.tag, { o: 1, s: 1 }); r.eyes(0, i ? -.7 : .7, -.2).live(D); return r; });
+    const qs = TWO_ARGS.map(([a, b], i) => paper(v, req(a, b), { head: 'request', o: 1, x: B.shelf(i ? 120 : -120)[0], y: B.shelf(0)[1] }));
+    const as = TWO_RES.map((r, i) => { const [x, y] = cs[i].hand(i ? 'L' : 'R'); return paper(v, res(r), { head: 'response', lit: ROBOT.server.dark, x: CLIENT_X[i], y: FLOOR - 375 }); });
+    S.q1 = { cs, qs, as, B };
+  }, { lead: false, ask: done => quiz(Q_CARD, [{
+    id: 'c-own-answer', prompt: [bi(['兩個 client 同時來問同一個 server：一個問 ', nowrap(`${TWO_ARGS[0][0]} 加 ${TWO_ARGS[0][1]}`), '，一個問 ', nowrap(`${TWO_ARGS[1][0]} 加 ${TWO_ARGS[1][1]}`), '。', nowrap('結果呢？')],
+      `Two clients ask the same server at the same time: one asks ${TWO_ARGS[0][0]} plus ${TWO_ARGS[0][1]}, the other ${TWO_ARGS[1][0]} plus ${TWO_ARGS[1][1]}. What happens?`)],
+    build: choice(Q1_OPTS.map(o => [o]), Q1_RIGHT, Q1_WHY, Q1_WRONG, () => { const { qs, as, cs } = S.q1; qs.forEach(e => fx(e, { o: 0 }, 0, .25)); as.forEach((e, i) => { fx(e, { o: 1 }, .2 + i * .3, .3); pulseFx(e, 1.12); }); }),
+  }], done) }],
+
+  ['client', 'client 的程式', (m, D) => {
+    const p = panel(0); lobby(p);
+    const rows = pick('add_client', ["node = Node('service_client')", 'create_client', 'while not client.wait_for_service', "info('waiting for", 'request = SrvTutorial.Request()', 'request.a =', 'request.b =', 'call_async', 'spin_until_future_complete', "info(f'result"]);
+    const cp = codePanel(p, rows, { x: 30, y: 28, w: 900, size: 24, title: 'add_client.py', tint: ROBOT.client.body });
+    const lit = (r0, r1, t0, t1) => { for (let r = r0; r <= r1; r++) { tw(cp.row(r).bar, { o: 1 }, t0, .3); if (t1 != null) tw(cp.row(r).bar, { o: 0 }, t1, .3); } };
+    const B = booth(p, D, { x: 1400, s: .75 });
+    const cs = .9 * .75, spot = 1400 - (240 - 20) * .75 - REACH * cs;
+    const cl = robot(p, 'client', { x: 1010, y: FLOOR, s: cs, pose: 'holdR' }); put(cl.tag, { o: 1, s: 1 }); cl.live(D);
+    // create_client: which window to look for
+    lit(1, 1, m('create', .3), m('wait', .2));                                                      // 「先用 create client」
+    tw(cp.box(1, "'ros_tutorial_srv'", { stroke: ROBOT.server.dark }), { o: 1 }, m('create', 2.7), .3);   // 「說好要找哪個窗口」
+    cl.eyes(m('create', 2.5), .6, -.9);
+    const sight = path(p, `M${1010 + 20} ${FLOOR - 250 * cs}L${B.local([-100, -592])[0]} ${B.local([0, -560])[1]}`, { stroke: ROBOT.client.dark, 'stroke-width': 5, 'stroke-dasharray': '12 9' }, { d: 0 });
+    draw(sight, m('create', 3), .6); tw(sight, { o: 0 }, m('wait', 2.6), .3); pulse(B.sign, m('create', 3.5), 1.1);
+    // wait_for_service: to the window, which is open
+    lit(2, 3, m('wait', .4), m('send', -.2));                                                       // 「再用 wait for service」
+    const tArr = cl.walk(m('wait', 2.8), spot, 200);                                                // 「等窗口打開」
+    const okL = note(p, '窗口開著', B.local([0, -680])[0], B.local([0, -680])[1], CL.good, { size: 24 }); popIn(okL, Math.max(tArr + .1, m('wait', 4.3))); tw(okL, { o: 0 }, m('send', .3), .3);
+    cl.eyes(tArr, .7, -.2);
+    // a and b into the request, call_async sends it...
+    lit(4, 6, m('send'), m('spin', -.2)); lit(7, 7, m('send', 3), m('spin', -.2));                  // 「把 a 和 b 填進 request，用 call async 送出去」
+    const sR = paper(p, req(CALL_REQ.a, CALL_REQ.b), { head: 'request', s: .8 });
+    tw(sR, { o: 1 }, m('send', .6), .3);
+    const tLay = m('send', 5);
+    cl.to(tLay - .6, 'giveR', .4).to(tLay + .4, 'rest', .4);
+    track(sR, D, [[0, above(t => cl.handAt(t, 'R'), -34)], [tLay, B.shelf(-150), .4], [m('spin', .6), B.local([-50, -230]), .3]]);
+    tw(sR, { o: 0 }, m('spin', 1.1), .2);
+    // ...then it spins until the answer comes (ch04's patrol ring)
+    lit(8, 8, m('spin'), m('result', -.2));                                                         // 「然後一直 spin」
+    const ring = robotPatrol(p, { x: spot, y: FLOOR - 120 * cs, rx: 120, ry: 52, color: ROBOT.client.dark }); put(ring, { o: 0 }); tw(ring, { o: 1 }, m('spin', .1), .3);
+    clockRun(t => ring.set(((Math.max(0, t - m('spin')) / 1.2) % 1) + 1e-6), D, { tail: true });
+    tw(ring, { o: 0 }, m('spin', 3.4), .3);
+    B.rb.to(m('spin', .3), 'takeL', .4).eyes(m('spin', .5), -.4, .5).to(m('spin', 1.6), 'giveL', .35).to(m('spin', 2.6), 'rest', .4);
+    const rp = paper(p, res(CALL_RES.result), { head: 'response', s: .8 });
+    tw(rp, { o: 1 }, m('spin', 1.5), .25);
+    const tTake = m('spin', 3);                                                                     // 「直到回覆回來」
+    track(rp, D, [[0, B.local([-50, -230])], [m('spin', 1.9), B.shelf(-150), .4], [tTake, lifted(cl, 'R'), .35]]);
+    cl.to(tTake - .4, 'giveR', .4).to(tTake + .4, 'liftR', .5).face(tTake + .3, 'happy');
+    // run it with 2 3: result: 5 (real)
+    const TR = C.client23.map(shortTs);
+    const tC = term(p, TR, { x: 30, y: cp.y + cp.h + 24, w: 900 }, { rows: 2, size: 24, title: 'client 的終端機' });
+    termAt(tC, TR, [[m('result', .1), 0, true], [m('result', 3.4), 2]], D, { cps: 30 }); fadeIn(tC, m('result', -.3));   // 「執行 add client 二 三，就印出」
+    lit(9, 9, m('result', 3.4));
+    tw(termBox(tC, 1, TR[1], `result: ${CALL_RES.result}`), { o: 1 }, m('result', 4.5), .3);       // 「result 五」
+  }, { lead: false }],
+
+  ['wait', 'server 還沒開', (m, D) => {
+    const p = panel(0); lobby(p);
+    const L = { set: G(p), cast: G(p), top: G(p) };
+    // the window's shutter down: nobody inside
+    const B = booth(L.set, D, { x: 1230, s: .85, shut: 1 }), sv = B.rb;
+    put(sv, { o: 0 });
+    const cs = .9 * .85, spot = 1230 - (240 - 20) * .85 - REACH * cs;
+    const cl = robot(L.cast, 'client', { x: spot, y: FLOOR, s: cs, pose: 'holdR' }); put(cl.tag, { o: 1, s: 1 });
+    cl.eyes(0, .6, -.3).face(m('waiting', .4), 'flat').live(D);
+    // the client's real run: a waiting line every second; the server starts (ready), the answer comes (real, on the
+    // capture's own clock: ready is when the narration says open)
+    const tOpen = m('open'), on = ts => tOpen + (ts - READY_TS);
+    const CW = C.clientWaiting.map(shortTs), waitT = WAIT_TS.map(on);
+    const tCl = term(L.top, CW, { x: 30, y: 28, w: 770 }, { rows: CW.length, size: 22, title: 'client 的終端機' });
+    const HAND = 1.6;   // the slip's way in and back, slowed: the real answer took 0.2 s
+    const tSlip = tOpen + .5, tBack = tSlip + HAND;
+    termAt(tCl, CW, [[0, 1], ...waitT.map((t, k) => [t, k + 2]), [tBack, CW.length]], D); fadeIn(tCl, .2);
+    const tT = m('trap'), tDown = m('trap', 1);                                                      // 「等的時候」
+    puffs(L.top, D, { at: () => [cl.top()[0] + 20, cl.top()[1] + 20], times: [...waitT, ...[...Array(18)].map((_, k) => tDown + .6 + k)] });
+    const wL = note(L.top, '每秒一次 waiting', 1200, 120, ROOMS.dim); popIn(wL, m('waiting', .9)); tw(wL, { o: 0 }, tOpen - .3, .3);   // 「它每秒印一次 waiting」
+    const SL = C.serverLate.map(shortTs);
+    const tSv = term(L.top, SL, { x: 30, y: 28 + tCl.h + 20, w: 770 }, { rows: SL.length, size: 22, title: 'server 的終端機' });
+    termAt(tSv, SL, [[tOpen - .8, 1], [tOpen, 2], [tSlip + HAND / 2, 3]], D); fadeIn(tSv, tOpen - 1);
+    // the server starts: the shutter goes up, the slip goes straight in and the answer comes back
+    B.shutTo(tOpen - .2, 0, .5); tw(sv, { o: 1 }, tOpen - .2, .3);
+    const sR = paper(L.top, req(...WAIT_ARGS), { head: 'request', s: .85, o: 1 });
+    const rp = paper(L.top, res(WAIT_RES), { head: 'response', s: .85 });
+    cl.to(tSlip - .3, 'giveR', .3).to(tBack - .3, 'giveR', .1).to(tBack + .3, 'liftR', .4).face(tBack, 'happy');
+    sv.to(tSlip, 'takeL', .3).to(tSlip + HAND / 2, 'giveL', .3).to(tBack + .6, 'rest', .4);
+    track(sR, D, [[0, above(t => cl.handAt(t, 'R'), -36)], [tSlip, B.local([-60, -230]), .5]]); tw(sR, { o: 0 }, tSlip + .55, .15);
+    tw(rp, { o: 1 }, tSlip + HAND / 2 - .1, .2);
+    track(rp, D, [[0, B.local([-60, -230])], [tSlip + HAND / 2, lifted(cl, 'R'), HAND / 2]]);
+    slowBadge(p, [[tSlip, tBack + .6]]);
+    tw(rp, { o: 0 }, tT + .6, .3);
+    // the trap: while it waits (the shutter down again), service list shows the name all the same: the client registered it
+    B.shutTo(tDown, 1, .6); tw(sv, { o: 0 }, tDown, .3);
+    const wh = note(L.top, '等的時候', B.local([0, -680])[0], B.local([0, -680])[1], ROOMS.dim); popIn(wh, tDown + .2);
+    cl.to(tT + .8, 'holdR', .4).face(tT + .8, 'flat').to(m('trap', 6), 'raiseR', .5);
+    const card = G(L.top, { o: 0 });
+    const cw = screensWidth(SRV, 24) + 30; mk('rect', { x: -cw / 2, y: -24, width: cw, height: 48, rx: 9, fill: CL.sign, stroke: ROBOT.client.dark, 'stroke-width': 4 }, card);
+    T(card, SRV, { y: 9, size: 24, weight: 700, fill: ROOMS.ink, anchor: 'middle', font: MONO });
+    track(card, D, [[0, t => { const [x, y] = cl.handAt(t, 'R'); return [x + cw / 2 - 16, y - 44]; }]]); tw(card, { o: 1 }, m('trap', 6.3), .3);   // 「因為 client 也登記了它」
+    dim([tCl, tSv], m('trap', 1.6), 0, .3);
+    const LW = C.serviceListWaiting;
+    const tLW = term(L.top, LW, { x: 30, y: 28, w: 770 }, { rows: LW.length, size: 22, title: 'ros2 service list' });
+    termAt(tLW, LW, [[m('trap', 2.4), 0, true], [m('trap', 3.5), LW.length]], D); fadeIn(tLW, m('trap', 1.9));       // 「用 service list 查」
+    tw(termBox(tLW, 1, SRV, SRV), { o: 1 }, m('trap', 5), .3);                                                         // 「也看得到這個名字」
+    const qm = robotSay(L.top, '?', { x: 360, y: 104, to: [300, 121], size: 40, o: 0 }); popIn(qm, m('trap', 5.6));
+    const reg = note(L.top, 'client 也登記了這個名字', 415, 28 + tLW.h + 40, ROBOT.client.dark, { size: 26, point: 12, side: 'up' }); popIn(reg, m('trap', 7.7));
+    // service info tells: Services count 0, the window is not open
+    const IW = C.serviceInfoWaiting;
+    const tI = term(L.top, IW, { x: 30, y: 28 + tLW.h + 18, w: 770 }, { rows: IW.length, size: 26, title: 'ros2 service info' });
+    termAt(tI, IW, [[m('info', .6), 0, true], [m('info', 2.6), IW.length]], D); fadeIn(tI, m('info', .4));          // 「要用 Ross two service info」
+    const si = IW.indexOf('Services count: 0'), ci = IW.findIndex(l => l.startsWith('Clients count'));
+    tw(termBox(tI, si, IW[si], IW[si], { stroke: CL.bad }), { o: 1 }, m('info', 3.7), .3);                            // 「Services count 是零」
+    tw(termBox(tI, ci, IW[ci], IW[ci], { stroke: SCREENS.dim }), { o: 1 }, m('info', 4.4), .3);
+    const zL = note(L.top, 'Services count 0：窗口還沒開', 415, tI.y + tI.h + 34, CL.bad, { point: 12, side: 'up', size: 26 }); popIn(zL, m('info', 5.8));   // 「就是窗口還沒開」
+    tw(reg, { o: 0 }, m('info', .1), .3);
+  }, { lead: false }],
+
+  ['name', '名字打錯', (m, D) => {
+    const p = panel(0); lobby(p);
+    const L = { set: G(p), cast: G(p), top: G(p) };
+    // the name typed without _srv: a window with no sign, nobody in it; the real one right beside it
+    const E = booth(L.set, D, { x: 980, s: .7, name: null, who: null }), B = booth(L.set, D, { x: 1385, s: .7 });
+    const cs = .9 * .7, spot = 980 - (240 - 20) * .7 - REACH * cs;
+    const cl = robot(L.cast, 'client', { x: spot, y: FLOOR, s: cs, pose: 'liftR' }); put(cl.tag, { o: 1, s: 1 });
+    cl.eyes(0, .4, -.6).face(m('typo', 5), 'flat').eyes(m('typo', 5), .3, .2).live(D);
+    const card = G(L.top);
+    const cw = screensWidth(TYPO, 22) + 30; mk('rect', { x: -cw / 2, y: -22, width: cw, height: 44, rx: 9, fill: CL.sign, stroke: ROBOT.client.dark, 'stroke-width': 4 }, card);
+    T(card, TYPO, { y: 8, size: 22, weight: 700, fill: ROOMS.ink, anchor: 'middle', font: MONO });
+    track(card, D, [[0, t => { const [x, y] = cl.handAt(t, 'R'); return [x + cw / 2 - 16, y - 40]; }]]); popIn(card, .4);
+    puffs(L.top, D, { at: () => [spot - 40, FLOOR - 330 * cs], times: [...Array(21)].map((_, k) => .9 + k * 1.05), word: 'waiting' });
+    // the command: only waiting for service, no error (real)
+    const [cmd, ...said] = C.serviceCallTypo, TY = [...wrapCols([cmd], 36), ...wrapCols(said, 44)], wi = TY.length - 1;   // the command at 36 columns: its arguments stay whole
+    const tT = term(L.top, TY, { x: 30, y: 28, w: 640 }, { rows: TY.length, size: 24, title: 'ros2 service call' });
+    termAt(tT, TY, [[.3, 0, true], [1.5, 1, true], [2.7, wi], [m('typo', 4.6), TY.length]], D, { cps: 34 }); fadeIn(tT, .1);   // 「指令只會說 waiting for service」
+    tw(termBox(tT, 0, TY[0], TYPO, { stroke: CL.bad }), { o: 1 }, m('typo', .2), .3);                                  // 「少打了最後的 S R V」
+    const miss = note(L.top, `少了 ${SRV.slice(TYPO.length)}`, 0, 28 + 34 + 10 + .5 * tT.lineH, CL.bad, { point: 12, side: 'left', size: 24 }); put(miss, { x: 30 + 640 + 24 + miss.w / 2 }); popIn(miss, m('typo', 2)); tw(miss, { o: 0 }, m('same', -.2), .3);
+    tw(tT.bar(wi), { o: 1 }, m('typo', 5.3), .3);
+    const noErr = note(L.top, '沒有任何錯誤訊息', 350, 28 + tT.h + 34, CL.bad, { point: 12, side: 'up', size: 24 }); popIn(noErr, m('typo', 7.5));   // 「沒有任何錯誤訊息」
+    const real = note(L.top, '真正的窗口在旁邊', B.local([0, -690])[0], B.local([0, -690])[1], ROBOT.server.dark, { size: 22 }); popIn(real, m('typo', 2.8));
+    B.rb.eyes(m('typo', 3), -.8, .2);
+    // the same as a topic's name: quietly nothing (ch04, ch06)
+    const inset = G(L.top, { o: 0 }), IX = 700, IY = 30;
+    mk('rect', { x: IX, y: IY, width: 420, height: 170, rx: 16, fill: '#fffdf8', stroke: ROOMS.violet, 'stroke-width': 4 }, inset);
+    const a1 = robot(inset, 'talker', { x: IX + 60, y: IY + 150, s: .3 }), b1 = robot(inset, 'listener', { x: IX + 360, y: IY + 150, s: .3 }); [a1, b1].forEach(r => put(r.tag, { o: 0 }));
+    b1.mood('flat');
+    path(inset, `M${IX + 92} ${IY + 110}H${IX + 180}M${IX + 240} ${IY + 110}H${IX + 328}`, { stroke: ROOMS.violet, 'stroke-width': 14 });
+    T(inset, '/chatter', { x: IX + 136, y: IY + 84, size: 18, weight: 700, fill: ROOMS.violetDk, anchor: 'middle', font: MONO });
+    T(inset, '/cmd', { x: IX + 284, y: IY + 84, size: 18, weight: 700, fill: ROOMS.violetDk, anchor: 'middle', font: MONO });
+    T(inset, 'topic 名字對不上：也是安靜地收不到', { x: IX + 210, y: IY + 34, size: 22, weight: 700, fill: ROOMS.ink, anchor: 'middle' });
+    tw(inset, { o: 1 }, m('same', .3), .45);                                                                         // 「就跟 topic 的名字打錯一樣」
+    const exact = note(L.top, '名字要一字不差', 350, 28 + tT.h + 34, ROOMS.ink, { size: 26 }); popIn(exact, m('same', 5)); tw(noErr, { o: 0 }, m('same', 4.7), .3);   // 「所以名字要一字不差」
+  }, { lead: false }],
+
+  ['q2', '小測驗', (m, D) => {
+    const p = panel(0); lobby(p);
+    const v = G(p, Q_VIEW), B = booth(v, D, { x: BOOTH_X, shut: 1 }); put(B.rb, { o: 0 });
+    const cl = robot(v, 'client', { x: CLIENT_X[0], y: FLOOR, s: .9, pose: 'holdR' }); put(cl.tag, { o: 1, s: 1 }); cl.eyes(0, .6, -.3).face(0, 'flat').live(D);
+    puffs(v, D, { at: () => [CLIENT_X[0] + 30, FLOOR - 330], times: [...Array(30)].map((_, k) => .4 + k * 1.05) });
+    const card = paper(v, [SRV], { x: CLIENT_X[0], y: 230, o: 1, size: 26 });
+    const info = paper(v, [C.serviceInfoWaiting.find(l => l.startsWith('Services count'))], { x: BOOTH_X, y: 40, size: 30, lit: CL.bad });
+    S.q2 = { info, B, cl };
+  }, { lead: false, ask: done => quiz(Q_CARD, [{
+    id: 'c-service-info', prompt: [bi(['add_client 一直印 waiting，可是 ros2 service list 裡看得到 ', nowrap(SRV), '。哪個指令能確定 server 到底', nowrap('開了沒？')],
+      ['add_client keeps printing waiting, yet ros2 service list shows ', nowrap(SRV), '. Which command tells you for sure whether the server is running?'])],
+    build: choice(Q2_OPTS.map(o => [o]), Q2_RIGHT, Q2_WHY, Q2_WRONG, () => { fx(S.q2.info, { o: 1 }, .1, .3); pulseFx(S.q2.info, 1.1); }),
+  }], done) }],
+
+  ['when', 'topic 還是 service', (m, D) => {
+    const p = panel(0); plain(p);
+    const H = G(p), L = G(p, { o: 0 }), R = G(p, { o: 0 });
+    tw(L, { o: .35 }, .3, .5);
+    // the question first: topic or service (each heading as it is named)
+    const hl = note(H, 'topic：一直在變的資料，一直送', 400, 120, ROOMS.violet, { size: 28 }); popIn(hl, 2.2);         // 「什麼時候用 topic」
+    const hr = note(H, 'service：偶爾做一次、要等結果', 1200, 120, ROBOT.server.dark, { size: 28 }); popIn(hr, 5.1);    // 「什麼時候用 service」
+    // topic: data that keeps changing, sent all the time (turtlesim's pose out, cmd_vel in; their types as W03's
+    // ros2 topic list -t shows them)
+    const W = turtlesimWin(L, { x: 60, y: 240, size: 300 });
+    const tt = turtle(W.crit, { x: 0, y: 0, shell: SHELLS.turtle1 });
+    clockRun(t => { const a = t * .5; const [x, y] = W.at(P1.x + 2.6 * Math.cos(a), P1.y + 2.6 * Math.sin(a)); put(tt, { x: Math.round(x), y: Math.round(y), r: Math.round(-(a + Math.PI / 2) * 180 / Math.PI) }); }, D, { tail: true });
+    const topics = C.tsTopicList.filter(l => l.startsWith('/turtle1/') && !l.includes('color'));   // /turtle1/cmd_vel, /turtle1/pose
+    const pose = topics.find(l => l.endsWith('pose')), vel = topics.find(l => l.endsWith('cmd_vel'));
+    const kp = link(L, D, { a: [380, 330], b: [760, 330], name: pose, t0: .4, size: 22, s: .28, type: 'Pose' });   // turtlesim/msg/Pose
+    const kv = link(L, D, { a: [760, 490], b: [380, 490], name: vel, t0: .6, size: 22, s: .28, type: 'Twist' });   // geometry_msgs/msg/Twist
+    tw(L, { o: 1 }, m('stream', -.3), .4);
+    pulse(kp.plate, m('stream', 3.4), 1.15); pulse(kv.plate, m('stream', 4.6), 1.15);                                 // 「像烏龜的位置、速度指令」
+    slowBadge(p, [[m('stream'), m('once', -.3)]]);
+    // service: once in a while, wait for the result (another turtle, reset)
+    const wS = booth(R, D, { x: 1020, y: 620, s: .44, name: '/spawn', signSize: 44 }), wR = booth(R, D, { x: 1380, y: 620, s: .44, name: '/reset', signSize: 44 });
+    [['/spawn', wS], ['/reset', wR]].forEach(([n]) => { if (!TS_OWN.includes(n)) throw new Error('ch08: ' + n); });
+    const fS = paper(R, ['name: turtle2'], { head: 'request', size: 20 }), bS = paper(R, ['name: turtle2'], { head: 'response', size: 20 });
+    const tSp = m('once', 3.4), tRe = m('once', 5.6);                                                                 // 「像多放一隻烏龜、重設」
+    tw(fS, { o: 1 }, tSp, .3); track(fS, D, [[0, [870, 530]], [tSp + .2, wS.shelf(0), .6]]); tw(fS, { o: 0 }, tSp + 1, .2);
+    wS.rb.to(tSp + .6, 'takeL', .3).to(tSp + 1.4, 'giveL', .3).to(tSp + 2.2, 'rest', .4);
+    tw(bS, { o: 1 }, tSp + 1.5, .2); track(bS, D, [[0, wS.shelf(0)], [tSp + 1.6, [870, 530], .5]]); tw(bS, { o: 0 }, m('action', -.3), .3);
+    const fR = paper(R, ['（空的）'], { head: 'request', size: 20 });
+    tw(fR, { o: 1 }, tRe, .3); track(fR, D, [[0, [1230, 530]], [tRe + .2, wR.shelf(0), .6]]); tw(fR, { o: 0 }, tRe + 1, .2);
+    wR.rb.to(tRe + .6, 'takeL', .3).to(tRe + 1.4, 'rest', .4);
+    tw(R, { o: 1 }, m('once', -.3), .4);
+    dim([L], m('once', -.2), .4); tw(L, { o: 1 }, m('action', -.3), .4);
+    pulse(hr, m('once', 6.8), 1.08);                                                                                  // 「用 service」
+    // a long job whose progress you want to see: action, chapter 10 (only hinted, faint)
+    const A = G(p, { o: 0 });
+    mk('rect', { x: 330, y: 674, width: 600, height: 34, rx: 17, fill: '#ece5d7', stroke: '#cfc4ae', 'stroke-width': 3 }, A);
+    const fill = put(mk('rect', { x: 334, y: 678, width: 0, height: 26, rx: 13, fill: '#c9b9e8' }, A), { a_width: 0 });
+    T(A, 'action：做很久、看得到進度（第十章）', { x: 630, y: 652, size: 26, weight: 700, fill: ROOMS.dim, anchor: 'middle' });
+    tw(A, { o: .85 }, m('action', .6), .5); tw(fill, { a_width: 592 }, m('action', 1.2), 6, lin);                    // 「要做很久、還想知道進度」
+  }, { lead: false }],
+
+  ['wrap', '整理', (m, D) => {
+    const p = panel(0); plain(p);
+    const cells = [[24, 30], [812, 30], [24, 396], [812, 396]], CW = 764, CH = 346;
+    const gs = cells.map(([x, y]) => { const g = G(p, { o: 0 }); mk('rect', { x, y, width: CW, height: CH, rx: 18, fill: '#fffdf8', stroke: '#e0d8c6', 'stroke-width': 3 }, g); return g; });
+    const head = G(p, { x: 800, y: 420 });
+    T(head, 'service：一問一答', { y: 0, size: 60, weight: 800, fill: ROOMS.ink, anchor: 'middle' });
+    put(head, { o: 0, s: .8 }); tw(head, { o: 1, s: 1 }, .2, .5, back); tw(head, { o: 0 }, m('w1', -.4), .35);
+    // 1: the srv form, request above, response below
+    { const [x, y] = cells[0], f = form(gs[0], SRV_FILE.slice(0, DASH_AT), SRV_FILE.slice(DASH_AT + 1), { x: x + 200, y: y + 90, w: 360, size: 26 });
+      tw(f.up.tint, { o: 1 }, m('w1', 4), .3); tw(f.low.tint, { o: 1 }, m('w1', 6), .3); }                           // 「上面是 request，下面是 response」
+    // 2: the server's window: it opens, fills the response and hands it back
+    { const [x, y] = cells[1], g = gs[1], B = booth(g, D, { x: x + 520, y: y + CH - 12, s: .4, shut: 1 });
+      B.shutTo(m('w2', 2.7), 0, .6);                                                                                  // 「用 create service 開窗口」
+      const r = answerPaper(g, CALL_RES.result); tw(r, { o: 1 }, m('w2', 3.2), .3); tw(r.num, { o: 1 }, m('w2', 4), .3);                        // 「填好 response」
+      track(r, D, [[0, B.shelf(-60)], [m('w2', 5.6), [x + 220, y + 250], .8]]); }                                   // 「回傳」
+    // 3: the client waits for the shutter, then hands in its slip
+    { const [x, y] = cells[2], g = gs[2], B = booth(g, D, { x: x + 520, y: y + CH - 12, s: .4, shut: 1 });
+      B.shutTo(m('w3', 2.4), 0, .7);                                                                                  // 「先 wait for service」
+      const c = robot(g, 'client', { x: x + 350, y: y + CH - 12, s: .5, pose: 'holdR' }); put(c.tag, { o: 1, s: 1 }); c.to(m('w3', 3.8), 'giveR', .4).to(m('w3', 4.9), 'rest', .4).live(D);
+      puffs(g, D, { at: () => [x + 380, y + 150], times: [m('w3', .1), m('w3', 1.1)], size: 18 });
+      const sl = paper(g, req(CALL_REQ.a, CALL_REQ.b), { s: .6, o: 1 }); track(sl, D, [[0, above(t => c.handAt(t, 'R'), -26)], [m('w3', 4.4), B.shelf(-120), .4]]); }   // 「再用 call async 送出」
+    // 4: service info's Services count, and the name on the sign
+    { const [x, y] = cells[3], g = gs[3];
+      const IW = C.serviceInfoWaiting.slice(1), si = IW.indexOf('Services count: 0');
+      const tp = term(g, IW, { x: x + 40, y: y + 100, w: 520 }, { rows: IW.length, size: 24, title: 'ros2 service info', o: 1 }); tp.show(IW.length);
+      tw(termBox(tp, si, IW[si], IW[si], { stroke: CL.bad }), { o: 1 }, m('w4', 3), .3);                              // 「service info 看窗口開了沒」
+      const sg = G(g, { x: x + 600, y: y + 300 }), sw = screensWidth(SRV, 26) + 40;
+      mk('rect', { x: -sw / 2, y: -30, width: sw, height: 60, rx: 12, fill: CL.sign, stroke: CL.trim, 'stroke-width': 5 }, sg);
+      T(sg, SRV, { y: 9, size: 26, weight: 700, fill: ROOMS.ink, anchor: 'middle', font: MONO });
+      pulse(sg, m('w4', 6.7), 1.12); }                                                                                // 「再核對名字」
+    const words = [['srv 檔：上面 request，下面 response', ROOMS.yellowDk], ['server：create_service，填好 response 回傳', ROBOT.server.dark],
+      ['client：先 wait_for_service，再 call_async', ROBOT.client.dark], ['一直等：service info 看開了沒，再核對名字', CL.bad]];
+    ['w1', 'w2', 'w3', 'w4'].forEach((k, i) => {
+      const [x, y] = cells[i]; tw(gs[i], { o: 1 }, m(k, -.1), .4);
+      const tag = stepTag(p, i + 1, words[i][0], { x: x + 48, y: y + 48, color: words[i][1], size: 26 }); popIn(tag, m(k, .1));
+    });
+  }, { lead: false }],
+
+  ['final1', '本章練習', () => { panel(0); }, { ask: done => quiz(SCREEN, PRACTICE, done, bi('本章練習', 'Chapter practice')) }],
+  ['finish', '完成', () => { panel(0); }, { ask: finishCard }],
+].map(([id, title, run, extra]) => ({ id, title, run, ...extra }));
+
+/* ---------- questions: every option and every explanation from the captures ---------- */
+// Card texts are bi(Chinese, English): the card shows the English with English captions on (C). English: a draft for
+// the user to review.
+// a phrase kept on one line (a break inside 會怎樣 reads badly)
+const nowrap = str => { const e = h('span', '', [str]); e.style.whiteSpace = 'nowrap'; return e; };
+// a command on a card: it may break only between its words, never inside a path (Firefox breaks after a /)
+const cmdParts = str => str.split(' ').flatMap((w, i) => i ? [' ', nowrap(w)] : [nowrap(w)]);
+// q1: 7 + 8 and 100 + 1 at once: each client gets its own (15, 101); the server handled both
+const [[A1, B1], [A2, B2]] = TWO_ARGS, [R1, R2] = TWO_RES;
+const Q1_OPTS = [bi(['兩個都拿到同一個答案，像 topic 一樣大家收到', nowrap('同一則')], 'Both get the same answer, the way everyone receives the same message on a topic'),
+  bi('第二個會出錯：一個 server 一次只能有一個 client', 'The second one fails: a server can only have one client at a time'),
+  bi(`各自拿到自己的答案：${R1} 和 ${R2}`, `Each gets its own answer: ${R1} and ${R2}`)], Q1_RIGHT = 2;
+const Q1_WHY = bi(`各自拿到自己的答案：一個印 result: ${R1}，一個印 result: ${R2}。`, `Each gets its own answer: one prints result: ${R1}, the other result: ${R2}.`);
+const Q1_WRONG = [bi('回覆只遞給發問的那個 client。', 'A response goes back only to the client that asked.'),
+  bi(`server 兩次都處理了：它的紀錄有 a=${A1}, b=${B1} 和 a=${A2}, b=${B2} 兩筆。`, `The server handled both: its log shows a=${A1}, b=${B1} and a=${A2}, b=${B2}.`), null];
+// q2: the name shows in service list while the client waits; service info's Services count tells
+const Q2_OPTS = [bi('ros2 service list：有名字就表示開著', 'ros2 service list: if the name is there, it is running'),
+  bi(['ros2 service info ', nowrap(SRV), '：看 ', nowrap('Services count')], ['ros2 service info ', nowrap(SRV), ': look at ', nowrap('Services count')]),
+  bi('ros2 topic list', 'ros2 topic list')], Q2_RIGHT = 1;
+const Q2_WHY = bi('Services count 是 0 就是窗口還沒開（等的時候：Clients count: 1、Services count: 0）。', 'Services count 0 means the window is not open yet (while it waits: Clients count: 1, Services count: 0).');
+const Q2_WRONG = [bi('client 在等的時候，名字也會出現：client 也登記了它。', 'While the client waits, the name shows up too: the client registered it.'), null,
+  bi(`service 不會出現在 topic list 裡（server 開著時也只有 ${C.topicListServer.slice(1).join('、')}）。`, `A service never appears in the topic list (with the server running it shows only ${C.topicListServer.slice(1).join(', ')}).`)];
+
+/* ---------- chapter practice (full screen): what the terminal you typed in shows ---------- */
+const CALL_A = C.serviceCallOnlyA[0].replace(/^\$ /, ''), CLIENT_1 = C.clientOneArg[0].replace(/^\$ /, ''), SPAWN_DUP = C.tsSpawnDup[0].replace(/^\$ /, '');
+const PRACTICE = [
+  { id: 'p-only-a', prompt: [bi(['server 開著，執行 ', ...cmdParts(CALL_A), '（少給了 b）。', nowrap('會怎樣？')], ['With the server running, you run ', ...cmdParts(CALL_A), ' (b left out). What happens?'])],
+    build: choice([[bi(`回覆 result=${ONLY_A_RES.result}`, `The response is result=${ONLY_A_RES.result}`)], [bi('印出錯誤訊息，說少了 b', 'It prints an error saying b is missing')], [bi('一直印 waiting', 'It keeps printing waiting')]], 0,
+      bi(`回覆 result=${ONLY_A_RES.result}：沒給的欄位用預設值 0（request 裡是 a=${ONLY_A.a}, b=${ONLY_A.b}）。`, `The response is result=${ONLY_A_RES.result}: a field not given takes its default, 0 (the request is a=${ONLY_A.a}, b=${ONLY_A.b}).`),
+      [null, bi(`沒有錯誤訊息：b 用了預設值 0，request 裡是 b=${ONLY_A.b}。`, `There is no error message: b took its default, 0; the request has b=${ONLY_A.b}.`), bi('server 開著、名字也對，馬上就有回覆。', 'The server is running and the name is right, so the response comes at once.')]) },
+  { id: 'p-usage', prompt: [bi(['server 開著，執行 ', ...cmdParts(CLIENT_1), '（只給一個數字）。', nowrap('會怎樣？')], ['With the server running, you run ', ...cmdParts(CLIENT_1), ' (only one number). What happens?'])],
+    build: choice([[bi('一直印 waiting', 'It keeps printing waiting')], [bi(`印出 result: ${ONLY_A_RES.result}`, `It prints result: ${ONLY_A_RES.result}`)], [bi('印出 Usage 那一行就結束，沒有送出 request', 'It prints the Usage line and ends, without sending a request')]], 2,
+      bi(`印出 ${USAGE} 就結束：參數不對，程式根本沒送出 request（server 的紀錄沒有多一筆）。`, `It prints ${USAGE} and ends: with the wrong arguments the program never sends a request (the server's log gains no line).`),
+      [bi('程式在檢查參數時就結束了，還沒開始等。', 'The program ends while checking its arguments, before it starts waiting.'), bi('b 不會自動補 0：那是 ros2 service call 的行為。', 'b is not filled in with 0: that is what ros2 service call does.'), null]) },
+  { id: 'p-spawn-dup', prompt: [bi([`${DUP.name} 已經在畫面上，再執行一次 `, ...cmdParts(SPAWN_DUP), '。下指令的終端機會', nowrap('看到什麼？')],
+      [`${DUP.name} is already on screen, and you run `, ...cmdParts(SPAWN_DUP), ' again. What does the terminal you typed in show?'])],
+    build: choice([[bi('印出錯誤訊息，說名字重複了', 'An error message saying the name is taken')], [bi('回覆的 name 是空的', 'A response whose name is empty')], [bi(`畫面上多一隻叫 ${DUP.name} 的烏龜`, `Another turtle called ${DUP.name} on screen`)]], 1,
+      bi(`回覆的 name 是空的（name=''）；「已經有這個名字」的錯誤只印在 turtlesim 自己的終端機：${DUP_ERR.replace(/^\[ERROR\] \[[\d.]+\] \[turtlesim\]: /, '')}。`,
+        `The response's name is empty (name=''); the error about the name only appears in turtlesim's own terminal: ${DUP_ERR.replace(/^\[ERROR\] \[[\d.]+\] \[turtlesim\]: /, '')}.`),
+      [bi('下指令那邊沒有錯誤，只有空的 name。', 'There is no error where you typed the command, only the empty name.'), null, bi('名字不能重複，沒有多出烏龜。', 'Names must be unique; no turtle is added.')]) },
+];
+boot();
+</script>
+</body>
+</html>
