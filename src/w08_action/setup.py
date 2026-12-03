@@ -20,6 +20,7 @@ setup(
         'console_scripts': [
             'fibonacci_server = w08_action.fibonacci_server:main',
             'fibonacci_client = w08_action.fibonacci_client:main',
+            'rotate_client = w08_action.rotate_client:main',   # 要先開 turtlesim
         ],
     },
 )

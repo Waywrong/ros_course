@@ -4,9 +4,10 @@
 用法：ros2 launch w09_launch talk.launch.py period:=0.5     （period:=1 這樣的整數也可以）
 
 rosbag 練習（另開終端機，launch 執行中）：
-  ros2 bag record /chatter -o chatter_bag          # Ctrl-C 停止錄製
+  ros2 bag record -o chatter_bag --topics /chatter    # Ctrl-C 停止錄製（Jazzy 不用 --topics 會印「已棄用」的警告）
   ros2 bag info chatter_bag
-  （關掉 launch 後）ros2 run w04_pubsub listener  ＋  ros2 bag play chatter_bag
+  （關掉 launch 後）ros2 run w04_pubsub listener  ＋  ros2 bag play -d 5 chatter_bag
+  （-d 5：先等 5 秒再播。一開始就播的話，listener 可能還沒接上，開頭幾筆會收不到）
 
 按 Ctrl-C 關掉 launch 時，偶爾會看到這段訊息，可以忽略：
   Exception ignored in: <function Future.__del__ ...>
