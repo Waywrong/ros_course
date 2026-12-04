@@ -5,6 +5,8 @@ __pycache__/
 *.pyc
 .DS_Store
 *.mcap
+# 例外：W13 課程錄好的 bag（學生自己錄的 bag 照樣不進 repo）
+!src/w13_slam/bag/tb3_world/*.mcap
 *.db3
 slides/render/out/
 ~$*
