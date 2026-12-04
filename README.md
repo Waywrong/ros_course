@@ -38,6 +38,7 @@ cd ~/ros2_ws && colcon build --symlink-install
 | `src/w08_action` | W08（3/16） | 費氏數列 action（feedback、可取消）；turtlesim 轉向 client | `ros_tutorials_action` |
 | `src/w09_launch` | W09（3/23） | 一次啟動多個 node；launch 的條件與 include；rosbag 練習 | `my_work01/launch`、`my_work04/launch` |
 | `src/w10_tf` | W10（3/30） | TF2：兩隻烏龜（broadcaster、listener）；URDF：兩輪機器人、robot_state_publisher、RViz | — |
+| `src/w12_gazebo` | W12（4/13） | Gazebo＋TurtleBot3：前方有東西就轉彎的避障 node（`/scan` → `/cmd_vel`）、模擬＋避障一次開好的 launch | — |
 | `setup/setup_jazzy.sh` | W02（1/19） | 在 Ubuntu 24.04 上安裝課程環境 | — |
 | `docs/environment-checklist.md` | W01（1/12） | 環境檢查表 | — |
 | `docs/`（其他檔案） | W04 起 | 動畫講義網站，見下方 | — |
