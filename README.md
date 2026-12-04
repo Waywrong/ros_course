@@ -29,22 +29,24 @@ cd ~/ros2_ws && colcon build --symlink-install
 
 | 資料夾 | 週次 | 內容 | 對照 ROS 1 版（`main` 分支） |
 |---|---|---|---|
-| `src/course_interfaces` | W06、W08、期末 | 自訂的 service／action 定義 | `ros_tutorials_service`、`ros_tutorials_action`、`finalExam` 的 srv／action |
-| `src/w04_pubsub` | W04 | talker／listener（Python） | `my_work01` |
-| `src/w04_pubsub_cpp` | W04 | talker／listener（C++ 對照） | `my_work01` |
-| `src/w05_node` | W05 | 一般程式改成 ROS node；訂閱 `cmd` 的 `cmd_listener`（topic 改名 remapping） | `my_work03`、`my_work02` |
-| `src/w06_service` | W06 | 加法 service | `ros_tutorials_service` |
-| `src/w07_parameter` | W07 | 參數、YAML、launch | `my_work04` |
-| `src/w08_action` | W08 | 費氏數列 action（feedback、可取消） | `ros_tutorials_action` |
-| `src/w09_launch` | W09 | 一次啟動多個 node；launch 的條件與 include；rosbag 練習 | `my_work01/launch`、`my_work04/launch` |
-| `src/final_review` | 期末複習 | 猜數字 service | `finalExam` |
-| `setup/setup_jazzy.sh` | W02 | 在 Ubuntu 24.04 上安裝課程環境 | — |
-| `docs/environment-checklist.md` | W01 | 環境檢查表 | — |
-| `docs/`（其他檔案） | W04 | 動畫講義網站，見下方 | — |
+| `src/course_interfaces` | W06、W08 | 自訂的 service／action 定義 | `ros_tutorials_service`、`ros_tutorials_action` 的 srv／action |
+| `src/w04_pubsub` | W04（2/16） | talker／listener（Python） | `my_work01` |
+| `src/w04_pubsub_cpp` | W04（2/16） | talker／listener（C++ 對照） | `my_work01` |
+| `src/w05_node` | W05（2/23） | 一般程式改成 ROS node；訂閱 `cmd` 的 `cmd_listener`（topic 改名 remapping） | `my_work03`、`my_work02` |
+| `src/w06_service` | W06（3/2） | 加法 service | `ros_tutorials_service` |
+| `src/w07_parameter` | W07（3/9） | 參數、YAML、launch | `my_work04` |
+| `src/w08_action` | W08（3/16） | 費氏數列 action（feedback、可取消）；turtlesim 轉向 client | `ros_tutorials_action` |
+| `src/w09_launch` | W09（3/23） | 一次啟動多個 node；launch 的條件與 include；rosbag 練習 | `my_work01/launch`、`my_work04/launch` |
+| `src/w10_tf` | W10（3/30） | TF2：兩隻烏龜（broadcaster、listener）；URDF：兩輪機器人、robot_state_publisher、RViz | — |
+| `setup/setup_jazzy.sh` | W02（1/19） | 在 Ubuntu 24.04 上安裝課程環境 | — |
+| `docs/environment-checklist.md` | W01（1/12） | 環境檢查表 | — |
+| `docs/`（其他檔案） | W04 起 | 動畫講義網站，見下方 | — |
+
+週次和日期照 115 學年度行事曆：星期二第 5～7 節上課，1/12 開學；2/2、2/9 春節、4/6 兒童節補假停課，所以沒有 W11；5/25 期末上機考。完整的週次表在 W01 講義。
 
 ## 動畫講義
 
-**https://waywrong.github.io/ros_course/** ：用動畫說明每週的觀念，有小測驗和練習。目前有 W04 的兩章：「訊息怎麼從 talker 到 listener」、「從 colcon build 到 ros2 run」。旁白是中文；按 C（手機上按播放列的 CC 鈕）依序切換「關 → 中文 → 英文」字幕，選英文時題目也是英文。用手機看請把手機轉成橫向：iPhone 的 Safari 不支援全螢幕。網頁的原始檔在這個分支的 `docs/`。
+**https://waywrong.github.io/ros_course/** ：用動畫說明每週的觀念，有小測驗和練習。目前有 W04～W06 的五章：「訊息怎麼從 talker 到 listener」、「從 colcon build 到 ros2 run」（W04），「一般程式怎麼變成 node」、「兩台電腦怎麼找到彼此」（W05），「service：一問一答」（W06）。旁白是中文；按 C（手機上按播放列的 CC 鈕）依序切換「關 → 中文 → 英文」字幕，選英文時題目也是英文。用手機看請把手機轉成橫向：iPhone 的 Safari 不支援全螢幕。網頁的原始檔在這個分支的 `docs/`。
 
 ## 授權
 
@@ -83,11 +85,11 @@ Open a new terminal after building. Keep your homework out of `ros_course`: make
 
 ## Contents
 
-The table above lists each folder, its week, what it covers and its ROS 1 counterpart on the `main` branch.
+The table above lists each folder, its week and class date, what it covers and its ROS 1 counterpart on the `main` branch. Dates follow the 2026-27 school calendar: class on Tuesdays, periods 5–7, from 1/12; no class on 2/2, 2/9 (Lunar New Year) or 4/6 (holiday), so there is no W11; the on-machine final is on 5/25. The full schedule is in the W01 slides.
 
 ## Animated lessons
 
-**https://waywrong.github.io/ros_course/**: each week's ideas as short animations, with quick checks and practice. So far, the two W04 chapters: how a message gets from talker to listener, and from colcon build to ros2 run. The narration is in Chinese; press C (on a phone, the CC button in the player bar) to cycle the captions off → Chinese → English; with English, the questions are in English too. On a phone, turn it sideways: Safari on iPhone has no full screen. The site's files are in `docs/` on this branch.
+**https://waywrong.github.io/ros_course/**: each week's ideas as short animations, with quick checks and practice. So far, five chapters for W04–W06: how a message gets from talker to listener, and from colcon build to ros2 run (W04); how a plain program becomes a node, and how two computers find each other (W05); and service: ask and answer (W06). The narration is in Chinese; press C (on a phone, the CC button in the player bar) to cycle the captions off → Chinese → English; with English, the questions are in English too. On a phone, turn it sideways: Safari on iPhone has no full screen. The site's files are in `docs/` on this branch.
 
 ## License
 
