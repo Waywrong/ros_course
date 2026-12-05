@@ -23,6 +23,7 @@ PKGS=(
   ros-jazzy-navigation2          # W14：Nav2
   ros-jazzy-nav2-bringup         # W14
   ros-jazzy-nav2-loopback-sim    # W14：不需要 Gazebo 的輕量模擬（給沒有顯卡的電腦）
+  ros-jazzy-turtlebot3-navigation2  # W14：TurtleBot3 的 Nav2 參數檔和 RViz 設定
   ros-jazzy-rosbridge-suite      # W15：網頁控制
   ros-jazzy-cv-bridge            # W16：OpenCV ↔ ROS 影像
   python3-opencv                 # W16

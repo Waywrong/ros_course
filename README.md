@@ -40,6 +40,7 @@ cd ~/ros2_ws && colcon build --symlink-install
 | `src/w10_tf` | W10（3/30） | TF2：兩隻烏龜（broadcaster、listener）；URDF：兩輪機器人、robot_state_publisher、RViz | — |
 | `src/w12_gazebo` | W12（4/13） | Gazebo＋TurtleBot3：前方有東西就轉彎的避障 node（`/scan` → `/cmd_vel`）、模擬＋避障一次開好的 launch | — |
 | `src/w13_slam` | W13（4/20） | SLAM（slam_toolbox）：播課程錄好的 bag（`bag/tb3_world`，Gazebo 的 turtlebot3_world 繞兩圈）建地圖、slam_toolbox＋RViz 一次開好的 launch、讀 `/map` 印出地圖大小與探索比例的 node（transient local） | 作業 5 |
+| `src/w14_nav2` | W14（4/27） | Nav2 導航：課程的地圖（`maps/tb3_world`）、Nav2＋RViz 一次開好的 launch（接 Gazebo，或 `sim:=loopback` 不開 Gazebo 的輕量模擬；`map:=` 換地圖）、用 action 送導航目標的 node（`navigate_to_pose`，Ctrl-C 會取消） | — |
 | `setup/setup_jazzy.sh` | W02（1/19） | 在 Ubuntu 24.04 上安裝課程環境 | — |
 | `docs/environment-checklist.md` | W01（1/12） | 環境檢查表 | — |
 | `docs/`（其他檔案） | W04 起 | 動畫講義網站，見下方 | — |
