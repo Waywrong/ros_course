@@ -42,6 +42,7 @@ cd ~/ros2_ws && colcon build --symlink-install
 | `src/w13_slam` | W13（4/20） | SLAM（slam_toolbox）：播課程錄好的 bag（`bag/tb3_world`，Gazebo 的 turtlebot3_world 繞兩圈）建地圖、slam_toolbox＋RViz 一次開好的 launch、讀 `/map` 印出地圖大小與探索比例的 node（transient local） | 作業 5 |
 | `src/w14_nav2` | W14（4/27） | Nav2 導航：課程的地圖（`maps/tb3_world`）、Nav2＋RViz 一次開好的 launch（接 Gazebo，或 `sim:=loopback` 不開 Gazebo 的輕量模擬；`map:=` 換地圖）、用 action 送導航目標的 node（`navigate_to_pose`，Ctrl-C 會取消） | — |
 | `src/w15_web` | W15（5/4） | 網頁控制機器人：rosbridge＋turtlesim 一次開好的 launch、用 roslibjs（`www/roslib.min.js`，1.4.1）寫的網頁：連線狀態、按鈕送速度、即時顯示烏龜位置、呼叫 `/spawn`；瀏覽器直接打開 `www/index.html` | 作業 6 |
+| `src/w16_opencv` | W16（5/11） | 影像處理（OpenCV）：收 `cam2image` 的影像、用 Canny 找邊緣再送出去（`cv_bridge`，`edge_detector`）；用 OpenCV 畫烏龜走過的路（`turtle_trajectory`，開視窗也送影像）；OpenCV 視窗上的按鈕遙控烏龜（`button_teleop`，滑鼠事件） | — |
 | `setup/setup_jazzy.sh` | W02（1/19） | 在 Ubuntu 24.04 上安裝課程環境 | — |
 | `docs/environment-checklist.md` | W01（1/12） | 環境檢查表 | — |
 | `docs/`（其他檔案） | W04 起 | 動畫講義網站，見下方 | — |
