@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<!--
+  W15：用網頁控制 turtlesim（roslibjs ＋ rosbridge）。
+
+  對照 ROS 1 版 ros_course 的 ros_libjs/www（topic02.html、service.html）：
+  - ROS 1 要 eventemitter2.js 和 roslib.js 兩個檔；這裡的 roslib.min.js（roslibjs 1.4.1）已經包含需要的東西。
+  - 型別名稱照 ROS 2 的寫法：geometry_msgs/msg/Twist、turtlesim/srv/Spawn（ROS 1 是 geometry_msgs/Twist）。
+  - 新增：收 /turtle1/pose 顯示烏龜的位置，訊息記在網頁上（ROS 1 版只印到瀏覽器的除錯視窗 console）。
+
+  用法：
+    1. ros2 launch w15_web web.launch.py        （rosbridge ＋ turtlesim）
+    2. 用瀏覽器打開這個檔案（雙擊，或 firefox index.html）
+    3. 連線狀態變成「已連線」之後按按鈕。先開網頁、後開 rosbridge 的話，按 F5 重新整理
+-->
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>W15 網頁遙控 turtlesim</title>
+<!-- roslibjs：和這個檔案放在同一個資料夾 -->
+<script src="roslib.min.js"></script>
+<style>
+  body { font-family: sans-serif; margin: 24px; }
+  button { font-size: 18px; padding: 8px 16px; margin: 4px; }
+  input { font-size: 18px; width: 6em; }
+  #log { width: 100%; max-width: 640px; height: 10em; font-family: monospace; }
+</style>
+</head>
+<body>
+<h1>W15 網頁遙控 turtlesim</h1>
+<p>連線狀態：<span id="status">連線中…</span></p>
+<p>
+  <button id="btn_forward" onclick="forward()">前進</button>
+  烏龜名字 <input id="turtle_name" value="kk">
+  <button id="btn_spawn" onclick="spawn()">新增烏龜（/spawn）</button>
+</p>
+<p>烏龜的位置（/turtle1/pose）：<span id="pose">（還沒收到）</span></p>
+<p>訊息：<br><textarea id="log" readonly></textarea></p>
+
+<script>
+  // ① 連上 rosbridge（ros2 launch w15_web web.launch.py 開的，port 9090）
+  const ros = new ROSLIB.Ros({ url: 'ws://localhost:9090' });
+  let connected = false;   // 連上過沒有：連不上時瀏覽器送 error 再送 close；連上之後被關掉也可能先送 error
+  ros.on('connection', function () { connected = true; setStatus('已連線'); });
+  ros.on('error', function () { if (!connected) { setStatus('連不上：rosbridge 開了嗎？開好之後按 F5'); } });
+  ros.on('close', function () { if (connected) { setStatus('已斷線：rosbridge 重開之後按 F5'); } });
+
+  // ② publish：送速度給烏龜（和 ros2 topic pub /turtle1/cmd_vel 一樣）
+  const cmdVel = new ROSLIB.Topic({
+    ros: ros,
+    name: '/turtle1/cmd_vel',
+    messageType: 'geometry_msgs/msg/Twist'
+  });
+  // 先請 rosbridge 建好 publisher：不然它在第一次按的時候才建，第一筆可能有人還沒接上、收不到
+  cmdVel.advertise();
+  function forward() {
+    const twist = new ROSLIB.Message({
+      linear: { x: 2.0, y: 0.0, z: 0.0 },
+      angular: { x: 0.0, y: 0.0, z: 0.0 }
+    });
+    cmdVel.publish(twist);   // turtlesim 照這個速度走 1 秒就停
+    log('送出 /turtle1/cmd_vel：linear.x = 2.0');
+  }
+
+  // ③ subscribe：收烏龜的位置（turtlesim 一秒送 60 多次，throttle_rate 讓 rosbridge 最多每 200 毫秒轉一次）
+  const pose = new ROSLIB.Topic({
+    ros: ros,
+    name: '/turtle1/pose',
+    messageType: 'turtlesim/msg/Pose',
+    throttle_rate: 200
+  });
+  pose.subscribe(function (msg) {
+    document.getElementById('pose').textContent =
+      'x = ' + fix2(msg.x) + ', y = ' + fix2(msg.y) + ', theta = ' + fix2(msg.theta);
+  });
+  // 小數點後兩位；-0.001 這種很小的負數顯示成 0.00，不要顯示 -0.00
+  function fix2(v) { return (Math.abs(v) < 0.005 ? 0 : v).toFixed(2); }
+
+  // ④ service：呼叫 /spawn 新增一隻烏龜（和 ros2 service call /spawn 一樣）
+  const spawnClient = new ROSLIB.Service({
+    ros: ros,
+    name: '/spawn',
+    serviceType: 'turtlesim/srv/Spawn'
+  });
+  function spawn() {
+    const name = document.getElementById('turtle_name').value;
+    const request = new ROSLIB.ServiceRequest({ x: 2.0, y: 2.0, theta: 0.0, name: name });
+    spawnClient.callService(request,
+      function (result) {
+        // 名字重複時 turtlesim 不新增，回覆的名字是空的（錯誤訊息印在 turtlesim 的終端機）
+        if (result.name === '') { log('/spawn 沒有新增：名字重複了嗎？'); }
+        else { log('/spawn 成功：' + result.name); }
+      },
+      function (error) { log('/spawn 失敗：' + error); });   // 例如 turtlesim 沒開
+  }
+
+  // 網頁上的小工具：顯示連線狀態、在訊息框加一行（附時間）
+  function setStatus(text) {
+    document.getElementById('status').textContent = text;
+    log('連線狀態：' + text);
+  }
+  function log(text) {
+    const box = document.getElementById('log');
+    box.value += '[' + new Date().toLocaleTimeString() + '] ' + text + '\n';
+    box.scrollTop = box.scrollHeight;   // 捲到最後一行
+  }
+</script>
+</body>
+</html>
