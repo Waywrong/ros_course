@@ -49,13 +49,15 @@ cd ~/ros2_ws && colcon build --symlink-install
 
 週次和日期照 115 學年度行事曆：星期二第 5～7 節上課，1/12 開學；2/2、2/9 春節、4/6 兒童節補假停課，所以沒有 W11；5/25 期末上機考。完整的週次表在 W01 講義。
 
+**忘了某個觀念在哪一週？** 看[主題索引](docs/topic-index.md)：想複習的觀念、在哪一份講義第幾頁、對應的範例程式。
+
 ## 動畫講義
 
 **https://waywrong.github.io/ros_course/** ：用動畫說明每週的觀念，有小測驗和練習。目前有 W04～W06 的五章：「訊息怎麼從 talker 到 listener」、「從 colcon build 到 ros2 run」（W04），「一般程式怎麼變成 node」、「兩台電腦怎麼找到彼此」（W05），「service：一問一答」（W06）。旁白是中文；按 C（手機上按播放列的 CC 鈕）依序切換「關 → 中文 → 英文」字幕，選英文時題目也是英文。用手機看請把手機轉成橫向：iPhone 的 Safari 不支援全螢幕。網頁的原始檔在這個分支的 `docs/`。
 
 ## 授權
 
-- **程式碼**（`src/`、`setup/`）：MIT，見 [`LICENSE`](LICENSE)。
+- **程式碼**（`src/`、`setup/`）：MIT，見 [`LICENSE`](LICENSE)；W14 的 RViz 設定和 W15 的 roslibjs 例外，見 [`LICENSE-CONTENT.md`](LICENSE-CONTENT.md)。
 - **講義、文件與課程網頁**：CC BY-NC-SA 4.0，見 [`LICENSE-CONTENT.md`](LICENSE-CONTENT.md)。
 - **動畫講義的播放程式**：`docs/lib/` 裡的 `engine.*`、`contents.*`、`units.*`、`volume.*`、`math.js` 改自開源專案 Papermorph（加了繁體中文介面和字幕語言切換），MIT，見 [`docs/lib/LICENSE-papermorph`](docs/lib/LICENSE-papermorph)。其餘網頁檔（包括畫角色和場景的 `robots.js`、`rooms.js`、`screens.js`、`workshop.js`）是課程網頁，照上一條。
 
@@ -90,7 +92,7 @@ Open a new terminal after building. Keep your homework out of `ros_course`: make
 
 ## Contents
 
-The table above lists each folder, its week and class date, what it covers and its ROS 1 counterpart on the `main` branch. Dates follow the 2026-27 school calendar: class on Tuesdays, periods 5–7, from 1/12; no class on 2/2, 2/9 (Lunar New Year) or 4/6 (holiday), so there is no W11; the on-machine final is on 5/25. The full schedule is in the W01 slides.
+The table above lists each folder, its week and class date, what it covers and its ROS 1 counterpart on the `main` branch. Dates follow the 2026-27 school calendar: class on Tuesdays, periods 5–7, from 1/12; no class on 2/2, 2/9 (Lunar New Year) or 4/6 (holiday), so there is no W11; the on-machine final is on 5/25. The full schedule is in the W01 slides. The [topic index](docs/topic-index.md) (in Chinese) lists which deck and page covers each idea.
 
 ## Animated lessons
 
@@ -98,6 +100,6 @@ The table above lists each folder, its week and class date, what it covers and i
 
 ## License
 
-- **Code** (`src/`, `setup/`): MIT, see [`LICENSE`](LICENSE).
+- **Code** (`src/`, `setup/`): MIT, see [`LICENSE`](LICENSE), except W14's RViz configs and W15's roslibjs; see [`LICENSE-CONTENT.md`](LICENSE-CONTENT.md).
 - **Slides, docs and the course web pages**: CC BY-NC-SA 4.0, see [`LICENSE-CONTENT.md`](LICENSE-CONTENT.md).
 - **The animated lessons' player**: `engine.*`, `contents.*`, `units.*`, `volume.*` and `math.js` in `docs/lib/` are adapted from the open-source Papermorph project (with a Traditional Chinese interface and caption languages added), MIT, see [`docs/lib/LICENSE-papermorph`](docs/lib/LICENSE-papermorph). The other web files (including `robots.js`, `rooms.js`, `screens.js` and `workshop.js`, which draw the characters and scenes) are course web pages, under the previous item.

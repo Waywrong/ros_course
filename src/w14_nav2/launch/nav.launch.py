@@ -7,9 +7,11 @@
      ros2 launch w14_nav2 nav.launch.py sim:=loopback
   換地圖（例如作業 5 存的）：
      ros2 launch w14_nav2 nav.launch.py map:=$HOME/maps/b11012345.yaml
+  RViz 加上 Nav2 面板（看狀態、取消目標、走好幾個點）：
+     ros2 launch w14_nav2 nav.launch.py nav2_panel:=true
 開好之後，在 RViz 用「2D Pose Estimate」告訴它機器人在哪裡，再用「2D Goal Pose」下目標。
-Gazebo 那條就是 TurtleBot3 官方的 turtlebot3_navigation2（參數 burger.yaml），這裡把地圖預設成課程的地圖，
-並改了官方參數裡的兩個數字（見下面的註解）。
+Gazebo 那條和 TurtleBot3 官方的 navigation2.launch.py 開的東西一樣（Nav2 的 bringup_launch.py＋RViz，參數 burger.yaml），
+差在三個地方：地圖預設是課程的地圖、改了官方參數裡的兩個數字（見下面的註解）、RViz 用課程自己的設定。
 ROS 1 對應的是 turtlebot3_navigation 的 turtlebot3_navigation.launch（AMCL＋move_base）。
 """
 import os
@@ -19,7 +21,7 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import EqualsSubstitution, LaunchConfiguration
+from launch.substitutions import EqualsSubstitution, IfElseSubstitution, LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
 from nav2_common.launch import RewrittenYaml
 
@@ -41,7 +43,10 @@ def generate_launch_description():
             'global_costmap.global_costmap.ros__parameters.initial_transform_timeout': '86400.0',
         },
         convert_types=True)
-    rviz_config = os.path.join(tb3_nav, 'rviz', 'tb3_navigation2.rviz')
+    # RViz 用課程自己的設定。官方的那份有兩個問題：視窗開在 x = 2630，小桌面看不到；
+    # 裡面的 Nav2 面板讓 RViz 在按 Ctrl-C 時當掉。要看 Nav2 面板就加 nav2_panel:=true（只放 Navigation 2 一個）
+    rviz_config = PathJoinSubstitution([here, 'rviz', IfElseSubstitution(
+        LaunchConfiguration('nav2_panel'), 'nav_panel.rviz', 'nav.rviz')])
     nav2_launch = os.path.join(get_package_share_directory('nav2_bringup'), 'launch')
     tb3_gazebo_launch = os.path.join(get_package_share_directory('turtlebot3_gazebo'), 'launch')
     the_map = LaunchConfiguration('map')
@@ -51,8 +56,8 @@ def generate_launch_description():
 
     sim = LaunchConfiguration('sim')
     gazebo = GroupAction(condition=IfCondition(EqualsSubstitution(sim, 'gazebo')), actions=[
-        # 地圖、AMCL（用雷射定位）、規劃、控制，還有 RViz：全部交給官方的 launch
-        include(os.path.join(tb3_nav, 'launch', 'navigation2.launch.py'), map=the_map, use_sim_time='true',
+        # 地圖、AMCL（用雷射定位）、規劃、控制：全部交給 Nav2 自己的 launch
+        include(os.path.join(nav2_launch, 'bringup_launch.py'), map=the_map, use_sim_time='true',
                 params_file=params),
     ])
 
@@ -73,14 +78,16 @@ def generate_launch_description():
         # 規劃、控制：和 Gazebo 版同一個 bringup_launch.py，只是不開定位（use_localization:=False，沒有 AMCL）
         include(os.path.join(nav2_launch, 'bringup_launch.py'), params_file=params, use_sim_time='true',
                 use_localization='False', map=the_map),
-        Node(package='rviz2', executable='rviz2', arguments=['-d', rviz_config],
-             parameters=[{'use_sim_time': True}], output='screen'),
     ])
 
     return LaunchDescription([
         DeclareLaunchArgument('sim', default_value='gazebo', description='gazebo 或 loopback'),
         DeclareLaunchArgument('map', default_value=os.path.join(here, 'maps', 'tb3_world.yaml'),
                               description='地圖的 yaml（W13 用 map_saver_cli 存的）'),
+        DeclareLaunchArgument('nav2_panel', default_value='false', description='RViz 要不要開 Nav2 面板'),
         gazebo,
         loopback,
+        # RViz：兩種模擬都一樣
+        Node(package='rviz2', executable='rviz2', arguments=['-d', rviz_config],
+             parameters=[{'use_sim_time': True}], output='screen'),
     ])

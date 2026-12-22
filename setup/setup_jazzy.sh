@@ -31,7 +31,7 @@ PKGS=(
 # ROS 2 套件來源的安裝包，釘在固定版本：全班在學校同一個對外 IP 後面時，
 # 不必每個人都去問 GitHub API（未登入每小時只能 60 次）。下載失敗才退回查最新版。
 ROS_APT_SOURCE_VERSION=1.3.0
-MIN_FREE_GB=15   # 粗估值，2026-12 VM 實測後更新
+MIN_FREE_GB=10   # 2026-12-22 實測（ARM64 VM）：這個腳本用掉約 5.1 GB；其餘留給課程建置、bag 和系統更新
 # 剛開機時 Ubuntu 的自動更新常佔住 dpkg：最多等 10 分鐘，而不是直接失敗
 APT=(apt-get -o DPkg::Lock::Timeout=600)
 
@@ -100,7 +100,7 @@ if ! dpkg -s ros2-apt-source >/dev/null 2>&1; then
 fi
 sudo "${APT[@]}" update
 
-echo "== 3/4 安裝課程套件（第一次約需 20–40 分鐘）"
+echo "== 3/4 安裝課程套件（第一次要下載約 1 GB，看網路速度需要 5–40 分鐘）"
 sudo "${APT[@]}" install -y "${PKGS[@]}"
 if [[ ! -f /etc/ros/rosdep/sources.list.d/20-default.list ]]; then
   sudo rosdep init

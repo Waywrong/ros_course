@@ -8,7 +8,11 @@
 
 簡單說：可以分享、改作，但要標示出處、不能用於商業目的，改作後也要用相同的授權。
 
-**`src/`、`setup/` 底下的所有檔案**（程式碼和裡面的說明文件）不在此限，採用 MIT 授權，見 [`LICENSE`](LICENSE)。
+**`src/`、`setup/` 底下的檔案**（程式碼和裡面的說明文件）不在此限，採用 MIT 授權，見 [`LICENSE`](LICENSE)。例外是下面兩份第三方的內容，依原本的授權，授權全文放在同一個資料夾：
+
+- `src/w14_nav2/rviz/` 的 `.rviz` 設定檔：改自 ROBOTIS 的 turtlebot3_navigation2，Apache License 2.0（`LICENSE-turtlebot3`）。
+- `src/w15_web/www/roslib.min.js`：roslibjs，BSD 3-Clause 授權（`LICENSE-roslibjs`）。
+
 引用的第三方素材（例如圖片）依其原本的授權，會在使用的地方註明出處。
 課程網頁使用的播放器與繪圖程式（Papermorph engine）有自己的 MIT 授權，隨網頁一起附上。
 
@@ -26,7 +30,11 @@ The **slides, documents and course web pages** in this repo (`docs/`, slide PDFs
 
 In short: you may share and adapt them, with attribution, not for commercial purposes, and adaptations must use the same license.
 
-**Everything under `src/` and `setup/`** (code and the documents in those folders) is excluded and is under the MIT license; see [`LICENSE`](LICENSE).
+**The files under `src/` and `setup/`** (code and the documents in those folders) are excluded and are under the MIT license; see [`LICENSE`](LICENSE). Two pieces of third-party material there keep their own license, with the full text in the same folder:
+
+- The `.rviz` files in `src/w14_nav2/rviz/`: adapted from ROBOTIS's turtlebot3_navigation2, Apache License 2.0 (`LICENSE-turtlebot3`).
+- `src/w15_web/www/roslib.min.js`: roslibjs, BSD 3-Clause license (`LICENSE-roslibjs`).
+
 Third-party material (such as images) keeps its own license and is credited where it is used.
 The player and drawing code used by the course web pages (the Papermorph engine) has its own MIT license, shipped with the pages.
 
