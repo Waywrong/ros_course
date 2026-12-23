@@ -1,0 +1,923 @@
+<!doctype html>
+<html lang="zh-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>parameter：每個 node 自己的設定</title>
+<link rel="stylesheet" href="../lib/engine.css">
+<link rel="expect" href="#bar" blocking="render"><!-- hold the first frame until the player exists, so the page transition can run -->
+</head>
+<body>
+<script src="../lib/engine.js"></script>
+<script src="../lib/rooms.js"></script>
+<script src="../lib/robots.js"></script>
+<script src="../lib/screens.js"></script>
+<script src="captured.js"></script>
+<script src="audio/zh-TW/timings.js"></script>
+<script src="captions.en.js"></script>
+<script>
+'use strict';
+// Chapter 9, tier 2: parameters, a node's own settings. Every node carries a settings board: one row per parameter, its
+// name and its value (and a little dial). my_node04 (the course's example) is a brown robot that wears its board on its
+// chest; turtlesim is its window, drawn here, with its board bolted to its side. The prints of my_node04 are stamps on a
+// strip of paper marked in seconds: how far apart they stand is the period. board: two robots, two boards; ROS 1's one
+// public notice board. look, set, refuse: turtlesim's board and its real background colours. declare, start: the
+// program's own lines, the default and -p. live, minus: a gate (check_params) between the command and the board, the
+// alarm clock (the timer) swapped after it (apply_params). yaml, both, quiet: the file, its order with -p, and the
+// wrong first line: mail to a node that does not exist. Every terminal line on stage is real output.
+const CHAPTER = { number: 9, title: 'parameter：每個 node 自己的設定', minutes: 7, language: 'zh-TW', languages: ['en'] };   // English: captions.en.js and the cards (bi)
+
+/* ---------- the real terminal output and the course's files (captured.js, generated from the real captures) ---------- */
+const C = CAPTURED;
+const shortTs = line => line.replace(/\[\d+\.\d+\]/, '[…]');   // the page shortens the timestamp to […] where time is not the point
+const tsOf = line => +line.match(/\[(\d+\.\d+)\]/)[1];
+// a long line wrapped at most `cols` characters wide, broken after a space (dropped) or a slash, where it can be
+const wrapCols = (lines, cols) => lines.flatMap(l => {
+  const o = []; let s = l;
+  while (s.length > cols) { const sp = s.lastIndexOf(' ', cols), sl = s.lastIndexOf('/', cols - 1) + 1, k = Math.max(sp, sl); const cut = k >= cols / 2 ? k : cols; o.push(s.slice(0, cut).trimEnd()); s = s.slice(cut === sp ? cut + 1 : cut); }
+  o.push(s); return o;
+});
+// a line of a course file as in the file, its trailing comment left out unless asked for; only the code after the docstring is searched
+const codeBody = file => { const L = CODE[file], a = L.findIndex(l => l.trim().startsWith('"""')), b = L.findIndex((l, i) => i > a && l.includes('"""')); return L.slice(b + 1); };
+const codeLine = (file, needle, comment = false) => {
+  const line = codeBody(file).find(l => l.includes(needle));
+  if (!line) throw new Error(`codeLine: no line with "${needle}" in ${file}.py`);
+  return comment ? line : line.replace(/\s+#.*$/, '');
+};
+const pick = (file, keys) => keys.map(k => k === '⋮' || k === '' ? k : Array.isArray(k) ? codeLine(file, k[0], true) : codeLine(file, k));
+// the same, broken only after a space: a command's words stay whole
+const wrapWords = (lines, cols) => lines.flatMap(l => { const o = []; let s = l; while (s.length > cols) { const k = s.lastIndexOf(' ', cols); if (k <= 0) break; o.push(s.slice(0, k)); s = s.slice(k + 1); } o.push(s); return o; });
+const valOf = lines => { const m = lines[1].match(/value is: (.+)$/); if (!m) throw new Error('ch09: no value in ' + lines.join(' | ')); return m[1]; };   // as ros2 param get prints it
+const perOf = lines => [...new Set(lines.filter(l => l.includes(' sec')).map(l => +l.match(/@([\d.]+) sec/)[1]))];   // the periods a run printed at
+const cmdOf = lines => lines[0].replace(/^\$ /, '');
+const yamlOf = lines => { const L = lines.filter(l => !/^(\$|#)/.test(l)); return { rows: L, node: L[0].replace(':', ''), vals: L.slice(2).map(l => l.trim().split(': ')) }; };
+const RUN_DEFAULT = C.runDefault, RUN_P1 = C.runP1, LIVE = C.runLive;
+const [P_DEF] = perOf(RUN_DEFAULT), [P_1] = perOf(RUN_P1), [P_FILE] = perOf(C.runFile), [P_FP] = perOf(C.runFileP), [P_PF] = perOf(C.runPFile);   // 3, 1, .8, .4, .8
+const V_DEF = valOf(C.paramGet), V_P1 = valOf(C.getP1), V_LIVE = valOf(C.getAfter);          // 3.0, 1, 0.5
+const V_NEG = cmdOf(C.setNeg).split(' ').pop(), V_SET = cmdOf(C.paramSet).split(' ').pop();   // -1, 0.5
+const NEG_WHY = C.setNeg[1].split('failed: ')[1];                                              // period must be a number > 0
+const MY = yamlOf(C.myParams), GREEN = yamlOf(C.tsGreen), WRONG = yamlOf(C.tsWrong), V_FILE = MY.vals[0][1];   // 0.8
+const V_P = cmdOf(C.runFileP).match(/period:=([\d.]+)/)[1];                                    // 0.4
+const TS_ROWS = C.tsList.slice(1).map(l => l.trim());                                          // turtlesim's ten parameters
+const RGB0 = [C.tsGetR, C.tsGetG, C.tsGetB].map(valOf), R_NEW = cmdOf(C.tsSet).split(' ').pop();   // 69 86 255; 255
+const R_BAD = [C.tsSetRange, C.tsSetDouble].map(l => cmdOf(l).split(' ').pop()), TYPO = cmdOf(C.tsSetTypo).split(' ')[4];   // 300, 150.0; backgroud_r
+const [R_MIN, R_MAX] = ['Min', 'Max'].map(k => C.tsDescribe.find(l => l.includes(k + ' value')).split(': ')[1]);   // 0, 255
+const HOLO = C.tsDump.find(l => l.includes('holonomic')).split(': ')[1];                       // false
+const PARAM_SRV = C.tsServices.filter(l => /parameter/.test(l)).map(l => l.replace('/turtlesim/', ''));   // the six windows for settings
+const ROS1_NAME = CODE.my_node04.join('\n').match(/getParam\("([^"]+)"\)/)[1];                 // /para_Period, from the program's own docstring
+const hex = rgb => '#' + rgb.map(v => (+v).toString(16).padStart(2, '0')).join('');
+const poseOf = lines => Object.fromEntries(lines.filter(l => /^\w+: -?\d/.test(l)).map(l => { const [k, v] = l.split(': '); return [k, +v]; }));
+const P1 = poseOf(C.tsPose), FIELD = 2 * P1.x;
+// the captures this chapter's claims rest on: checked here, so a recapture that changes them stops the page
+{
+  const same = (a, b) => a.join() === b.join(), at05 = LIVE.filter(l => l.includes('@0.50')).map(tsOf), T9 = Object.fromEntries(C.liveTimes.map(l => l.split(' ')));
+  const greenRGB = GREEN.vals.map(v => +v[1]);
+  const ok = P_DEF === 3 && P_1 === 1 && P_FILE === .8 && P_FP === .4 && P_PF === .8 && perOf(C.runAgain).join() === '3'
+    && V_DEF === '3.0' && V_P1 === '1' && V_LIVE === '0.5' && V_SET === '0.5' && V_FILE === '0.8' && V_P === '0.4' && V_NEG === '-1'
+    && C.paramSet[1] === 'Set parameter successful' && NEG_WHY === 'period must be a number > 0'
+    && same(perOf(LIVE), [3, .5]) && at05.filter(t => t > +T9.neg_done).length > 5                                     // refused, and it goes on at 0.5
+    && valOf(C.getA0) === '3.0' && valOf(C.getB0) === '3.0' && valOf(C.getA) === '0.5' && valOf(C.getB) === '3.0'
+    && C.getAClosed[1] === 'Node not found' && valOf(C.getAAgain) === '3.0'
+    && perOf(C.runFileEdited).join() === '0.8' && valOf(C.getFileEdited) === '0.8' && yamlOf(C.myParamsEdited).vals[0][1] === '2.0'
+    && perOf(C.runBad).join() === '3' && valOf(C.getBad) === '3.0'
+    && RGB0.join() === '69,86,255' && R_NEW === '255' && C.tsSet[1] === 'Set parameter successful' && valOf(C.tsGetRAfter) === '255'
+    && [C.tsSetRange, C.tsSetDouble, C.tsSetTypo].every(l => l[1].startsWith('Setting parameter failed')) && !TS_ROWS.includes(TYPO)
+    && same(SHOTS.start, RGB0.map(Number)) && same(SHOTS.r255, [255, 86, 255]) && same(SHOTS.refused, SHOTS.r255) && same(SHOTS.green, greenRGB) && same(SHOTS.wrong, SHOTS.start)
+    && GREEN.node === '/turtlesim' && WRONG.node === '/turtle_sim' && valOf(C.tsGetGWrong) === RGB0[1] && valOf(C.tsGetGGreen) === GREEN.vals[1][1]
+    && !C.tsRunWrong.some(l => /error|warn/i.test(l)) && C.tsRunFloat.at(-1).includes('Aborted') && C.tsRunOneUnderscore.at(-1).includes('Aborted')
+    && PARAM_SRV.length === 6 && TS_ROWS.length === 10;
+  if (!ok) throw new Error('ch09: the captures changed');
+}
+
+/* ---------- the cast: my_node04 (brown), wearing its settings board ---------- */
+ROBOT.param = { body: '#a8734e', dark: '#6b442a', light: '#dfc4a9', name: 'my_node04' };
+ROBOT_POSE.wear = { L: [98, 16], R: [98, 16], head: 0 };          // both hands at the board's edges
+ROBOT_POSE.wearBig = { L: [82, 72], R: [82, 72], head: 0 };       // the same, round a larger board
+const TINT = ROBOT.param, CODE_TINT = '#e0ad84';   // its brown, lighter, on a dark code panel
+
+/* ---------- layout ---------- */
+const MONO = ROOMS.mono, FLOOR = 700;
+const CL = { wall: '#f3ebdd', wallLo: '#ece1cf', rail: '#dccdb4', floor: '#d9c19c', floorLt: '#e6d2b0',
+  booth: '#f6ead2', trim: ROBOT.param.dark, inside: '#4a4038', counter: '#c9955c', sign: '#fffdf8',
+  bad: '#e0503f', good: '#3f8a4d', grey: '#b3ada3', greyDk: '#8d877d', tsChrome: '#d9d4cb', ts: '#4a5568',
+  file: '#3c7f9c', dashP: '#b8761b' };                                // the file's colour and -p's, wherever the two meet
+const Q_CARD = { x: 870, y: 24, w: 700, cls: 'side', maxH: 840 };
+
+/* ---------- small helpers (as in ch04-ch08) ---------- */
+const clamp01 = q => Math.max(0, Math.min(1, q));
+const ease2 = q => q < .5 ? 2 * q * q : 1 - 2 * (1 - q) * (1 - q);
+const popIn = (e, t, d = .45) => { put(e, { o: 0, s: .6 }); tw(e, { o: 1, s: 1 }, t, d, back); return e; };
+const fadeIn = (e, t, d = .4) => { put(e, { o: 0 }); tw(e, { o: 1 }, t, d); return e; };
+function pill(p, main, sub, { x, y, bg, ink = '#fff', size = 28, point = 0, side = 'down', px = 0, line, font = UI } = {}) {
+  const g = G(p, { x, y, o: 0 });
+  ctx2d.font = `700 ${size}px ${font}`; const w1 = ctx2d.measureText(main).width;
+  ctx2d.font = `500 ${size * .82}px ${font}`; const w2 = sub ? ctx2d.measureText(' ' + sub).width : 0;
+  const w = w1 + w2 + size * 1.1, h = size * 1.55, k = side === 'up' ? -1 : 1, attrs = { fill: bg, stroke: line || 'none', 'stroke-width': 3 };
+  const sx = side === 'right' ? -1 : 1;
+  if (point) path(g, side === 'left' || side === 'right' ? `M${sx * (-w / 2 + 4)} ${px - 12}L${sx * (-w / 2 - point)} ${px}L${sx * (-w / 2 + 4)} ${px + 12}Z`
+    : `M${px - 13} ${k * (h / 2 - 2)}L${px} ${k * (h / 2 + point)}L${px + 13} ${k * (h / 2 - 2)}Z`, attrs);
+  mk('rect', { x: -w / 2, y: -h / 2, width: w, height: h, rx: h / 2, ...attrs }, g);
+  if (point && line) path(g, side === 'left' || side === 'right' ? `M${sx * (-w / 2 + 5.5)} ${px - 10}V${px + 10}` : `M${px - 11} ${k * (h / 2 - 1.5)}H${px + 11}`, { stroke: bg, 'stroke-width': 4 });
+  const t = put(mk('text', { 'font-size': size, 'font-weight': 700, 'font-family': font, fill: ink }, g), { x: -w / 2 + size * .55, y: size * .36 });
+  t.textContent = main; t.style.whiteSpace = 'pre';
+  if (sub) { const ts = mk('tspan', { 'font-size': size * .82, 'font-weight': 500 }, t); ts.textContent = ' ' + sub; }
+  return Object.assign(g, { w, h });
+}
+const note = (p, words, x, y, color = ROOMS.ink, o = {}) => pill(p, words, null, { x, y, bg: '#fffdf8', ink: ROOMS.ink, line: color, size: 26, ...o });
+function stepTag(p, k, words, { x, y, color = ROOMS.ink, size = 32, side = 'right', o = 0 }) {
+  const g = G(p, { x, y, o }), r = size * .95;
+  const pl = pill(g, words, null, { x: 0, y: 0, bg: '#fffdf8', ink: ROOMS.ink, line: color, size });
+  put(pl, { o: 1, x: (side === 'left' ? -1 : 1) * (pl.w / 2 + r * .7) });
+  mk('circle', { r, fill: color, stroke: '#fffdf8', 'stroke-width': 4 }, g);
+  T(g, String(k), { y: size * .36, size: size * 1.05, weight: 800, fill: '#fff', anchor: 'middle' });
+  return Object.assign(g, { pill: pl });
+}
+// 「放慢」: a small badge, bottom right (clear of the captions, centred and at most 1180 wide), while the picture runs
+// slower than real time
+function slowBadge(p, spans, { xr = 1584, y = 852 } = {}) {
+  spans.forEach(([t0, t1, k]) => {
+    const b = pill(p, '放慢', k ? `${Math.round(k)} 倍` : null, { x: 0, y, bg: '#3d3833', ink: '#fff', size: 24 });
+    put(b, { x: xr - b.w / 2 }); tw(b, { o: .92 }, t0, .3); if (t1 != null) tw(b, { o: 0 }, t1, .3);
+  });
+}
+// a terminal's lines from the beat clock: steps [t0, n, typing] (from t0 the first n lines; with typing, line n is typed);
+// its cursor blinks after what is typed, or on the next row, until `until` (another terminal takes over)
+function termAt(term, lines, steps, D, { cps = 26, until = Infinity } = {}) {
+  const cur = put(mk('rect', { x: 0, y: -term.size * .82, width: term.size * .56, height: term.size * 1.06, fill: '#ece6da' }, term), { o: 0 });
+  clockRun(t => {
+    let n = 0, k = 0, ty = false;
+    for (const [t0, nn, typing] of steps) if (t >= t0) { n = nn; ty = !!typing; k = typing ? Math.min(lines[nn].length, 2 + Math.max(0, Math.floor((t - t0 - .35) * cps))) : 0; }
+    term.show(n, k);
+    const all = n + (k ? 1 : 0), used = Math.min(all, term.rows), end = ty || used >= term.rows, str = !all ? '' : ty ? lines[n].slice(0, k) : end ? lines[all - 1] : '';
+    const busy = ty && k > 2 && k < lines[n].length;
+    put(cur, { x: Math.round(term.x + 14 + (str ? screensWidth(str, term.size) + 3 : 0)), y: Math.round(term.y + 44 + ((end ? Math.max(1, used) - 1 : used) + .7) * term.lineH), o: t < until && (busy || t % 1 < .55) && (!str || screensWidth(str, term.size) < term.w - 26 - term.size * .56) ? .85 : 0 });   // none where the row is full
+  }, D, { tail: true });
+  return term;
+}
+const outline = (p, e, color, pad = 4) => put(mk('rect', { x: e.x - pad, y: e.y - pad, width: e.w + 2 * pad, height: e.h + 2 * pad, rx: 13, fill: 'none', stroke: color, 'stroke-width': 6 }, p), { o: 0 });
+// a box round a piece of mono text on baseline y: its lower edge clears the underscores (they reach .24 em under the
+// baseline), so a name such as background_r keeps them in sight
+const tokenBox = (p, x, y, w, size, stroke) => { const top = y - .78 * size - 4, bot = y + .24 * size + 6; return put(mk('rect', { x: x - 4, y: top, width: w + 8, height: bot - top, rx: 6, fill: 'none', stroke, 'stroke-width': 3 }, p), { o: 0 }); };
+// screens.js's code panel with a larger file name and boxes that clear the underscores
+function codeView(p, lines, o) {
+  const cp = codePanel(p, lines, o); if (o.title) cp.querySelector('text').setAttribute('font-size', 24);
+  cp.box = (i, str, { stroke = SCREENS.str } = {}) => { const r = cp.row(i); return tokenBox(cp, cp.x + 18 + screensWidth(r.line.slice(0, r.line.indexOf(str)), cp.size), r.y, screensWidth(str, cp.size), cp.size, stroke); };
+  return cp;
+}
+// a box around `str` in a terminal's screen row `row` that shows `line` (o 0)
+function termBox(tp, row, line, str, { stroke = SCREENS.str, nth = 0 } = {}) {
+  let k = -1; for (let i = 0; i <= nth; i++) k = line.indexOf(str, k + 1);
+  return tokenBox(tp, tp.x + 14 + screensWidth(line.slice(0, k), tp.size), tp.y + 34 + 10 + (row + .7) * tp.lineH, screensWidth(str, tp.size), tp.size, stroke);
+}
+// the middle of `str` in a terminal row, on the stage (where a slip leaves from)
+const termAtStr = (tp, row, line, str) => [tp.x + 14 + screensWidth(line.slice(0, line.indexOf(str)) + str.slice(0, str.length / 2), tp.size), tp.y + 34 + 10 + (row + .5) * tp.lineH];
+const dim = (list, t0, o = .35, d = .4) => list.forEach(e => e && tw(e, { o }, t0, d));
+const term = (p, lines, at, { rows = 4, size = 22, title, o = 0, y } = {}) => termPanel(p, lines, { ...at, ...(y != null ? { y } : {}), rows, size, title, titleSize: 22, o });
+// something carried: keys [[t0, pos, dur]]: from t0 it moves to pos over dur (pos [x, y], or t => [x, y], which it then
+// follows: a hand). Pure: drawn from t, so seeking and playing agree
+function track(e, D, keys) {
+  const at = (k, t) => { const v = keys[k][1]; return typeof v === 'function' ? v(t) : v; };
+  const posAt = t => {
+    let k = -1; for (let i = 0; i < keys.length; i++) if (t >= keys[i][0]) k = i;
+    if (k < 0) return at(0, keys[0][0]);
+    const [t0, , d = 0] = keys[k], to = at(k, t);
+    if (!d || k === 0 || t >= t0 + d) return to;
+    const from = posAt(t0 - 1e-6), q = ease2((t - t0) / d);
+    return [from[0] + (to[0] - from[0]) * q, from[1] + (to[1] - from[1]) * q];
+  };
+  clockRun(t => { const [x, y] = posAt(t); put(e, { x: Math.round(x * 2) / 2, y: Math.round(y * 2) / 2 }); }, D, { tail: true });
+  return e;
+}
+const above = (f, dy = -34) => t => { const [x, y] = f(t); return [x, y + dy]; };
+
+// something carried in an arc: keys [[t0, pos, dur, height, ease]]; pos a point, or t => a point. Pure, as track
+function carry(e, D, keys) {
+  const at = (k, t) => { const v = keys[k][1]; return typeof v === 'function' ? v(t) : v; };
+  const posAt = t => {
+    let k = -1; for (let i = 0; i < keys.length; i++) if (t >= keys[i][0]) k = i;
+    if (k < 0) return at(0, keys[0][0]);
+    const [t0, , d = 0, h = 0, es = ease2] = keys[k], to = at(k, t);
+    if (!d || k === 0 || t >= t0 + d) return to;
+    const from = posAt(t0 - 1e-6), u = (t - t0) / d, q = es(u);
+    return [from[0] + (to[0] - from[0]) * q, from[1] + (to[1] - from[1]) * q - h * 4 * u * (1 - u)];
+  };
+  clockRun(t => { const [x, y] = posAt(t); put(e, { x: Math.round(x * 2) / 2, y: Math.round(y * 2) / 2 }); }, D, { tail: true });
+  return e;
+}
+const fast = q => 1 - (1 - q) * (1 - q), slowIn = q => q * q;      // out of a hand; into a landing
+const gone = (e, t, d = .3) => tw(e, { o: 0 }, t, d);
+// a value tile into a board's window: appears at `from`, waits, flies in an arc, is taken up as the value turns at tIn
+function deliver(e, D, t0, from, tIn, to, { h = 70, s = .7, fly = .6 } = {}) {
+  put(e, { o: 0, s: .5 }); tw(e, { o: 1, s: 1 }, t0, .3, back);
+  carry(e, D, [[0, from], [Math.max(t0 + .1, tIn - fly - .12), t => [from[0], from[1] - 10], .12], [tIn - fly, to, fly, h]]);
+  tw(e, { s }, tIn - .25, .25); tw(e, { o: 0 }, tIn, .12); return e;
+}
+const note2 = (p, words, x, y, color, o = {}) => { const e = note(p, words, 0, y, color, o); put(e, { x: x + e.w / 2 }); return e; };   // placed by its left edge
+// a small badge like 放慢's, for the strips of paper: the seconds run faster than real ones
+function fastBadge(p, spans, k, { xr = 1584, y = 852 } = {}) {
+  spans.forEach(([t0, t1]) => { const b = pill(p, '快轉', `${k} 倍`, { x: 0, y, bg: '#3d3833', ink: '#fff', size: 24 }); put(b, { x: xr - b.w / 2 }); tw(b, { o: .92 }, t0, .3); if (t1 != null) tw(b, { o: 0 }, t1, .3); });
+}
+
+/* ---------- the room the window stands in ---------- */
+function lobby(p, { floor = FLOOR } = {}) {
+  const g = G(p);
+  mk('rect', { x: -400, y: -100, width: 2400, height: 1100, fill: CL.wall }, g);
+  mk('rect', { x: -400, y: floor - 190, width: 2400, height: 190, fill: CL.wallLo }, g);
+  mk('rect', { x: -400, y: floor - 198, width: 2400, height: 9, fill: CL.rail }, g);
+  mk('rect', { x: -400, y: floor, width: 2400, height: 1000, fill: CL.floor }, g);
+  mk('rect', { x: -400, y: floor, width: 2400, height: 6, fill: CL.floorLt }, g);
+  return g;
+}
+const plain = p => mk('rect', { x: -400, y: -100, width: 2400, height: 1100, fill: CL.wall }, p);
+// a small window of its own (turtlesim's, or a node's parameter windows): opening, counter, a sign over it
+function miniWindow(p, { x, y, w, h = 70, name, rows = 1, size = 17, grey = false, o = 1 }) {
+  const g = G(p, { o }), trim = grey ? CL.greyDk : CL.trim; let top = y - 50;
+  mk('rect', { x: x - 6, y: y - 6, width: w + 12, height: h + 18, rx: 8, fill: grey ? '#e3ded5' : CL.booth, stroke: trim, 'stroke-width': 4 }, g);
+  mk('rect', { x: x + 6, y: y + 6, width: w - 12, height: h - 12, rx: 4, fill: CL.inside }, g);
+  mk('rect', { x: x - 10, y: y + h - 2, width: w + 20, height: 10, rx: 4, fill: grey ? CL.grey : CL.counter }, g);
+  if (name !== undefined) {
+    const L = name.split('\n'), sw = Math.max(...L.map(l => screensWidth(l, size))) + 22, sh = rows > 1 ? size * 1.12 * rows + 10 : Math.max(30, size * 1.6);   // rows: every sign as tall as the tallest
+    mk('rect', { x: x + w / 2 - sw / 2, y: y - 10 - sh, width: sw, height: sh, rx: 7, fill: grey ? '#ece8e1' : CL.sign, stroke: trim, 'stroke-width': 3 }, g);
+    L.forEach((l, i) => T(g, l, { x: x + w / 2, y: y - 10 - sh / 2 + size * .33 + (i - (L.length - 1) / 2) * size * 1.12, size, weight: 700, fill: ROOMS.ink, anchor: 'middle', font: MONO }).setAttribute('data-sign', L.join('')));   /* the whole name */
+    top = y - 10 - sh;
+  }
+  const lit = put(mk('rect', { x: x - 14, y: top - 8, width: w + 28, height: y + h + 16 - top + 8, rx: 12, fill: 'none', stroke: SCREENS.str, 'stroke-width': 5 }, g), { o: 0 });   // lit while it is named
+  return Object.assign(g, { mouth: [x + w / 2, y + h / 2], top, lit });
+}
+/* ---------- the settings board ---------- */
+// One row per parameter: its name, its value in a white window, a little dial. Drawn around the middle of its top edge
+// (0, 0), w wide. rows: [{ name, val, swatch, more }] (more: a dim last row, words instead of a parameter).
+// b.val(i, t, v): row i shows v from t on (a jump that lands with a bump; '' an empty window), pure: drawn from the beat
+// clock. b.named(i, t): row i's name is written at t (before that the row is blank). b.lit[i] a frame round row i,
+// b.cell(i) the middle of its value window, b.nameAt(i) of its name, on the board's parent
+const TURN = .4;
+const dialOf = v => { const n = parseFloat(v); return Number.isFinite(n) ? n : 0; };
+function settingsBoard(p, D, { x = 0, y = 0, w = 350, size = 24, title, rows, tint = TINT.dark, s = 1, o = 1, max = 3, dial = true } = {}) {
+  const g = G(p, { x, y, s, o }), hh = size * 1.5, rh = size * 1.8, h = hh + rows.length * rh + size * .3;
+  mk('rect', { x: -w / 2, y: 0, width: w, height: h, rx: size * .45, fill: '#fff8e8', stroke: tint, 'stroke-width': 5 }, g);
+  path(g, `M${-w / 2} ${hh}V${size * .45}Q${-w / 2} 0 ${-w / 2 + size * .45} 0H${w / 2 - size * .45}Q${w / 2} 0 ${w / 2} ${size * .45}V${hh}Z`, { fill: tint, stroke: 'none' });
+  T(g, title, { x: 0, y: hh * .72, size: size * .92, weight: 700, fill: '#fff', anchor: 'middle', font: MONO });
+  const pad = size * .5, dr = size * .56, vw = Math.max(size * 2.6, ...rows.map(r => r.more ? 0 : screensWidth(String(r.wide || r.val || ''), size) + size * .9));
+  const vx = w / 2 - pad - (dial ? 2 * dr + size * .35 : 0) - vw;   // the value window's left edge
+  const out = rows.map((r, i) => {
+    const cy = hh + size * .15 + (i + .5) * rh;
+    if (i) path(g, `M${-w / 2 + 8} ${cy - rh / 2}H${w / 2 - 8}`, { stroke: '#e5d8bd', 'stroke-width': 2 });
+    if (r.more) { T(g, r.more, { x: 0, y: cy + size * .33, size: size * .84, weight: 500, fill: ROOMS.dim, anchor: 'middle' }); return { cy }; }
+    let nx = -w / 2 + pad;
+    if (r.swatch) { mk('circle', { cx: nx + size * .3, cy, r: size * .3, fill: r.swatch }, g); nx += size * .85; }
+    const nm = put(T(g, r.name, { x: nx, y: cy + size * .34, size, weight: 700, fill: ROOMS.ink, font: MONO }), { o: 1 });
+    const cell = put(mk('rect', { x: vx, y: cy - size * .68, width: vw, height: size * 1.36, rx: size * .28, fill: '#fff', stroke: tint, 'stroke-width': 3 }, g), { o: 1 });
+    const vg = mk('g', {}, G(g, { x: vx + vw / 2, y: cy })), vt = T(vg, '', { y: size * .36, size: size * 1.08, weight: 800, fill: tint, anchor: 'middle', font: MONO });
+    let ptr = null;
+    if (dial) { const dx = w / 2 - pad - dr; mk('circle', { cx: dx, cy, r: dr, fill: '#d8c7a6', stroke: tint, 'stroke-width': 3 }, g); ptr = path(G(g, { x: dx, y: cy }), `M0 0V${-dr * .72}`, { stroke: tint, 'stroke-width': 4 }); }
+    const lit = put(mk('rect', { x: -w / 2 + 5, y: cy - rh / 2 + 2, width: w - 10, height: rh - 4, rx: 8, fill: 'none', stroke: SCREENS.str, 'stroke-width': 5 }, g), { o: 0 });
+    return { cy, nm, cell, vt, vg, vbox: [vx, cy - size * .68, vw, size * 1.36], nbox: [nx - size * .25, cy - size * .68, screensWidth(r.name, size) + size * .5, size * 1.36], ptr, lit, keys: [[-1, String(r.val ?? '')]], nx, nw: screensWidth(r.name, size) };
+  });
+  // a value turns over (the old one shuts, the new one opens) while its dial swings to it, past it a little and back:
+  // both within TURN seconds of t
+  const angle = v => -130 + 260 * clamp01(dialOf(v) / max), nudges = [];
+  clockRun(t => {
+    out.forEach(r => {
+      if (!r.keys) return;
+      let i = 0; r.keys.forEach((q, k) => { if (t >= q[0]) i = k; });
+      const now = r.keys[i][1], was = i ? r.keys[i - 1][1] : now, u = i ? clamp01((t - r.keys[i][0]) / TURN) : 1;
+      const str = u < .5 ? was : now, sy = u >= 1 ? 1 : Math.max(.05, Math.abs(Math.cos(Math.PI * u))), pop = 1 + .22 * Math.sin(Math.PI * u);
+      if (r.vt.textContent !== str) r.vt.textContent = str;
+      const tf = u >= 1 ? '' : `scale(${pop.toFixed(3)} ${(pop * sy).toFixed(3)})`; if (r.tf !== tf) { r.tf = tf; r.vg.setAttribute('transform', tf); }
+      if (r.ptr) { const q = back(u); put(r.ptr.parentNode, { r: Math.round((angle(was) + (angle(now) - angle(was)) * q) * 2) / 2 }); }
+    });
+    if (nudges.length) { let dx = 0; for (const [t0, a] of nudges) if (t >= t0 && t < t0 + .5) dx = a * Math.sin((t - t0) * 38) * (1 - (t - t0) / .5); put(g, { x: x + Math.round(dx * 2) / 2 }); }
+  }, D, { tail: true });
+  const local = ([lx, ly]) => { const S0 = st(g); return [S0.x + S0.s * lx, S0.y + S0.s * ly]; };
+  return Object.assign(g, { w, h, rows: out, lit: out.map(r => r.lit),
+    val(i, t, v) { out[i].keys.push([t, String(v)]); out[i].keys.sort((a, b) => a[0] - b[0]); return g; },
+    nudge(t, a = 7) { nudges.push([t, a]); return g; },
+    named(i, t) { put(out[i].nm, { o: 0 }); tw(out[i].nm, { o: 1 }, t, .35); return g; },
+    cell: i => local([vx + vw / 2, out[i].cy]), nameAt: i => local([out[i].nx + out[i].nw / 2, out[i].cy]), edge: (i, k = 1) => local([k * w / 2, out[i].cy]) });
+}
+// my_node04 wearing its board: the board hangs in front of its chest (it moves with the body), its hands at the edges
+function wearer(p, D, { x, y = FLOOR, s = 1.1, name = '/my_node04', val = V_DEF, board = true, big = false, pose = big ? 'wearBig' : 'wear' } = {}) {   // big: a larger board, for a robot drawn small
+  const rb = robot(p, 'param', { x, y, s, pose }), body = rb.tag.parentNode;
+  const b = settingsBoard(body, D, { x: 0, y: -176, w: big ? 330 : 262, size: big ? 34 : 27, title: name, rows: [{ name: 'period', val, wide: '0.5' }], o: board ? 1 : 0 });
+  body.insertBefore(b, body.lastChild.previousSibling);   // behind the hands
+  const local = ([lx, ly]) => [st(rb).x + s * lx, y + s * ly], y0 = st(b).y;
+  // hang(t): the board comes down over its head and settles in its hands; takeOff(t): it is lifted away again
+  let worn = board;
+  const hang = t => { if (!worn) put(b, { o: 0, y: y0 - 90 }); worn = true; tw(b, { o: 1 }, t, .2); tw(b, { y: y0 }, t, .55, back); rb.to(t, 'wear', .45).hop(t + .3, 5, .3); return rb; };
+  const takeOff = t => { tw(b, { o: 0, y: y0 - 60 }, t, .35); return rb; };
+  return Object.assign(rb, { board: b, hang, takeOff, cell: () => local(b.cell(0)), nameXY: () => local(b.nameAt(0)), side: k => local(b.edge(0, k)) });
+}
+// a value on its way: a small white tile (name over value); refused: a red frame and a cross
+function tile(p, str, { x = 0, y = 0, size = 28, head, color = TINT.dark, o = 0, s = 1 } = {}) {
+  const g = G(p, { x, y, o, s }), w = Math.max(screensWidth(str, size), head ? screensWidth(head, size * .72) : 0) + size * 1.1, h = size * (head ? 2.3 : 1.6);
+  const box = mk('rect', { x: -w / 2, y: -h / 2, width: w, height: h, rx: 9, fill: '#fff', stroke: color, 'stroke-width': 4 }, g);
+  if (head) T(g, head, { y: -h / 2 + size * .82, size: size * .72, weight: 700, fill: ROOMS.dim, anchor: 'middle', font: MONO });
+  T(g, str, { y: head ? h / 2 - size * .42 : size * .36, size, weight: 800, fill: color, anchor: 'middle', font: MONO });
+  const no = G(g, { x: w / 2, y: -h / 2, o: 0 });
+  mk('circle', { r: size * .6, fill: CL.bad, stroke: '#fff', 'stroke-width': 3 }, no);
+  const k = size * .24; path(no, `M${-k} ${-k}L${k} ${k}M${k} ${-k}L${-k} ${k}`, { stroke: '#fff', 'stroke-width': 5 });
+  const red = put(mk('rect', { x: -w / 2, y: -h / 2, width: w, height: h, rx: 9, fill: 'none', stroke: CL.bad, 'stroke-width': 5 }, g), { o: 0 });
+  return Object.assign(g, { w, h, box, refuse(t) { tw(red, { o: 1 }, t, .15); popIn(no, t + .05, .4); return g; } });
+}
+
+/* ---------- the prints: stamps on a strip of paper marked in seconds ---------- */
+// per: seconds between two prints (from the capture); the first comes one period after the start. From t0 the strip runs
+// at `rate` seconds a second (a 快轉 badge says so); before it, and after it, it stands still
+const STRIP_SECS = 9;
+function printStrip(p, D, { x, y, w = 1120, h = 58, per, t0, rate = 3, label, color = TINT.dark, ghost = false, cursor = true, o = 1, lx = 0 }) {
+  const g = G(p, { o }), X = s => x + 24 + (w - 60) * s / STRIP_SECS;
+  mk('rect', { x, y: y - h / 2, width: w, height: h, rx: 8, fill: ghost ? 'none' : '#fffdf6', stroke: ghost ? ROOMS.dim : '#cdbfa3', 'stroke-width': 3, ...(ghost ? { 'stroke-dasharray': '10 8' } : {}) }, g);
+  let d = ''; for (let s = 0; s <= STRIP_SECS; s++) d += `M${X(s)} ${y + h / 2}v-12`;
+  path(g, d, { stroke: '#b9aa8c', 'stroke-width': 3 });
+  for (let s = 0; s <= STRIP_SECS; s++) T(g, s === STRIP_SECS ? `${s} 秒` : String(s), { x: X(s), y: y + h / 2 + 27, size: 24, weight: 500, fill: ROOMS.dim, anchor: 'middle' });
+  const n = Math.floor(STRIP_SECS / per + 1e-6), sw = Math.min(46, (w - 60) / STRIP_SECS * per - 5);
+  for (let k = 1; k <= n; k++) {
+    const e = G(g, { x: X(k * per), y: y - 6 });
+    mk('rect', { x: -sw / 2, y: -17, width: sw, height: 34, rx: 6, fill: ghost ? '#fffdf6' : color, stroke: color, 'stroke-width': 3 }, e);
+    T(e, 'hi', { y: 8, size: 23, weight: 800, fill: ghost ? color : '#fff', anchor: 'middle', font: MONO });
+    if (t0 != null) popIn(e, t0 + k * per / rate, .3);
+  }
+  const lab = label ? note(g, label, 0, y - h / 2 - 34, color, { size: 25 }) : null; if (lab) put(lab, { o: 1, x: x + lx + lab.w / 2 });
+  if (t0 != null && cursor) { const c = path(G(g), 'M-9 -12H9L0 2Z', { fill: CL.bad, stroke: 'none' }); clockRun(t => { const s = Math.max(0, Math.min(STRIP_SECS, (t - t0) * rate)); put(c.parentNode, { x: Math.round(X(s)), y: y - h / 2 - 2, o: t < t0 || s >= STRIP_SECS ? 0 : 1 }); }, D, { tail: true }); }
+  return Object.assign(g, { lab, end: t0 != null ? t0 + STRIP_SECS / rate : 0 });
+}
+const every = v => `每 ${v} 秒印一次`;
+
+/* ---------- turtlesim, drawn: its background from its three parameters, a turtle of our own in the middle ---------- */
+function turtlesimWin(p, D, { x, y, size, rgb = RGB0, shell, o = 1 }) {
+  const g = G(p, { o });
+  mk('rect', { x: x - 8, y: y - 40, width: size + 16, height: size + 48, rx: 10, fill: CL.tsChrome }, g);
+  T(g, 'TurtleSim', { x: x + size / 2, y: y - 13, size: 20, weight: 700, fill: '#57524b', anchor: 'middle' });
+  [0, 1, 2].forEach(k => mk('circle', { cx: x + size - 44 + k * 18, cy: y - 20, r: 6, fill: k === 2 ? '#e8743b' : '#9a948b' }, g));
+  const bg = put(mk('rect', { x, y, width: size, height: size, fill: hex(rgb) }, g), { c_fill: hex(rgb) });
+  const at = (tx, ty) => [x + tx / FIELD * size, y + size - ty / FIELD * size], [cx, cy] = at(P1.x, P1.y);
+  const tt = turtle(g, { x: cx, y: cy, th: P1.theta, s: size / 400, ...(shell ? { shell } : {}) });
+  clockRun(t => { const c = (t + .8) % 3.4 < .14 ? .3 : 1.8; tt.eyes.forEach(e => { if (e.last !== c) { e.last = c; e.setAttribute('ry', c); } }); put(tt, { s: size / 400 * (1 + Math.round(12 * Math.sin(2 * Math.PI * t / 2.6)) / 400) }); }, D, { tail: true });   // it blinks and breathes
+  return Object.assign(g, { bg, x, y, size, colour(t, to) { tw(bg, { c_fill: hex(to) }, t, .12); return g; } });
+}
+// a paper-cut turtle facing +x (theta 0) at the field's scale: about 52 px nose to tail at s = 1
+function turtle(p, { x, y, th = 0, s = 1, shell = '#6fae5d', o = 1 }) {
+  const g = G(p, { x, y, s, o, r: -th * 180 / Math.PI }), skin = '#b7dc8f', line = '#3e6b35';
+  [[11, 15], [11, -15], [-11, 15], [-11, -15]].forEach(([lx, ly]) => mk('ellipse', { cx: lx, cy: ly, rx: 7, ry: 5, fill: skin, stroke: line, 'stroke-width': 2 }, g));
+  path(g, 'M-20 -3L-31 0L-20 3Z', { fill: skin, stroke: line, 'stroke-width': 2 });
+  mk('circle', { cx: 24, cy: 0, r: 8, fill: skin, stroke: line, 'stroke-width': 2 }, g);
+  g.eyes = [-3.5, 3.5].map(ey => mk('ellipse', { cx: 27, cy: ey, rx: 1.8, ry: 1.8, fill: '#26331f' }, g));
+  mk('ellipse', { rx: 20, ry: 16, fill: shell, stroke: line, 'stroke-width': 3 }, g);
+  path(g, 'M-7 -6L7 -6L11 0L7 6L-7 6L-11 0Z M-7 -6L-12 -13M7 -6L12 -13M-7 6L-12 13M7 6L12 13', { stroke: line, 'stroke-width': 2, fill: 'none' });
+  return g;
+}
+const SWATCH = ['#e2574c', '#4caf50', '#4a78e0'], RGB_NAMES = ['background_r', 'background_g', 'background_b'];
+// turtlesim's board: the three background rows first, then one more of its ten, the rest only counted
+const tsBoard = (p, D, { x, y, w = 366, vals = RGB0, more = true, size = 24, o = 1 }) => settingsBoard(p, D, { x, y, w, size, o, title: '/turtlesim', tint: CL.ts, max: 255,
+  rows: [...RGB_NAMES.map((n, i) => ({ name: n, val: vals[i], swatch: SWATCH[i], wide: '255' })), ...(more ? [{ name: TS_ROWS[3], val: HOLO }, { more: `⋮ 還有 ${TS_ROWS.length - 4} 格` }] : [])] });
+const bolts = (p, x0, x1, ys) => ys.forEach(y => mk('rect', { x: x0, y: y - 7, width: x1 - x0, height: 14, fill: CL.ts }, p));   // the board bolted to its window
+
+/* ---------- the check at the gate (check_params) ---------- */
+// A gate standing on the floor at x: its sign, two questions with a lamp each, a bar across the way. gt.lamp(i, t, ok)
+// answers question i; gt.open(t) lifts the bar; gt.shut(t) flashes it red
+function gate(p, D, { x, y = FLOOR, o = 1 }) {
+  const g = G(p, { x, y, o }), W2 = 135, behind = G(g);   // the raised bar passes behind the sign
+  [-1, 1].forEach(k => mk('rect', { x: k * W2 - 13, y: -330, width: 26, height: 330, fill: CL.counter, stroke: '#9e6f3d', 'stroke-width': 3 }, behind));
+  mk('rect', { x: -W2 - 30, y: -432, width: 2 * W2 + 60, height: 180, rx: 14, fill: '#fffdf8', stroke: '#9e6f3d', 'stroke-width': 5 }, g);
+  mk('rect', { x: -W2 - 30, y: -432, width: 2 * W2 + 60, height: 48, rx: 14, fill: '#9e6f3d' }, g);
+  T(g, 'check_params', { y: -399, size: 26, weight: 700, fill: '#fff', anchor: 'middle', font: MONO });
+  const qs = ['是數字嗎？', '大於 0 嗎？'].map((q, i) => { T(g, q, { x: -W2 - 8, y: -340 + i * 56, size: 29, weight: 700, fill: ROOMS.ink }); return [W2 - 8, -350 + i * 56]; });
+  const lamps = qs.map(([lx, ly]) => { mk('circle', { cx: lx, cy: ly, r: 20, fill: '#eee6d6', stroke: '#b9aa8c', 'stroke-width': 3 }, g); return { ok: lampMark(g, lx, ly, true), no: lampMark(g, lx, ly, false) }; });
+  const arm = G(behind, { x: -W2, y: -130, r: 0 });
+  mk('rect', { x: 0, y: -10, width: 2 * W2, height: 20, rx: 6, fill: '#fffdf8', stroke: ROOMS.ink, 'stroke-width': 3 }, arm);
+  for (let k = 0; k < 4; k++) mk('rect', { x: 26 + k * 62, y: -8, width: 30, height: 16, fill: CL.bad }, arm);
+  mk('circle', { r: 14, fill: ROOMS.ink }, arm);
+  return Object.assign(g, { lamps, lamp(i, t, ok) { popIn(lamps[i][ok ? 'ok' : 'no'], t, .35); return g; }, open(t) { tw(arm, { r: 4 }, t - .12, .12); tw(arm, { r: -82 }, t, .45, back); return g; },   // a dip, then up
+    bump(t) { [-7, 4, -2, 0].forEach((r, i) => tw(arm, { r }, t + i * .09, .09)); return g; }, arm });
+}
+function lampMark(p, x, y, ok) {
+  const g = G(p, { x, y, o: 0 }); mk('circle', { r: 21, fill: ok ? CL.good : CL.bad }, g);
+  path(g, ok ? 'M-9 0L-3 8L10 -8' : 'M-8 -8L8 8M8 -8L-8 8', { stroke: '#fff', 'stroke-width': 6 }); return g;
+}
+// the timer: ch04's alarm clock on a small table; per keys [[t0, period]]: from t0 the clock runs with that period
+// (the bells ring and the clock shakes for a moment each time a period is up); stop: it stops there (taken away)
+function ring(ck, t, keys) {
+  let k = keys[0]; for (const q of keys) if (t >= q[0]) k = q;
+  const u = Math.max(0, t - k[0]) / k[1], since = (u % 1) * k[1], on = u >= 1 && since < .22;
+  ck.time(u % 1, on ? 1 : 0, on ? 5 * Math.sin(since * 60) : 0);
+}
+function timerClock(p, D, { x, y = FLOOR, s = 1.35, keys, stop = Infinity, o = 1 }) {
+  const g = G(p, { o });
+  mk('rect', { x: x - 74, y: y - 96, width: 148, height: 14, rx: 4, fill: ROOMS.wood }, g);
+  [-56, 44].forEach(k => mk('rect', { x: x + k, y: y - 82, width: 12, height: 82, fill: ROOMS.woodDk }, g));
+  const ck = roomsClock(g, { x, y: y - 96 - 48 * s, s });
+  if (keys) clockRun(t => ring(ck, Math.min(t, stop), keys), D, { tail: true });
+  return Object.assign(g, { ck });
+}
+// a sheet standing for a setting's source: the file, or -p
+function source(p, head, body, color, { x = 0, y = 0, o = 0, s = 1, w = 250 } = {}) {
+  const g = G(p, { x, y, o, s });
+  mk('rect', { x: -w / 2, y: -56, width: w, height: 112, rx: 10, fill: '#fffdf8', stroke: color, 'stroke-width': 5 }, g);
+  mk('rect', { x: -w / 2, y: -56, width: w, height: 42, rx: 10, fill: color }, g);
+  T(g, head, { y: -26, size: 23, weight: 700, fill: '#fff', anchor: 'middle', font: MONO });
+  T(g, body, { y: 32, size: 30, weight: 800, fill: color, anchor: 'middle', font: MONO });
+  return Object.assign(g, { w });
+}
+
+const popIn2 = (e, t, s, d = .45) => { put(e, { o: 0, s: s * .6 }); tw(e, { o: 1, s }, t, d, back); return e; };   // popIn for a piece drawn at scale s
+// live and minus share one floor: the gate, the node wearing its board, its timer, and the node's own terminal with its
+// real lines at their real spacing. The capture's own clock has two moments: the timer replaced (the first @0.50 line less
+// one period) and the refusal (neg_done). live: the lines before the replacement run up to tOff, when the old timer is
+// taken off, those after it from tNew, when the new one is on (the moment between is drawn slowed down); minus (after):
+// the change made already, the refusal lands on tRef
+const GATE_X = 470, NODE_X = 960, CLOCK_X = 1330;
+function liveScene(p, D, { after = false, tOff, tNew, tRef }) {
+  const gt = gate(p, D, { x: GATE_X }), rb = wearer(p, D, { x: NODE_X, s: 1.15, val: after ? V_LIVE : V_DEF });
+  const pv = perOf(LIVE)[1], TX = LIVE.map(shortTs), ts = LIVE.slice(1).map(tsOf), i05 = LIVE.slice(1).findIndex(l => l.includes('@0.50'));
+  const made = ts[i05] - pv, neg = +C.liveTimes.find(l => l.startsWith('neg_done')).split(' ')[1];
+  const at = ts.map((x, k) => after ? tRef + (x - neg) : k < i05 ? tOff + (x - made) : tNew + (x - made));
+  const tN = term(p, TX, { x: 830, y: 28, w: 740 }, { rows: 5, size: 24, title: 'my_node04 的終端機', o: 1 });
+  clockRun(q => { let n = 1; at.forEach((x, k) => { if (q >= x) n = k + 2; }); tN.show(n); }, D, { tail: true });
+  at.forEach(x => { if (x > 0 && x < D) rb.flash(x - .1); });                                       // its bulb with every print
+  const c1 = timerClock(p, D, { x: CLOCK_X, keys: after ? [[at[i05] - 40 * pv, pv]] : [[at[i05 - 1] - 4 * P_DEF, P_DEF]], stop: after ? Infinity : tOff });
+  const lb = note(p, `timer：每 ${after ? pv : P_DEF} 秒`, CLOCK_X, 736, TINT.dark, { size: 26 }); put(lb, { o: 1 });
+  return { gate: gt, rb, term: tN, clock: c1, label: lb, at, swap() {
+    const cy = st(c1.ck).y, off = [CLOCK_X, cy], floor = FLOOR - 55;
+    carry(c1.ck, D, [[0, off], [tOff, [CLOCK_X + 130, floor], .5, 90, q => q], [tOff + .5, [CLOCK_X + 178, floor], .3, 22, q => q]]);   // the old one off: a hop to the floor, a bounce
+    tw(c1.ck, { r: 78 }, tOff, .5, slowIn); tw(c1.ck, { r: 96 }, tOff + .5, .3, out); gone(c1.ck, tNew + .9, .5); gone(lb, tOff + .1, .25);
+    const c2 = roomsClock(c1, { x: CLOCK_X, y: cy, s: 1.35 }); put(c2, { o: 0, y: cy - 130 }); tw(c2, { o: 1 }, tNew - .4, .15); tw(c2, { y: cy }, tNew - .4, .4, back);   // the new one on, and running at once
+    clockRun(q => ring(c2, q, [[tNew, pv]]), D, { tail: true });
+    const l2 = note(p, `timer：每 ${pv} 秒`, CLOCK_X, 736, CL.dashP, { size: 26 }); popIn(l2, tNew); slowBadge(p, [[tOff, tNew + .4]]); return c2;
+  } };
+}
+
+/* ---------- beats: [id, title, run(m, D), extra] ---------- */
+const BEATS = [
+  ['open', '想改一個值', (m, D) => {
+    const p = panel(0), cam = camera(p, D), w = cam.world; lobby(w);
+    // the node prints every 3 s; wanted: every second
+    const rb = wearer(w, D, { x: 200, s: 1.05, val: '', board: false, pose: 'rest' }); put(rb.tag, { o: 1, s: 1 });
+    const t1 = m('o3', -.3), S1 = printStrip(w, D, { x: 400, y: 430, w: 1140, per: P_DEF, t0: t1, rate: 4, label: every(P_DEF) });   // 「每三秒印一次」
+    [1, 2, 3].forEach(k => { rb.flash(t1 + k * P_DEF / 4 - .2); rb.hop(t1 + k * P_DEF / 4 - .1, 7, .25); }); rb.eyes(t1, .8, 0);
+    fastBadge(p, [[t1, S1.end]], 4);
+    const S2 = printStrip(w, D, { x: 400, y: 610, w: 1140, per: P_1, t0: m('every1', -.1), rate: 9, cursor: false, label: `想改成：${every(P_1)}`, ghost: true, o: 0 }); fadeIn(S2, m('want', .2));   // 「我想改成每一秒印一次」
+    rb.eyes(m('want', .2), .8, .5).to(m('how', -.1), 'shrug', .4).face(m('how', -.1), 'o').to(m('how', 1.1), 'rest', .5).eyes(m('edit', -.1), .7, -.9).face(m('edit', -.1), 'smile');   // 「要怎麼做？」
+    // the program: 3.0 crossed out and written over, again and again (the line is the program's own; the pencil is ours)
+    const Cg = G(p, { o: 0, y: -30 }), rows = pick('my_node04', ['DEFAULT_PERIOD =', '⋮', 'self.timer = self.create_timer']);
+    const cp = codeView(Cg, rows, { x: 400, y: 28, w: 1000, size: 28, title: 'my_node04.py', tint: CODE_TINT }); tw(Cg, { o: 1, y: 0 }, m('edit', -.1), .4, out);   // 「打開程式」
+    tw(cp.row(0).bar, { o: 1 }, m('e1', -.3), .3);
+    const px = x => cp.x + 18 + screensWidth(cp.row(0).line, cp.size) + x, py = cp.row(0).y, w30 = screensWidth('3.0', cp.size);
+    const strike = (x0, x1, t) => draw(path(Cg, `M${x0} ${py - 6}L${x1} ${py - 12}`, { stroke: SCREENS.str, 'stroke-width': 5 }, { d: 0 }), t, .3);
+    const pen = (str, x, t) => { const e = T(Cg, str, { x, y: py, size: 32, weight: 800, fill: SCREENS.str, font: MONO, o: 0 }); put(e, { y: py - 10 }); tw(e, { o: 1, y: py }, t, .3, back); };
+    strike(px(-w30 - 2), px(2), m('e1')); pen('1.0', px(28), m('e1', .5));                                       // 「把三改成一」
+    const c1 = note2(Cg, '改一次程式', px(230), py - 8, SCREENS.str, { size: 24 }); popIn(c1, m('sure', -.1)); rb.face(m('sure', .1), 'happy').hop(m('sure', .1), 9).face(m('again', .2), 'smile');   // 「當然可以」
+    strike(px(24), px(28 + 62), m('half', -.1)); pen('0.5', px(118), m('half', .3));                                // 「改成半秒」
+    const c2 = note2(Cg, '又要改一次', px(230) + c1.w + 16, py - 8, SCREENS.str, { size: 24 }); popIn(c2, m('redo', .1)); rb.face(m('redo', -.1), 'flat').to(m('redo', .1), 'tiltL', .4).to(m('param', -.1), 'rest', .4).face(m('param'), 'smile');   // 「又要再改一次程式」
+    // the value taken out of the program and hung on the node, to be turned from outside: a parameter
+    [S1, S2].forEach(e => gone(e, m('param', -.1), .35));
+    const [cx, cy] = rb.cell(), V0 = w30 / 2;
+    cam.to({ x: 430, y: 505, z: 1.55 }, m('val', -.7), 1.5, soft);
+    tw(rb.tag, { o: 0 }, m('val', -.5), .2); rb.hang(m('val', -.5)); rb.board.val(0, m('val', .45), V_DEF);        // 「把常常要調的值拿出來」
+    const fly = tile(w, V_DEF, { head: 'period', size: 30 }), src = [px(-V0), py - 8];                               // out of the program's line (the camera has not moved yet)
+    deliver(fly, D, m('param', .3), [src[0], src[1] + 60], m('val', .5), [cx, cy], { h: 90, fly: .75, s: .7 });
+    tw(Cg, { o: 0, y: -40 }, m('val', -.3), .4);
+    rb.board.val(0, m('knob', .3), V_P1 + '.0').val(0, m('outside', .1), V_SET);                                 // 「放在程式外面調」: the dial turned, and turned again
+    const hand = note2(p, '在程式外面調', 716, 582, TINT.dark, { point: 14, side: 'left', size: 34 }); popIn(hand, m('knob', .2));
+    const S3 = printStrip(p, D, { x: 760, y: 420, w: 800, per: +V_SET, t0: m('outside', .3), rate: 12, cursor: false, label: every(V_SET), color: CL.dashP, o: 0 }); fadeIn(S3, m('outside', .1), .3);
+    const title = G(p, { x: 1160, y: 210, o: 0 }), tp = pill(title, 'parameter', '參數', { x: 0, y: 0, bg: TINT.dark, size: 60 }); put(tp, { o: 1 });
+    put(title, { s: .7 }); tw(title, { o: 1, s: 1 }, m('pn', -.2), .5, back); pulse(title, m('pz', .1), 1.06);       // 「就叫做 parameter，參數」
+    rb.eyes(m('knob', .2), 0, .9).eyes(m('pn', -.1), .6, -.4).hop(m('pn', .1), 10).face(m('pn', .1), 'happy').live(D);
+  }, { lead: false }],
+
+  ['board', '設定板', (m, D) => {
+    const p = panel(0); lobby(p);
+    const L = { back: G(p), cast: G(p), top: G(p) }, X = [400, 1200];
+    const [A, B] = ['/robot_a', '/robot_b'].map((n, i) => wearer(L.cast, D, { x: X[i], s: 1.2, name: n, val: valOf(i ? C.getB0 : C.getA0), board: false, pose: 'rest' }));
+    const both = [A, B];
+    both.forEach((r, i) => { r.to(m('b1', i * .25), i ? 'wave' : 'waveL', .35).to(m('b1', .9 + i * .25), 'rest', .35); r.hang(m('b2', -.45 + i * .2)); r.eyes(m('b2', -.3), 0, .8); });   // 「身上都有一塊設定板」
+    // each row: a name and a value
+    const [lx] = A.side(-1), [rx, ry] = A.side(1);
+    tw(A.board.lit[0], { o: 1 }, m('name', .1), .3); tw(A.board.lit[0], { o: 0 }, m('nm', -.1), .2);                   // 「上面一格一格」
+    tw(B.board.lit[0], { o: 1 }, m('name', .6), .3); tw(B.board.lit[0], { o: 0 }, m('nm', -.1), .2);
+    const n1 = note(L.top, '參數的名字', 0, ry, CL.file, { point: 14, side: 'right', size: 28 }); put(n1, { x: lx - 38 - n1.w / 2 }); popIn(n1, m('nm', .3));   // 「寫著參數的名字」
+    const n2 = note2(L.top, '值', rx + 38, ry, CL.dashP, { point: 14, side: 'left', size: 28 }); popIn(n2, m('vl', .1));                                     // 「和值」
+    const rim = (b, c, t) => { const e = put(mk('rect', { x: b[0], y: b[1], width: b[2], height: b[3], rx: 7, fill: 'none', stroke: c, 'stroke-width': 5 }, A.board), { o: 0 }); tw(e, { o: 1 }, t, .3); return e; };
+    const e1 = rim(A.board.rows[0].nbox, CL.file, m('nm', .2)), e2 = rim(A.board.rows[0].vbox, CL.dashP, m('vl'));
+    A.eyes(m('nm', .2), -.8, .5).eyes(m('vl', .1), .8, .5);
+    [n1, n2, e1, e2].forEach(e => gone(e, m('own', -.25)));
+    // yours is yours: only robot_a's changes (real)
+    const TA = [...C.setA, ...C.getA], tA = term(L.top, TA, { x: 30, y: 28, w: 740 }, { rows: 4, size: 26, title: '只調 /robot_a' }), tSet = m('own', 1.1);
+    termAt(tA, TA, [[m('own', -.2), 0, true], [tSet, 2], [tSet + .15, 2, true], [tSet + .8, 4]], D, { cps: 60, until: m('other', -.2) }); fadeIn(tA, m('own', -.4));
+    A.eyes(m('own'), 0, .9).face(tSet + .3, 'happy').hop(tSet + .2, 9); A.board.val(0, tSet, valOf(C.getA)); tw(termBox(tA, 3, TA[3], valOf(C.getA)), { o: 1 }, tSet + 1, .3);
+    const tB = term(L.top, C.getB, { x: 830, y: 28, w: 740 }, { rows: 2, size: 26, title: '/robot_b 呢？' });
+    termAt(tB, C.getB, [[m('other', -.1), 0, true], [m('same', .1), 2]], D, { cps: 60 }); fadeIn(tB, m('other', -.3));        // 「別台不會跟著變」
+    tw(termBox(tB, 1, C.getB[1], valOf(C.getB)), { o: 1 }, m('same', .2), .3); tw(B.board.lit[0], { o: 1 }, m('same'), .3); gone(B.board.lit[0], m('ros1', -.2));
+    B.eyes(m('own', .8), -.9, .2).eyes(m('other', .3), 0, .9).to(m('same', .1), { ...ROBOT_POSE.wear, head: -9 }, .3).to(m('same', .7), 'wear', .4);
+    const stay = note(L.top, '沒有跟著變', X[1], 236, TINT.dark, { point: 14, size: 28 }); popIn(stay, m('same', .3));
+    [tA, tB, stay].forEach(e => gone(e, m('ros1', -.2)));
+    // ROS 1: one public place for everybody's: the rows leave the boards for it
+    const N = G(L.back, { x: 800, y: -40, o: 0 });
+    mk('rect', { x: -330, y: 0, width: 660, height: 304, rx: 12, fill: '#d2a66c', stroke: '#8a5f34', 'stroke-width': 12 }, N);
+    T(N, 'ROS 1：大家共用的公布欄', { y: 52, size: 34, weight: 800, fill: '#4b321a', anchor: 'middle' });
+    [[-165, 122, ROS1_NAME], [165, 122, ''], [-165, 234, ''], [165, 234, '']].forEach(([x, y, str], k) => {
+      const c = G(N, { x, y: y - 34 });                                                                                         // pinned at its top: it swings in from the pin
+      mk('rect', { x: -142, y: -8, width: 284, height: 88, rx: 5, fill: '#fffdf6', stroke: '#c7b38f', 'stroke-width': 3 }, c);
+      if (str) T(c, str, { y: 52, size: 30, weight: 700, fill: ROOMS.ink, anchor: 'middle', font: MONO }); else path(c, 'M-100 30H100M-100 54H40', { stroke: '#d9ceb6', 'stroke-width': 8 });
+      mk('circle', { r: 8, fill: '#8d877d' }, c);
+      put(c, { o: 0, r: k % 2 ? 9 : -9 }); tw(c, { o: 1 }, m('pub', .1 + k * .22), .2); tw(c, { r: 0 }, m('pub', .1 + k * .22), .5, back);   // 「參數都放在」
+    });
+    tw(N, { o: 1 }, m('ros1', .1), .3); tw(N, { y: 24 }, m('ros1', .1), .5, back);
+    both.forEach((r, i) => { r.takeOff(m('ros1', .2 + i * .1)); r.face(m('ros1', .2), 'smile').to(m('ros1', .3 + i * .1), 'rest', .4).eyes(m('ros1', .3), i ? -.8 : .8, -1).to(m('pub2', -.2 + i * .15), i ? 'pointL' : 'pointR', .45); });   // 「一個公用的地方」
+    // ROS 2: each row belongs to one node
+    const cross = path(L.back, 'M500 50L1100 306M1100 50L500 306', { stroke: '#8a5f34', 'stroke-width': 16 }, { d: 0 }); draw(cross, m('ros2', .1), .5);
+    tw(N, { o: .3 }, m('ros2', .5), .4); tw(cross, { o: .45 }, m('ros2', .8), .3);
+    both.forEach((r, i) => { r.hang(m('belong', -.35 + i * .25)); r.eyes(m('belong', -.3 + i * .25), 0, .8).face(m('belong', .3 + i * .25), 'happy').face(m('gone', -.2), 'smile'); });
+    const own = note(L.top, 'ROS 2：參數屬於某一個 node', 800, 440, TINT.dark, { size: 32 }); popIn(own, m('belong', .2)); gone(own, m('gone', -.2));
+    [N, cross].forEach(e => gone(e, m('gone', -.3)));
+    // the node closed: its board goes with it (real)
+    A.sleep(m('gone', .2)); B.eyes(m('gone', .3), -.9, 0).face(m('away', .2), 'o');
+    const gh = put(path(L.back, `M${X[0] - 110} ${FLOOR}V360Q${X[0] - 110} 320 ${X[0] - 70} 320H${X[0] + 70}Q${X[0] + 110} 320 ${X[0] + 110} 360V${FLOOR}Z`, { stroke: ROOMS.dim, 'stroke-width': 4, 'stroke-dasharray': '12 10' }), { o: 0 }); tw(gh, { o: .7 }, m('away', .3), .4);
+    tw(A, { o: 0 }, m('away', .05), .5); tw(A, { y: FLOOR + 26 }, m('away', .05), .5, slowIn);                                   // 「它的設定板也跟著收走」
+    const goneL = note(L.top, '關掉：設定板也收走', X[0], 262, ROOMS.dim, { size: 28, point: 14 }); popIn(goneL, m('away', .5));
+    const tG = term(L.top, C.getAClosed, { x: 30, y: 28, w: 740 }, { rows: 2, size: 26, title: '再問 /robot_a' });
+    termAt(tG, C.getAClosed, [[m('gone', .4), 0, true], [m('away', .8), 2]], D, { cps: 50 }); fadeIn(tG, m('gone', .2)); tw(termBox(tG, 1, C.getAClosed[1], C.getAClosed[1]), { o: 1 }, m('away', 1), .3);
+    both.forEach(r => r.live(D));
+  }, { lead: false }],
+
+  ['look', '看設定板', (m, D) => {
+    const p = panel(0); plain(p);
+    const W = turtlesimWin(p, D, { x: 48, y: 76, size: 340 }); fadeIn(W, .05, .35);
+    const bl = G(p, { o: 0 }); bolts(bl, 392, 424, [130, 260]);
+    const B = tsBoard(p, D, { x: 604, y: 76, o: 0 }); put(B, { x: 570 }); tw(B, { o: 1 }, m('bd', -.1), .25); tw(B, { x: 604 }, m('bd', -.1), .5, back); tw(bl, { o: 1 }, m('bd', .1), .3);   // 「turtle sim 的設定板」
+    // param list: the names of the rows (real); three of them the background's red, green, blue
+    const TL = C.tsList, tL = term(p, TL, { x: 804, y: 28, w: 766 }, { rows: TL.length, size: 24, title: 'ros2 param list' }), tNames = m('names', -.1);
+    termAt(tL, TL, [[m('list', -.1), 0, true], ...TL.slice(1).map((l, k) => [tNames + k * .09, k + 2])], D, { cps: 44, until: m('get', -.3) }); fadeIn(tL, m('list', -.4));   // 「列出每一格的名字」
+    [0, 1, 2, 3].forEach(i => { const t = tNames + .1 + i * .22; tw(B.lit[i], { o: .8 }, t, .15); gone(B.lit[i], t + .3, .25); });          // the names, down the board
+    RGB_NAMES.forEach((n, i) => { const t = m('rgb'[i], -.1), r = TL.findIndex(l => l.trim() === n); tw(tL.bar(r), { o: 1 }, t, .25); tw(B.lit[i], { o: 1 }, t, .25); gone(B.lit[i], m('get', -.2)); if (i) gone(tL.bar(r), m('get')); });   // 「紅、綠、藍」
+    const col = note(p, '背景的紅、綠、藍', 604, 0, CL.ts, { point: 14, side: 'up', size: 26 }); put(col, { y: 76 + B.h + 40 }); popIn(col, m('bg', .6)); gone(col, m('get', -.2));
+    // param get: one row, its value and its type (real)
+    const tG = term(p, C.tsGetR, { x: 804, y: 28 + tL.h + 14, w: 766 }, { rows: 2, size: 26, title: 'ros2 param get' });
+    termAt(tG, C.tsGetR, [[m('get', .1), 0, true], [m('one', .8), 2]], D, { cps: 34 }); fadeIn(tG, m('get', -.2));
+    tw(B.lit[0], { o: 1 }, m('one', .1), .3);                                                                                // 「看其中一格」
+    tw(termBox(tG, 1, C.tsGetR[1], RGB0[0]), { o: 1 }, m('r69', .3), .3);                       // 「紅色是六十九」
+    tw(termBox(tG, 1, C.tsGetR[1], 'Integer', { stroke: '#82c4f5' }), { o: 1 }, m('kind', .1), .3);                           // 「型別是整數」
+    const kd = note(p, 'Integer：整數', 950, tG.y + tG.h + 32, '#3c7f9c', { point: 12, side: 'up', size: 25 }); popIn(kd, m('kind', .4)); gone(kd, m('window', -.1));
+    // the six windows every node opens for its settings (ch08): where the param commands ask
+    const sign = n => n.length <= 15 ? n : n.replace(/_(?=[a-z]+$)/, '_\n');                                                  // a long name on two rows, broken after its last underscore
+    const ws = PARAM_SRV.map((n, k) => { const e = miniWindow(p, { x: 62 + k * 252, y: 712, w: 216, h: 40, name: sign(n), rows: 2, size: 23 }); put(e, { o: 0, y: 24 }); tw(e, { o: 1 }, m('six', -.9 + k * .16), .2); tw(e, { y: 0 }, m('six', -.9 + k * .16), .4, back); return e; });   // all six with their names: a look back at ch08
+    const wl = note2(p, `上一章：每個 node 自帶 ${PARAM_SRV.length} 個設定用的窗口`, 48, 580, CL.trim, { size: 26 }); popIn(wl, m('window', .2));
+    const gi = PARAM_SRV.indexOf('get_parameters'), gx = ws[gi].mouth[0], wire = path(p, `M804 ${tG.y + tG.h - 40}C740 ${tG.y + tG.h - 40} ${gx} 580 ${gx} ${ws[gi].top - 8}`, { stroke: SCREENS.str, 'stroke-width': 6 }, { d: 0 });
+    draw(wire, m('cmds', .3), .8); tw(ws[gi].lit, { o: 1 }, m('these', -.05), .3);                                            // 「param 指令就是去這些窗口問的」
+    const ask = note(p, 'param get 來這裡問', 660, 508, CL.trim, { size: 25 }); popIn(ask, m('these', .1));
+  }, { lead: false }],
+
+  ['set', '改一個值', (m, D) => {
+    const p = panel(0); plain(p);
+    const W = turtlesimWin(p, D, { x: 48, y: 76, size: 570 }); bolts(p, 622, 682, [380, 540]);
+    const B = tsBoard(p, D, { x: 930, y: 300, w: 500, size: 33 });
+    // param set, the node, the parameter, the new value (real)
+    const TS2 = C.tsSet, CMD = TS2[0], tS = term(p, TS2, { x: 680, y: 28, w: 890 }, { rows: 2, size: 31, title: 'ros2 param set' });
+    const upTo = str => CMD.indexOf(str) + str.length, tEnter = Math.max(m('v255', 1.05), m('now', .05));
+    // each word is typed as it is named: a hand-typed line, its length a function of the marks
+    const keysT = [[m('cmd', -.1), 2], [m('cmd', .8), upTo('param set ')], [m('a1', 0), upTo('param set ')], [m('a1', .5), upTo('/turtlesim ')], [m('a2', 0), upTo('/turtlesim ')], [m('a2', .6), upTo(RGB_NAMES[0] + ' ')], [m('a3', .1), upTo(RGB_NAMES[0] + ' ')], [m('a3', .5), CMD.length]];
+    const cur = put(mk('rect', { x: 0, y: -tS.size * .82, width: tS.size * .56, height: tS.size * 1.06, fill: '#ece6da' }, tS), { o: 0 });
+    clockRun(t => {
+      let k = t < keysT[0][0] ? 0 : keysT[0][1];
+      for (let i = 1; i < keysT.length; i++) if (t >= keysT[i - 1][0]) { const [a, x] = keysT[i - 1], [b, y] = keysT[i]; k = Math.floor(x + (y - x) * clamp01((t - a) / Math.max(.05, b - a))); }
+      const ent = t >= tEnter; tS.show(ent ? 2 : 0, ent ? 0 : k);
+      put(cur, { x: Math.round(tS.x + 14 + screensWidth(ent ? TS2[1] : CMD.slice(0, k), tS.size) + 3), y: Math.round(tS.y + 44 + ((ent ? 1 : 0) + .7) * tS.lineH), o: t % 1 < .55 ? .85 : 0 });
+    }, D, { tail: true }); fadeIn(tS, m('cmd', -.4));
+    const parts = [['/turtlesim', 'node 的名字', CL.file, m('a1', .5)], [RGB_NAMES[0], '參數的名字', '#7a9a3a', m('a2', .5)], [R_NEW, '新的值', CL.dashP, m('a3', .5)]];
+    parts.forEach(([str, words, c, t0]) => {
+      tw(termBox(tS, 0, CMD, str, { stroke: c }), { o: 1 }, t0, .3);
+      const [tx] = termAtStr(tS, 0, CMD, str), tg = note(p, words, 0, 28 + tS.h + 44, c, { point: 14, side: 'up', size: 27 }); put(tg, { x: Math.min(tx, 1560 - tg.w / 2) }); popIn(tg, t0 + .1);
+    });
+    // red to 255: the row, and at once the window's background (real colours)
+    tw(B.lit[0], { o: 1 }, m('red', .1), .3);                                                                                  // 「把紅色」
+    deliver(tile(p, R_NEW, { size: 32, color: CL.dashP }), D, m('red', .2), termAtStr(tS, 0, CMD, R_NEW), tEnter + .1, B.cell(0), { h: 40, fly: .7 });   // 「改成二五五」
+    B.val(0, tEnter, R_NEW); W.colour(tEnter + TURN / 2, SHOTS.r255);                                                         // 「視窗的背景馬上就變了」: as the row turns
+    const chip = (rgb, x, t) => { const g = G(p, { x, y: 708, o: 0 }); mk('rect', { x: 0, y: -26, width: 52, height: 52, rx: 8, fill: hex(rgb), stroke: CL.ts, 'stroke-width': 3 }, g); T(g, rgb.join(', '), { x: 64, y: 9, size: 27, weight: 700, fill: ROOMS.ink, font: MONO }); return fadeIn(g, t, .3); };
+    chip(RGB0, 48, .5); draw(path(p, 'M312 708H352M338 695L354 708L338 721', { stroke: ROOMS.dim, 'stroke-width': 5 }, { d: 0 }), m('bang', -.1), .3); chip(SHOTS.r255, 374, m('bang', .1));
+    const nw = note(p, '馬上變', 333, 124, '#a8359f', { size: 32 }); popIn(nw, Math.max(tEnter + .4, m('bang')));
+    [['不用改程式', 'norestart'], ['不用重開', 'noreopen']].forEach(([str, k], i) => popIn(note2(p, str, 1230, 440 + i * 80, CL.good, { size: 32 }), m(k, .1)));   // 「不用改程式，也不用重開」
+  }, { lead: false }],
+
+  ['refuse', '被拒絕', (m, D) => {
+    const p = panel(0); plain(p);
+    const W = turtlesimWin(p, D, { x: 48, y: 76, size: 300, rgb: SHOTS.r255 }); bolts(p, 352, 392, [130, 260]);
+    const B = tsBoard(p, D, { x: 566, y: 76, vals: [R_NEW, RGB0[1], RGB0[2]] });
+    [0, 1, 2].forEach(i => { tw(B.lit[i], { o: .8 }, m('every', i * .22), .15); gone(B.lit[i], m('every', .3 + i * .22), .3); });   // 「不是每個值都收」
+    // three tries, three refusals (real): out of range, the wrong type, a name nobody declared
+    const tries = [['range', 'no1', [['why1', `超出範圍（${R_MIN}～${R_MAX}）`]], C.tsSetRange, R_BAD[0]],
+      ['type', 'no2', [['need', '要整數'], ['gave', '，你給的是小數']], C.tsSetDouble, R_BAD[1]], ['typo', 'no3', [['undecl', '沒有宣告過這一格（少一個 n）']], C.tsSetTypo, TYPO]];
+    let ty = 28;
+    const terms = tries.map(([k, no, why, cap, str], i) => {
+      const TX = [cap[0], ...wrapWords([cap[1]], 56)], tp = term(p, TX, { x: 780, y: ty, w: 790 }, { rows: TX.length, size: 22, title: `ros2 param set（${i + 1}）` }); ty += tp.h + 14;
+      const tHit = m(no, .05), next = tries[i + 1];
+      termAt(tp, TX, [[m(k, -.3), 0, true], [tHit + .15, TX.length]], D, { cps: 48, until: next ? m(next[0], -.4) : Infinity }); fadeIn(tp, m(k, -.45));
+      // the tile tries the row, hits it and is thrown back: a high arc, a small bounce where it lands
+      const y1 = 424 + i * 92, [cx, cy] = i < 2 ? B.cell(0) : [566, 76 + B.h - 34], tl = tile(p, str, { size: 30 }), home = [60 + tl.w / 2, y1], hit = [cx - (i < 2 ? 10 : 0), cy + 24];
+      put(tl, { o: 0, s: .5 }); tw(tl, { o: 1, s: 1 }, m(k, .15), .35, back);
+      carry(tl, D, [[0, home], [tHit - .75, [home[0], home[1] + 8], .15], [tHit - .6, hit, .6, 60, slowIn], [tHit, [home[0], home[1]], .5, 70, fast], [tHit + .5, [home[0], home[1] - .01], .22, 12]]);
+      tw(tl, { s: .86 }, tHit - .06, .06); tw(tl, { s: 1 }, tHit, .3, back);
+      tl.refuse(tHit); B.nudge(tHit, 6);
+      if (i < 2) { tw(B.lit[0], { o: 1 }, tHit - .5, .3); gone(B.lit[0], tHit + .7); }
+      let nx = 60 + tl.w + 36;
+      const full = why.map(w => w[1]).join(''), nt = note2(p, full, nx, y1, CL.bad, { size: 27 }); popIn(nt, m(why[0][0]));
+      const f = 'Setting parameter failed'; tw(termBox(tp, TX.findIndex(l => l.includes(f)), TX.find(l => l.includes(f)), f, { stroke: '#ff8d7e' }), { o: 1 }, tHit + .35, .3);
+      if (i === 1) { const r1 = TX.findIndex(l => l.includes('{integer}')), r2 = TX.findIndex(l => l.includes('{double}')); const b1 = termBox(tp, r1, TX[r1], '{integer}', { stroke: '#82c4f5' }), b2 = termBox(tp, r2, TX[r2], '{double}'); tw(b1, { o: 1 }, m('need', .1), .3); tw(b2, { o: 1 }, m('gave', .1), .3); [b1, b2].forEach(e => gone(e, m('typo', -.1))); pulse(nt, m('gave', .2), 1.06); }   // 「這一格要整數，你給的是小數」
+      if (i === 2) { tw(termBox(tp, 0, TX[0], TYPO, { stroke: '#ff8d7e' }), { o: 1 }, m('undecl', -.1), .3); [0, 1, 2, 3].forEach(r => { tw(B.lit[r], { o: .8 }, m('undecl', .15 + r * .3), .15); gone(B.lit[r], m('undecl', .4 + r * .3), .25); }); }   // 「這一格沒有宣告過」: down the board's rows, and none is it
+      pulse(tl, m('reply', -.1 + i * .3), 1.1);
+      return { tp, TX };
+    });
+    // the reply line tells: read it every time
+    terms.forEach(({ tp, TX }, i) => { for (let r = 1; r < TX.length; r++) tw(tp.bar(r), { o: 1 }, m('see', -.1 + i * .22), .25); });
+    const rd = note(p, '每次改完，都看回覆這一行', 1175, ty + 26, ROOMS.ink, { point: 14, side: 'up', size: 30 }); popIn(rd, m('see', .1)); pulse(rd, m('rline', .3), 1.06);   // 「都要看回覆的那一行」
+  }, { lead: false }],
+
+  ['declare', '宣告參數', (m, D) => {
+    const p = panel(0); lobby(p);
+    // my_node04.py: declare, get, make the timer with it (the lines verbatim)
+    const rows = pick('my_node04', ['DEFAULT_PERIOD =', '⋮', "self.declare_parameter('period'", 'description=', "self.get_parameter('period')", '⋮', 'self.timer = self.create_timer']);
+    const cp = codeView(p, rows, { x: 30, y: 28, w: 1090, size: 26, title: 'my_node04.py', tint: CODE_TINT }); put(cp, { o: 0, y: -24 }); tw(cp, { o: 1, y: 0 }, m('how', .1), .45, out);
+    const R = { def: 0, decl: 2, desc: 3, get: 4, timer: 6 }, lit = (r, t0, t1) => { tw(cp.row(r).bar, { o: 1 }, t0, .3); if (t1 != null) tw(cp.row(r).bar, { o: 0 }, t1, .3); };
+    const rb = wearer(p, D, { x: 1350, s: 1.2, val: '' }); rb.board.named(0, m('pname', .1));
+    rb.hop(m('mine', -.1), 9).eyes(m('how', -.2), 0, .9).to(m('how'), { ...ROBOT_POSE.wear, head: 9 }, .4).face(m('how'), 'o').to(m('decl', -.1), 'wear', .4).face(m('decl', -.1), 'smile').eyes(m('decl'), -.8, -.5);   // 「怎麼多一格設定」: an empty row
+    const qm = robotSay(p, '?', { x: 1500, y: 230, to: [1430, 300], size: 44, o: 0 }); popIn(qm, m('how', .1)); gone(qm, m('decl', -.1));
+    lit(R.decl, m('decl'), m('getp', -.2)); lit(R.desc, m('decl', .1), m('getp', -.2));
+    // three steps under the code, each with its line: declared, read, used
+    const step = (k, x, w, head, t0, color) => { const g = G(p, { o: 0, y: 20 }); mk('rect', { x, y: 430, width: w, height: 200, rx: 16, fill: '#fffdf8', stroke: color, 'stroke-width': 4 }, g); tw(g, { o: 1 }, t0, .25); tw(g, { y: 0 }, t0, .4, back); const tg = stepTag(p, k, head, { x: x + 40, y: 430, color, size: 26 }); popIn(tg, t0 + .1); g.tg = tg; return g; };
+    const g1 = step(1, 40, 330, 'declare_parameter', m('decl2', -.4), TINT.dark), g2 = step(2, 420, 300, 'get_parameter', m('getp', .1), CL.file), g3 = step(3, 770, 300, 'create_timer', m('timer', .1), CL.dashP);
+    const w1 = G(p, { o: 0 }); T(w1, '多一格：', { x: 66, y: 512, size: 28, weight: 700, fill: ROOMS.dim }); T(w1, 'period', { x: 180, y: 512, size: 32, weight: 800, fill: ROOMS.ink, font: MONO }); fadeIn(w1, m('pname'));   // 「名字叫 period」
+    const nameBox = cp.box(R.decl, "'period'"); tw(nameBox, { o: 1 }, m('pname', -.2), .3); tw(rb.board.lit[0], { o: 1 }, m('pname', .1), .3); gone(rb.board.lit[0], m('def', .1));
+    const d1 = G(p, { o: 0 }); T(d1, '預設值：', { x: 66, y: 580, size: 28, weight: 700, fill: ROOMS.dim }); T(d1, `${V_DEF} 秒`, { x: 180, y: 580, size: 32, weight: 800, fill: ROOMS.ink, font: MONO }); fadeIn(d1, m('three', -.1));   // 「預設值是三秒」
+    tw(cp.box(R.decl, 'DEFAULT_PERIOD'), { o: 1 }, m('def', -.1), .3); lit(R.def, m('def', -.1), m('getp', -.2));
+    const cell = rb.cell(), tWrite = m('three', .5);
+    deliver(tile(p, V_DEF, { size: 30 }), D, m('def', .05), [300, cp.row(0).top + 22], tWrite, cell, { h: 60, fly: .75 }); rb.board.val(0, tWrite - .05, V_DEF);
+    rb.eyes(m('three', -.1), -.6, -.6).eyes(tWrite, 0, .9).hop(tWrite + .1, 7).eyes(m('val', .7), -.9, .3);
+    // get: the value read off the board; the timer made with it
+    lit(R.get, m('getp', -.1), m('timer', -.2)); fadeIn(T(p, '讀出來：', { x: 446, y: 550, size: 28, weight: 700, fill: ROOMS.dim }), m('val', .25));
+    const out1 = tile(p, V_DEF, { size: 34, x: cell[0], y: cell[1] }); put(out1, { o: 0, s: .7 }); tw(out1, { o: 1, s: 1 }, m('val', .2), .25); carry(out1, D, [[0, cell], [m('val', .4), [640, 540], .75, 70]]);   // 「把值讀出來」
+    lit(R.timer, m('timer', -.1));
+    const ck = roomsClock(g3, { x: 850, y: 545, s: 1.1 }), tRun = m('mkt', .75); clockRun(t => ring(ck, t, [[tRun, P_DEF]]), D, { tail: true });   // 「拿它去建 timer」
+    const out2 = tile(p, V_DEF, { size: 34 }); put(out2, { o: 0 }); tw(out2, { o: 1 }, m('mkt', -.1), .1); carry(out2, D, [[0, [640, 540]], [m('mkt', 0), [850, 545], .6, 60]]); tw(out2, { s: .4, o: 0 }, m('mkt', .5), .2);
+    fadeIn(T(g3, `每 ${P_DEF} 秒`, { x: 925, y: 556, size: 32, weight: 800, fill: CL.dashP }), tRun);
+    [[376, 414], [726, 764]].forEach(([a, b], i) => draw(path(p, `M${a} 530H${b}M${b - 12} 518L${b} 530L${b - 12} 542`, { stroke: ROOMS.dim, 'stroke-width': 6 }, { d: 0 }), i ? m('timer', .1) : m('getp', .1), .35));
+    // first declared, then used; the other way round is no use
+    const ord = note(p, '先宣告，再使用', 555, 676, ROOMS.ink, { size: 32 }); popIn(ord, m('order', .1)); lit(R.decl, m('order', -.05)); lit(R.get, m('use', -.05));
+    pulse(g1.tg, m('order', .1), 1.12); pulse(g2.tg, m('use', .1), 1.12);                                                        // 「先宣告、再使用」
+    rb.face(m('order', .1), 'happy').to(m('rev', .1), { ...ROBOT_POSE.wear, head: -9 }, .25).to(m('rev', .5), { ...ROBOT_POSE.wear, head: 9 }, .3).to(m('rev', .95), 'wear', .3).face(m('rev'), 'flat').live(D);   // 「順序不能反過來」: it shakes its head
+  }, { lead: false }],
+
+  ['start', '啟動時給值', (m, D) => {
+    const p = panel(0); lobby(p);
+    const rb = wearer(p, D, { x: 210, s: 1.15 });
+    // nothing added: the default (real)
+    const T1 = RUN_DEFAULT.map(shortTs), t1 = term(p, T1, { x: 30, y: 28, w: 740 }, { rows: 4, size: 24, title: '什麼都不加' });
+    const s1 = m('dflt', -.1), s2 = m('each1', .1), rate = 3;
+    termAt(t1, T1, [[m('d3', -.6), 0, true], ...[1, 2, 3].map(k => [s1 + k * P_DEF / rate, k + 1])], D, { cps: 40, until: m('p1', -.3) }); fadeIn(t1, .3);
+    rb.hop(.45, 9).eyes(m('d3', -.5), .3, -.9).eyes(s1, .9, .1); tw(rb.board.lit[0], { o: 1 }, m('dflt'), .3); gone(rb.board.lit[0], m('three', .6));   // 「就用預設值」
+    [1, 2, 3].forEach(k => { rb.flash(s1 + k - .25); rb.hop(s1 + k - .1, 6, .25); });
+    printStrip(p, D, { x: 420, y: 410, w: 1140, per: P_DEF, t0: s1, rate, label: `預設值：${every(P_DEF)}` });               // 「每三秒印一次」
+    // -p period:=1, for this start only (real): closed, and started again with it
+    const T2 = [...wrapWords([RUN_P1[0]], 44), ...RUN_P1.slice(1).map(shortTs)], t2 = term(p, T2, { x: 830, y: 28, w: 740 }, { rows: 5, size: 24, title: '後面加上 -p' }), tOn = m('eq', .25);
+    termAt(t2, T2, [[m('p1', -.2), 0, true], [m('ra', -.2), 1, true], ...[1, 2, 3, 4, 5].map(k => [s2 + k * P_1 / rate, k + 2])], D, { cps: 40 }); fadeIn(t2, m('p1', -.4));
+    ['--ros-args', '-p', `period:=${V_P1}`].forEach((str, i) => { const r = T2.findIndex(l => l.includes(str)), b = termBox(t2, r, T2[r], str, { stroke: i === 2 ? SCREENS.str : '#82c4f5' }); tw(b, { o: 1 }, m(['ra', 'dp', 'pe'][i], .3), .25); gone(b, s2 + .75, .15); });
+    rb.sleep(m('p1', -.3), tOn); rb.takeOff(m('p1', -.2)); rb.board.val(0, m('p1', .3), ''); rb.hang(tOn - .05); rb.board.val(0, tOn + .45, V_P1);   // closed: its board gone; started again: a new one
+    deliver(tile(p, V_P1, { head: 'period', size: 30, color: CL.dashP }), D, m('eq', -.4), [1010, 230], tOn + .5, rb.cell(), { h: 60, fly: .7 });                        // 「period 冒號等於一」
+    const S2 = printStrip(p, D, { x: 420, y: 590, w: 1140, per: P_1, t0: s2, rate, label: `-p period:=${V_P1}：${every(P_1)}`, color: CL.dashP, o: 0 }); fadeIn(S2, m('eq', .2));   // 「就變成每一秒印一次」
+    for (let k = 1; k <= 9; k++) rb.flash(s2 + k / rate - .1);
+    fastBadge(p, [[s1, s1 + 3], [s2, s2 + 3]], rate);
+    rb.eyes(s2, .9, .5).face(m('one', .3), 'happy').hop(m('same', .2), 8).live(D);
+    const same = note(p, 'my_node04.py 一個字都沒改', 1230, 712, CL.good, { size: 30 }); popIn(same, m('same', .1));            // 「程式一個字都沒改」
+  }, { lead: false }],
+
+  ['q1', '小測驗', (m, D) => {
+    const p = panel(0); lobby(p);
+    const TQ = [RUN_P1[0], C.runAgain[0]], T1 = wrapWords([TQ[0]], 44), T2 = [TQ[1]];
+    const a = term(p, T1, { x: 40, y: 40, w: 770 }, { rows: 2, size: 26, title: '第一次' }), b = term(p, T2, { x: 40, y: 190, w: 770 }, { rows: 1, size: 26, title: '再開一次：什麼都不加' }), ph = m('off', -.1);
+    fadeIn(a, .2); a.show(2); tw(a, { o: .55 }, ph, .4); termAt(b, T2, [[m('re', .1), 0, true]], D, { cps: 30 }); fadeIn(b, m('re', -.2));
+    const rb = wearer(p, D, { x: 425, s: 1.1, val: V_P1 }); rb.sleep(ph, m('re', .7)); rb.takeOff(ph + .1); rb.board.val(0, ph + .6, '?'); rb.hang(m('re', .6));   // 「關掉之後，什麼都不加再開一次」
+    rb.face(m('re', .9), 'o').to(m('ask', .1), { ...ROBOT_POSE.wear, head: 9 }, .4).live(D);
+    const ans = tile(p, V_DEF, { x: rb.cell()[0], y: rb.cell()[1], size: 32, color: CL.good });
+    S.q1 = { rb, ans, a, b };
+  }, { lead: false, ask: done => quiz(Q_CARD, [Q1], done) }],
+
+  ['live', '執行中改', (m, D) => {
+    const p = panel(0); lobby(p);
+    // the order of the real program: the check's two questions, the bar, the value on the board, the old timer off, the new one on
+    const t1 = m('num', .45), t2 = Math.max(m('pos', .55), t1 + .5), tBar = Math.max(m('ok', .1), t2 + .3), tWrite = Math.max(m('write', .75), tBar + 1), tOff = Math.max(m('off', .1), tWrite + .7), tNew = Math.max(m('new', .4), tOff + .9);
+    const V = liveScene(p, D, { tOff, tNew }), rb = V.rb;
+    // another terminal: set period 0.5 (real)
+    const tC = term(p, C.paramSet, { x: 30, y: 28, w: 760 }, { rows: 2, size: 27, title: '另一個終端機' });
+    termAt(tC, C.paramSet, [[m('set', .1), 0, true], [tNew + .3, 2]], D, { cps: 28 }); fadeIn(tC, m('set', -.3));
+    rb.eyes(.3, .8, -.8).hop(m('also', .1), 7).eyes(m('set'), -.7, -.8).eyes(m('half', .3), -.9, .2);
+    const tl = tile(p, V_SET, { head: 'period', size: 34, color: CL.dashP }), Y = 560; put(tl, { o: 0, s: .5 }); tw(tl, { o: 1, s: 1 }, m('half', -.2), .35, back);
+    carry(tl, D, [[0, [150, 190]], [m('half', .3), [150, Y], .6, 0, q => q * q], [m('half', .9), [150, Y - .01], .2, 14], [m('check', -.35), [252, Y], .5], [tBar + .3, [480, Y], .4], [tBar + .7, V.rb.cell(), Math.max(.2, tWrite - tBar - .7), 50]]);   // it comes down, bounces, and goes up to the bar
+    tw(tl, { s: .72 }, tWrite - .25, .25); gone(tl, tWrite, .12);
+    V.gate.lamp(0, t1, true).lamp(1, t2, true).open(tBar);                                                                   // 「是數字嗎？大於零嗎？合格」
+    [['check', .1], ['num', -.1], ['pos', -.1]].forEach(([k, d]) => pulse(tl, m(k, d), 1.06));
+    rb.board.val(0, tWrite, V_SET); tw(rb.board.lit[0], { o: 1 }, tWrite - .1, .3); gone(rb.board.lit[0], m('swap', .2)); rb.eyes(tWrite - .4, 0, .9).hop(tWrite + .15, 7);   // 「才把值寫上設定板」
+    // the old timer off, the new one on
+    const fresh = V.swap(); S.live = { lamps: V.gate.lamps, arm: V.gate.arm, old: V.clock.ck, x: CLOCK_X, fresh, to: V_SET, value: () => rb.board.rows[0].vt.textContent };   // the state the beat shows
+    rb.eyes(m('swap', -.1), .9, .1).to(tOff - .3, { ...ROBOT_POSE.wear, R: [86, 92] }, .35).to(tNew + .2, 'wear', .4).face(m('fast', .3), 'happy').live(D);   // 「拆掉舊的 timer，換上新的」
+    const ap = note(p, 'apply_params：換 timer', 1330, 370, TINT.dark, { point: 14, size: 26 }); popIn(ap, m('swap', .05));
+    for (let r = 1; r < 5; r++) { const x = V.at.filter(q => q > tNew)[r - 1]; if (x < D - .5) tw(V.term.bar(4), { o: .8 }, x, .05), tw(V.term.bar(4), { o: 0 }, x + .1, .3); }                   // 「印的速度馬上變快」: each new line lights as it lands
+  }, { lead: false }],
+
+  ['minus', '設成負一', (m, D) => {
+    const p = panel(0); lobby(p);
+    const tRef = m('why', -.25), V = liveScene(p, D, { after: true, tRef }), rb = V.rb;
+    const tC = term(p, C.setNeg, { x: 30, y: 28, w: 760 }, { rows: 2, size: 27, title: '另一個終端機' });
+    termAt(tC, C.setNeg, [[.05, 0, true], [tRef, 2]], D, { cps: 40 }); fadeIn(tC, .05);
+    const Y = 560, tl = tile(p, V_NEG, { head: 'period', size: 34, color: CL.dashP }), hit = m('block', .15); put(tl, { o: 0, s: .5 }); tw(tl, { o: 1, s: 1 }, m('neg', -.1), .3, back);
+    carry(tl, D, [[0, [150, 190]], [m('neg', .3), [150, Y], .5, 0, q => q * q], [m('neg', .8), [150, Y - .01], .2, 12], [m('stop', -.3), [225, Y], .4], [hit - .3, [215, Y], .12], [hit - .18, [270, Y], .18, 0, slowIn], [hit, [216, Y], .35, 26, fast], [hit + .35, [216, Y - .01], .2, 8]]);
+    V.gate.lamp(0, m('stop', .2), true).lamp(1, Math.min(hit - .25, m('stop', .7)), false).bump(hit); tl.refuse(hit);          // 「檢查這一關就擋下來」
+    tw(termBox(tC, 1, C.setNeg[1], NEG_WHY, { stroke: '#ff8d7e' }), { o: 1 }, m('must', -.4), .3);                           // 「回覆寫著原因」
+    const wy = note(p, 'period 必須是大於 0 的數字', 440, 28 + tC.h + 32, CL.bad, { point: 12, side: 'up', size: 26 }); popIn(wy, m('must', .1)); pulse(wy, m('gt', .2), 1.06);
+    rb.eyes(m('neg'), -.9, .1).face(hit, 'o').eyes(tRef, -.8, -.8).face(m('keep'), 'smile').eyes(m('keep', .1), 0, .9).eyes(m('goon', .1), .8, -.6).face(m('goon', .6), 'happy').live(D);
+    tw(rb.board.lit[0], { o: 1 }, m('keep', .1), .3);                                                                         // 「設定板上的值沒有變」
+    const kp = note(p, '值沒有變', 960, 738, CL.good, { point: 12, side: 'up', size: 27 }); popIn(kp, m('nochg', -.1));
+    const go = note(p, '照原來的速度繼續印', 1330, 370, CL.good, { point: 14, size: 26 }); popIn(go, m('goon', .3));             // 「照原來的速度繼續印」
+    V.at.filter(x => x > m('goon') && x < D - .5).forEach(x => { tw(V.term.bar(4), { o: .8 }, x, .05); tw(V.term.bar(4), { o: 0 }, x + .1, .3); });
+  }, { lead: false }],
+
+  ['yaml', 'YAML 檔', (m, D) => {
+    const p = panel(0); plain(p);
+    // green.yaml: the node's name, ros__parameters, the parameters (real)
+    const F = GREEN.rows, cp = codeView(p, F, { x: 30, y: 28, w: 560, size: 32, title: 'green.yaml', tint: '#82c4f5' }); put(cp, { o: 0, y: 24 }); tw(cp, { o: 1 }, m('file0', -.2), .3); tw(cp, { y: 0 }, m('file0', -.2), .45, back);
+    // one by one, slowly; then all of them into one file
+    GREEN.vals.forEach(([n, v], i) => {
+      const e = tile(p, `${n}: ${v}`, { size: 32, color: CL.good }), from = [310, 140 + i * 100], t0 = [m('many', -.3), m('slow', -.05), m('slow', .6)][i];
+      put(e, { o: 0, s: .6 }); tw(e, { o: 1, s: 1 }, t0, .35, back); carry(e, D, [[0, from], [m('canf', .3 + i * .08), [30 + 18 + e.w / 2 + 34, cp.row(2 + i).y - 10], .5, 20]]); gone(e, m('file0', -.1), .25);   // 「一個一個打太慢，可以寫成一個檔」
+    });
+    const labs = [['node 的名字', 0, 0, m('l1', .1), CL.ts, 'l1n'], ['固定寫這個（兩條底線）', 1, 1, m('l2', .1), CL.dashP, 'l2n'], ['參數：值', 2, 4, m('l3', .1), CL.good, 'l3n']];
+    labs.forEach(([words, r0, r1, t0, c, say], i) => {
+      for (let r = r0; r <= r1; r++) { tw(cp.row(r).bar, { o: 1 }, t0 + (r - r0) * .12, .3); tw(cp.row(r).bar, { o: 0 }, i < 2 ? labs[i + 1][3] - .2 : m('file', -.2), .3); }
+      const y = (cp.row(r0).top + cp.row(r1).top + cp.lineH) / 2, tg = stepTag(p, i + 1, words, { x: 640, y, color: c, size: 24 }); popIn(tg, t0); pulse(tg, m(say, .1), 1.05);
+      if (r1 > r0) draw(path(p, `M600 ${cp.row(r0).top + 6}V${cp.row(r1).top + cp.lineH - 6}`, { stroke: c, 'stroke-width': 6 }, { d: 0 }), t0, .4);
+    });
+    const cw = screensWidth('_', cp.size), ux = cp.x + 18 + screensWidth(F[1].slice(0, F[1].indexOf('__')), cp.size), uy = cp.row(1).y + .21 * cp.size, two = G(p, { o: 0 }); tw(two, { o: 1 }, m('two'), .3);
+    [0, 1].forEach(k => path(two, `M${ux + k * cw + 3} ${uy}h${cw - 6}`, { stroke: SCREENS.str, 'stroke-width': 5, 'stroke-linecap': 'butt' }));   // the two underscores, bright, a gap between them
+    // the same word large under the file, its two underscores apart
+    const [ua, ub] = F[1].trim().split('__'), US = 54, UW = screensWidth('_', US), zoom = G(p, { x: 310, y: 420, o: 0 }), zx = -(ua.length + 2 + ub.length) * UW / 2;
+    mk('rect', { x: -280, y: -66, width: 560, height: 112, rx: 12, fill: SCREENS.slate, stroke: SCREENS.str, 'stroke-width': 4 }, zoom);
+    T(zoom, ua, { x: zx, y: 8, size: US, weight: 500, fill: SCREENS.ink, font: MONO }); T(zoom, ub, { x: zx + (ua.length + 2) * UW, y: 8, size: US, weight: 500, fill: SCREENS.ink, font: MONO });
+    [0, 1].forEach(k => { const e = G(zoom, { x: zx + (ua.length + k + .5) * UW, y: 18.5, o: 1 }); mk('rect', { x: -UW / 2 + 5, y: -4.5, width: UW - 10, height: 9, fill: SCREENS.str }, e); pulse(e, m('two', .55 + k * .35), 1.5); });
+    const zl = note(zoom, '2 條底線', zx + (ua.length + 1) * UW, 90, CL.dashP, { point: 18, side: 'up', size: 30 }); popIn(zl, m('two', .4));                 // 「中間有兩條底線」
+    put(zoom, { y: 360, s: .6 }); tw(zoom, { o: 1 }, m('l2n', .1), .2); tw(zoom, { y: 420, s: 1 }, m('l2n', .1), .45, back); gone(zoom, m('file', -.2));
+    // --params-file at start: the whole board filled at once
+    const TF = [C.tsRunGreen[0]], tF = term(p, TF, { x: 30, y: 640, w: 1090 }, { rows: 1, size: 27, title: '啟動的時候指定這個檔' });
+    termAt(tF, TF, [[m('file', -.1), 0, true]], D, { cps: 44 }); fadeIn(tF, m('file', -.3)); tw(termBox(tF, 0, TF[0], '--params-file'), { o: 1 }, m('pfile', .5), .3);
+    tw(cp.row(0).bar, { o: .7 }, m('this', .1), .3); for (let r = 1; r < 5; r++) tw(cp.row(r).bar, { o: .7 }, m('this', .1 + r * .06), .3);                                    // 「指定這個檔」
+    const ghost = put(mk('rect', { x: 1142, y: 36, width: 416, height: 448, rx: 10, fill: 'none', stroke: CL.greyDk, 'stroke-width': 4, 'stroke-dasharray': '12 10' }, p), { o: 0 }); tw(ghost, { o: .6 }, m('l1', -.2), .4);
+    const gl = T(p, 'turtlesim 還沒開', { x: 1350, y: 270, size: 28, weight: 700, fill: CL.greyDk, anchor: 'middle' }); fadeIn(gl, m('l1', -.2));
+    const tO = m('load', -.35), tFill = m('once', .1), tWin = tFill + .55;   // the board, then its three values, then the window
+    const gs = T(p, 'turtlesim 啟動中', { x: 1350, y: 270, size: 28, weight: 700, fill: CL.greyDk, anchor: 'middle' }); tw(gl, { o: 0 }, tO, .2); fadeIn(gs, tO + .15); [ghost, gs].forEach(e => tw(e, { o: 0 }, tWin, .2));
+    const W = turtlesimWin(p, D, { x: 1150, y: 76, size: 400, rgb: SHOTS.green, shell: '#c49a55', o: 0 }); tw(W, { o: 1 }, tWin, .3);                                           // it opens green: the file is read at the start
+    const bl = G(p, { o: 0 }); bolts(bl, 1000, 1146, [430]); const B = tsBoard(p, D, { x: 810, y: 330, w: 380, size: 26, vals: ['', '', ''], more: false, o: 0 }); tw(B, { o: 1 }, tO, .25); tw(B, { y: 330 }, tO, 0); tw(bl, { o: 1 }, tWin + .1, .3);
+    GREEN.vals.forEach(([n, v], i) => { const e = tile(p, v, { size: 28, color: CL.good }); deliver(e, D, m('load', -.1), [470, cp.row(2 + i).top + 22], tFill, B.cell(i), { h: 40, fly: .65 }); B.val(i, tFill - .05, v); tw(B.lit[i], { o: 1 }, tFill + .1, .3); });   // all three together
+    const all = note(p, '一次填好', 480, 420, CL.good, { point: 14, side: 'right', size: 32 }); popIn(all, m('once', .3));     // 「整塊設定板一次填好」
+  }, { lead: false }],
+
+  ['both', '檔案和 -p', (m, D) => {
+    const p = panel(0); lobby(p);
+    // the question: the file says 0.8, the command 0.4
+    const Q = G(p), h1 = `my_params.yaml`, b1 = `period: ${V_FILE}`, b2 = `period:=${V_P}`, tGo = Math.max(m('cover', .95), m('pf', -1.5)), tCut = m('pf', -.3);   // it walks to where the first run is shown; at tCut that scene takes over, the robot standing in the same place
+    const qf = G(Q, { x: 440, y: 330, s: 1.35 }), qp = G(Q, { x: 1160, y: 330, s: 1.35 }), cf = source(qf, h1, b1, CL.file, { o: 1 }), cd = source(qp, '-p', b2, CL.dashP, { o: 1 }); popIn2(qf, m('f8', -.5), 1.35); popIn2(qp, m('cmd', .2), 1.35);   // 「檔案寫零點八，指令又給零點四」
+    pulse(cf, m('f8', .25), 1.07); pulse(cd, m('p4', .2), 1.07);
+    const qr = wearer(Q, D, { x: 800, s: 1.15, val: '?' }); qr.walk(tGo, 600, 260); qr.eyes(m('f8', -.5), -1, -.3).eyes(m('cmd', .2), 1, -.3).face(m('who', -.1), 'o').to(m('who'), { ...ROBOT_POSE.wear, head: -9 }, .3).to(m('who', .6), { ...ROBOT_POSE.wear, head: 9 }, .4).eyes(m('later', -.2), 0, -1).to(m('later'), 'wear', .4).face(m('cover', .2), 'smile').live(D);   // 「聽誰的」
+    const rule = note(p, '看順序：後面的蓋掉前面的', 800, 90, ROOMS.ink, { size: 40 }); popIn(rule, m('later', .1)); gone(rule, tGo + .1);
+    popIn(note(p, '看順序：後面的蓋掉前面的', 800, 742, ROOMS.ink, { size: 32 }), m('pf', -.1));
+    // later covers earlier: the two cards show it, one going over the other
+    tw(qf, { x: 390, y: 350 }, m('cover', -.1), .4, io); tw(qp, { x: 430 }, m('cover', 0), .65, io); tw(qp, { y: 200 }, m('cover', 0), .35, out); tw(qp, { y: 274 }, m('cover', .4), .3, slowIn);                                   // 「後面的蓋掉前面的」
+    [qf, qp].forEach(e => { gone(e, tGo, .3); }); tw(Q, { o: 0 }, tCut, .02);
+    // both orders, the later one on top (real)
+    [[C.runFileP, 30, 'pf', [[h1, b1, CL.file, 'pf'], ['-p', b2, CL.dashP, 'pfp']], V_P, P_FP, 'res1'], [C.runPFile, 830, 'fp', [['-p', b2, CL.dashP, 'fpp'], [h1, b1, CL.file, 'fpf']], V_FILE, P_PF, 'res2']].forEach(([cap, x, k, order, v, per, res]) => {
+      const g = G(p, { o: 0 }), gR = G(p, { o: 0 }); tw(g, { o: 1 }, m(k, -.35), .25); if (k === 'pf') tw(gR, { o: 1 }, tCut, .02); else tw(gR, { o: 1 }, m(k, -.35), .25);
+      const TX = [...wrapWords([cap[0]], 46), shortTs(cap[1])], tp = term(g, TX, { x, y: 28, w: 740 }, { rows: TX.length, size: 25, title: k === 'pf' ? '先檔案、再 -p' : '先 -p、再檔案', o: 1 });
+      const tR = m(res, .1), tC = order.map(o => m(o[3], .15));
+      termAt(tp, TX, [[m(k, -.3), 0, true], [m(k, .25), 1, true], [tR, TX.length]], D, { cps: 70, until: k === 'pf' ? m('fp', -.3) : Infinity });
+      const rb = wearer(gR, D, { x: x + 570, s: 1.15, val: k === 'pf' ? '?' : '' }); if (k === 'pf') rb.board.val(0, tCut + .1, '');
+      order.forEach(([hd, bd, c], i) => {
+        const str = hd === '-p' ? `-p ${b2}` : '--params-file ~/my_params.yaml', r = TX.findIndex(l => l.includes(str)); tw(termBox(tp, r, TX[r], str, { stroke: hd === '-p' ? '#f0b04a' : '#7cc3df' }), { o: 1 }, Math.max(tC[i], m(k, .9)), .3);
+        // dropped on the pile in the command's order; the board takes the value of the one on top
+        const e = source(g, hd, bd, c, { x: x + 190 + i * 40, w: 280 }), y1 = 560 - i * 78; put(e, { o: 0, y: y1 - 150 }); tw(e, { o: 1 }, tC[i], .15); tw(e, { y: y1 }, tC[i], .4, slowIn); tw(e, { y: y1 - 7 }, tC[i] + .4, .1, out); tw(e, { y: y1 }, tC[i] + .5, .12, slowIn);
+        const no = G(g, { x: x + 190 + i * 40 - 140, y: y1 - 56, o: 0 }); mk('circle', { r: 21, fill: c, stroke: '#fff', 'stroke-width': 3 }, no); T(no, String(i + 1), { y: 9, size: 25, weight: 800, fill: '#fff', anchor: 'middle' }); popIn(no, tC[i] + .45, .3);
+        rb.board.val(0, tC[i] + .5, bd.split(/:=?\s*/)[1]); rb.hop(tC[i] + .42, 5, .25);
+      });
+      rb.eyes(tC[0] - .1, -.9, .1).eyes(tC[1] + .6, 0, .9).face(tR + .2, 'happy').live(D);
+      const row = TX.length - 1; tw(termBox(tp, row, TX[row], `@${per.toFixed(2)} sec`), { o: 1 }, tR + .2, .3); tw(rb.board.lit[0], { o: 1 }, tR + .1, .3);   // 「結果是…」
+    });
+  }, { lead: false }],
+
+  ['quiet', '安靜地沒作用', (m, D) => {
+    const p = panel(0); plain(p);
+    // wrong_name.yaml: one underscore too many in the node's name (real)
+    const cp = codeView(p, WRONG.rows, { x: 30, y: 28, w: 480, size: 28, title: 'wrong_name.yaml', tint: '#82c4f5' }); put(cp, { o: 0, y: 16 }); tw(cp, { o: 1, y: 0 }, .05, .5, out);   // 「是檔案寫了」
+    [2, 3, 4].forEach((r, i) => { tw(cp.row(r).bar, { o: .8 }, m('wr', .2 + i * .2), .3); tw(cp.row(r).bar, { o: 0 }, m('noeff', .9), .5); });
+    const W = turtlesimWin(p, D, { x: 600, y: 76, size: 380, o: 0 }), bl = G(p, { o: 0 }); bolts(bl, 984, 1040, [130, 260]);
+    const B = tsBoard(p, D, { x: 1240, y: 76, w: 400, size: 27, more: false, vals: ['', '', ''], o: 0 });
+    const off = G(p, { o: 0 }); mk('rect', { x: 592, y: 36, width: 396, height: 428, rx: 10, fill: 'none', stroke: CL.greyDk, 'stroke-width': 4, 'stroke-dasharray': '12 10', opacity: .7 }, off); mk('rect', { x: 1040, y: 76, width: 400, height: B.h, rx: 12, fill: 'none', stroke: CL.greyDk, 'stroke-width': 4, 'stroke-dasharray': '12 10', opacity: .7 }, off);
+    T(off, '設定板', { x: 1240, y: 76 + B.h / 2 + 9, size: 26, weight: 700, fill: CL.greyDk, anchor: 'middle' }); const [oNo, oGo] = ['turtlesim 還沒開', 'turtlesim 啟動中'].map((w, i) => put(T(off, w, { x: 790, y: 260, size: 28, weight: 700, fill: CL.greyDk, anchor: 'middle' }), { o: 1 - i }));
+    const tOpen = m('still', -.1), tRun = m('silent', .6); tw(oNo, { o: 0 }, tRun, .2); tw(oGo, { o: 1 }, tRun + .15, .3); tw(off, { o: 1 }, m('noeff', -.1), .5); tw(off, { o: 0 }, tOpen, .3);   // tRun: the command is in, its log comes
+    tw(cp.row(0).bar, { o: 1 }, m('wrong', .1), .4); tw(cp.box(0, WRONG.node, { stroke: '#ff8d7e' }), { o: 1 }, m('bad', -.1), .3);           // 「第一層的名字打錯」
+    const right = note(p, `多了一條底線，應該是 ${GREEN.node}`, 270, 28 + cp.h + 38, CL.bad, { size: 26, point: 12, side: 'up' }); fadeIn(right, m('extra', .1), .4);   // 「多了一條底線」
+    // mail to a node that does not exist: it drifts in where nobody lives, and stays there
+    const house = G(p, { o: 0 }), HX = 400; mk('rect', { x: HX - 120, y: 450, width: 240, height: 240, rx: 14, fill: 'none', stroke: CL.greyDk, 'stroke-width': 5, 'stroke-dasharray': '14 11' }, house);
+    T(house, WRONG.node, { x: HX, y: 434, size: 27, weight: 700, fill: CL.greyDk, anchor: 'middle', font: MONO }); const none = T(p, '沒有這個 node', { x: HX, y: 500, size: 27, weight: 700, fill: CL.greyDk, anchor: 'middle', o: 0 });
+    tw(house, { o: 1 }, m('nobody', .1), .5); fadeIn(none, m('nosuch', .1), .5);
+    const mail = G(p, { x: 140, y: 420, o: 0 }); mk('rect', { x: -100, y: -62, width: 200, height: 124, rx: 8, fill: '#fffdf8', stroke: CL.file, 'stroke-width': 5 }, mail); path(mail, 'M-98 -60L0 8L98 -60', { stroke: CL.file, 'stroke-width': 5 });
+    T(mail, WRONG.node, { y: 44, size: 24, weight: 700, fill: ROOMS.ink, anchor: 'middle', font: MONO });
+    tw(mail, { o: 1 }, m('nobody', -.2), .4); carry(mail, D, [[0, [140, 440]], [m('nobody', -.2), [140, 540], .7, 0, fast], [m('nobody', .6), [HX, 604], 1.1, 24, soft]]);   // 「寄給一個不存在的 node」
+    // it starts all the same, with no error, on the defaults (real)
+    const TR = C.tsRunWrong.slice(0, 3).flatMap(l => wrapWords([shortTs(l)], 66)), tR = term(p, TR, { x: 580, y: 500, w: 990 }, { rows: TR.length, size: 24, title: 'turtlesim 的終端機' });
+    termAt(tR, TR, [[m('silent', -1.35), 0, true], [m('silent', -.05), 1, true], [tRun, TR.length]], D, { cps: 70 }); fadeIn(tR, m('silent', -1.55), .4);
+    tw(W, { o: 1 }, tOpen, .5); tw(bl, { o: 1 }, tOpen + .15, .4); tw(B, { o: 1 }, tOpen + .15, .4);                                                     // 「node 照樣啟動」
+    const ne = note(p, '沒有錯誤訊息', 1300, 456, ROOMS.dim, { size: 30, point: 14 }); fadeIn(ne, tRun + .2, .35);        // 「沒有錯誤訊息」
+    RGB0.forEach((v, i) => { B.val(i, tOpen + .4, v); tw(B.lit[i], { o: 1 }, m('default', i * .12), .4); gone(B.lit[i], m('verify', .1)); });
+    const df = note(p, '全是預設值，背景還是藍的', 1240, 76 + B.h + 36, CL.ts, { point: 14, side: 'up', size: 26 }); fadeIn(df, m('default', .3), .4); gone(df, m('verify', .1));   // 「用的是預設值」
+    // so look once: param get (real)
+    [tR, ne].forEach(e => gone(e, m('verify', -.1), .35));
+    const tG = term(p, C.tsGetGWrong, { x: 580, y: 500, w: 990 }, { rows: 2, size: 34, title: '啟動之後查一次' }), tAns = m('pget', .75);
+    termAt(tG, C.tsGetGWrong, [[m('verify', .6), 0, true], [tAns, 2]], D, { cps: 32 }); fadeIn(tG, m('verify', .2), .4);
+    tw(termBox(tG, 1, C.tsGetGWrong[1], valOf(C.tsGetGWrong), { stroke: '#ff8d7e' }), { o: 1 }, tAns + .1, .3); tw(B.lit[1], { o: 1 }, tAns + .1, .3); tw(cp.box(3, WRONG.vals[1][1]), { o: 1 }, tAns + .2, .3);
+    const vs = note(p, `檔案寫 ${WRONG.vals[1][1]}，實際是 ${valOf(C.tsGetGWrong)}`, 1075, 500 + tG.h + 36, CL.bad, { point: 14, side: 'up', size: 28 }); fadeIn(vs, tAns + .3, .4);   // 「用 param get 查一次」
+  }, { lead: false }],
+
+  ['q2', '小測驗', (m, D) => {
+    const p = panel(0); plain(p);
+    const cp = codeView(p, WRONG.rows, { x: 40, y: 36, w: 560, size: 32, title: '你的 YAML 檔', tint: '#82c4f5' }); put(cp, { o: 0, y: 16 }); tw(cp, { o: 1, y: 0 }, .05, .5, out);
+    tw(cp.row(3).bar, { o: .8 }, m('green', -.2), .3); tw(cp.row(3).bar, { o: 0 }, m('run', .2), .4);                      // 「把背景改成綠色」
+    const W = turtlesimWin(p, D, { x: 48, y: 416, size: 320, o: 0 }); tw(W, { o: 1 }, m('run', .1), .4);
+    const nb = note2(p, '背景還是藍的', 410, 540, CL.ts, { size: 28 }), nt = note2(p, '沒有錯誤訊息', 410, 610, ROOMS.dim, { size: 28 }); popIn(nb, m('blue', .2)); popIn(nt, m('noerr', .2));
+    const fix = note2(p, GREEN.node, 0, cp.row(0).top + cp.lineH / 2, CL.good, { size: 28, font: MONO }); put(fix, { x: 640 + fix.w / 2 });
+    S.q2 = { box: cp.box(0, WRONG.node, { stroke: '#ff8d7e' }), fix, cp, W, nt };
+  }, { lead: false, ask: done => quiz(Q_CARD, [Q2], done) }],
+
+  ['wrap', '整理', (m, D) => {
+    const p = panel(0); plain(p);
+    const cells = [[24, 30], [812, 30], [24, 396], [812, 396]], CW = 764, CH = 346;
+    const gs = cells.map(([x, y]) => { const g = G(p, { o: 0 }); mk('rect', { x, y, width: CW, height: CH, rx: 18, fill: '#fffdf8', stroke: '#e0d8c6', 'stroke-width': 3 }, g); return g; });
+    const head = G(p, { x: 800, y: 420 });
+    T(head, 'parameter：每個 node 自己的設定', { y: 0, size: 60, weight: 800, fill: ROOMS.ink, anchor: 'middle' });
+    put(head, { o: 0, s: .8 }); tw(head, { o: 1, s: 1 }, .1, .5, back); gone(head, m('w1', -.4), .35);
+    // 1: two nodes, two boards
+    { const [x, y] = cells[0]; ['/robot_a', '/robot_b'].forEach((n, i) => { const r = wearer(gs[0], D, { x: x + 210 + i * 350, y: y + CH - 14, s: .7, big: true, name: n, val: valOf(C.getA0) }); if (!i) { r.board.val(0, m('w1b', .3), valOf(C.getA)); r.hop(m('w1b', .4), 8).face(m('w1b', .4), 'happy'); } else r.eyes(m('w1b', .3), -.8, .2); tw(r.board.lit[0], { o: 1 }, m('w1a', .1 + i * .3), .3); gone(r.board.lit[0], m('w1b', -.1)); r.live(D); }); }   // 「每個 node 有自己的設定板」
+    // 2: declare with a default, then get
+    { const [x, y] = cells[1], all = pick('my_node04', ['DEFAULT_PERIOD =', "self.declare_parameter('period'", "self.get_parameter('period')"]).map(l => l.trim()), rows = [all[0], '⋮', all[1].split(', Param')[0] + ', …', '⋮', all[2]], cp = codeView(gs[1], rows, { x: x + 24, y: y + 92, w: CW - 48, size: 26, title: 'my_node04.py', tint: CODE_TINT });
+      tw(cp.box(2, 'self.declare_parameter'), { o: 1 }, m('w2a', .7), .3); tw(cp.box(2, 'DEFAULT_PERIOD'), { o: 1 }, m('w2b', .1), .3); tw(cp.row(0).bar, { o: 1 }, m('w2b', .2), .3); tw(cp.box(4, 'self.get_parameter'), { o: 1 }, m('w2c', .1), .3); }
+    // 3: the file and -p: the later one on top
+    { const [x, y] = cells[2], g = gs[2], a = source(g, 'my_params.yaml', `period: ${V_FILE}`, CL.file, { x: x + 190, y: y + 250 }), b = source(g, '-p', `period:=${V_P}`, CL.dashP, { x: x + 240, y: y + 182 });
+      const ty = y + 182, t3 = m('w3b', .5); put(b, { o: 0, y: y + 150 }); tw(b, { o: 1 }, m('w3p', .1), .25); tw(b, { x: x + 200, y: ty - 20 }, m('w3p', .1), .3); popIn(a, m('w3y', .1));                                          // 「用 -p 或 YAML 檔」
+      tw(b, { x: x + 240, y: ty - 40 }, m('w3b', -.05), .3, out); tw(b, { y: ty }, m('w3b', .25), .25, slowIn);                                                              // 「後面的蓋掉前面的」
+      const rb = wearer(g, D, { x: x + 590, y: y + CH - 14, s: .7, big: true, val: V_FILE }); rb.board.val(0, t3 + .2, V_P); rb.hop(t3 + .3, 6).eyes(m('w3p'), -.9, 0).eyes(t3 + .2, 0, .8).live(D);
+      draw(path(g, `M${x + 390} ${y + 220}H${x + 455}M${x + 440} ${y + 206}L${x + 457} ${y + 220}L${x + 440} ${y + 234}`, { stroke: ROOMS.dim, 'stroke-width': 6 }, { d: 0 }), t3, .3); }
+    // 4: set, read the reply, get to be sure (real)
+    { const [x, y] = cells[3], TX = [...C.paramSet, ...C.getAfter], tp = term(gs[3], TX, { x: x + 40, y: y + 92, w: CW - 80 }, { rows: 4, size: 27, title: '另一個終端機', o: 1 });
+      termAt(tp, TX, [[m('w4a', -.1), 0, true], [m('w4r', -.1), 2], [m('w4g', -.1), 2, true], [m('w4g', .9), 4]], D, { cps: 40 }); tw(tp.bar(1), { o: 1 }, m('w4r', .5), .3); tw(tp.bar(3), { o: 1 }, m('w4g', 1), .3); }   // 「改完看回覆，再用 param get 確認」
+    const words = [['參數屬於 node：各有各的設定板', TINT.dark], ['程式：先 declare、給預設值，再 get', CL.file], ['啟動時：-p 或 YAML 檔，後面的蓋掉前面的', CL.dashP], ['執行中：param set，看回覆，再 param get', CL.good]];
+    ['w1', 'w2', 'w3', 'w4'].forEach((k, i) => { const [x, y] = cells[i]; put(gs[i], { y: 14 }); tw(gs[i], { o: 1 }, m(k, -.1), .3); tw(gs[i], { y: 0 }, m(k, -.1), .45, back); popIn(stepTag(p, i + 1, words[i][0], { x: x + 48, y: y + 48, color: words[i][1], size: 27 }), m(k, .1)); });
+  }, { lead: false }],
+
+  ['final1', '本章練習', () => { panel(0); }, { ask: done => quiz(SCREEN, PRACTICE, done, bi('本章練習', 'Chapter practice')) }],
+  ['finish', '完成', () => { panel(0); }, { ask: finishCard }],
+].map(([id, title, run, extra]) => ({ id, title, run, ...extra }));
+
+/* ---------- questions: every option and every explanation from the captures ---------- */
+// Card texts are bi(Chinese, English): the card shows the English with English captions on (C). English: a draft for
+// the user to review.
+// a phrase kept on one line (a break inside 會怎樣 reads badly)
+const nowrap = str => { const e = h('span', '', [str]); e.style.whiteSpace = 'nowrap'; return e; };
+// a command on a card: it may break only between its words, never inside a path (Firefox breaks after a /)
+const cmdParts = str => str.split(' ').flatMap((w, i) => i ? [' ', nowrap(w)] : [nowrap(w)]);
+const secs = v => bi(`每 ${v} 秒`, `Every ${v} second${+v === 1 ? '' : 's'}`), QUOTE = s => nowrap(s);
+// q1: -p counts for that one start; started again with nothing it prints every 3 s (ch09_run_again)
+const Q1 = { id: 'c-p-once', prompt: [bi(['用 ', QUOTE(`-p period:=${V_P1}`), ' 開過一次、關掉。什麼都不加再開一次，', nowrap('會多久印一次？')], ['You ran it once with ', QUOTE(`-p period:=${V_P1}`), ' and closed it. You start it again with nothing added. How often does it print?'])],
+  build: choice([[bi(`每 ${P_1} 秒：上次設過，它會記住`, `Every ${P_1} second: it remembers the last setting`)], [bi('不會印：沒有給 period', 'It does not print: no period was given')], [secs(P_DEF)]], 2,
+    bi(`每 ${P_DEF} 秒：-p 只管那一次啟動，關掉之後設定板也收走；再開又從預設值 ${V_DEF} 開始。`, `Every ${P_DEF} seconds: -p counts only for that one start, and the board goes away with the node; the next start begins at the default, ${V_DEF}.`),
+    [bi('設定板跟著 node 收走了，上次的值沒有存下來。', 'The board went away with the node; the last value was not kept.'), bi(`沒有給，就用程式裡宣告的預設值 ${V_DEF}。`, `When none is given, the default declared in the program, ${V_DEF}, is used.`), null],
+    () => { fx(S.q1.ans, { o: 1 }, .1, .3); pulseFx(S.q1.ans, 1.15); }) };
+// q2: the first line's name; the two other mistakes print an error and turtlesim does not even open (ch09_ts_run_float,
+// ch09_ts_run_one_underscore)
+const Q2 = { id: 'c-wrong-node', prompt: [bi(['YAML 檔把背景改成綠色，用 ', QUOTE('--params-file'), ' 啟動之後還是藍色，也沒有錯誤訊息。', nowrap('先檢查哪裡？')], ['The YAML file makes the background green, but after starting with ', QUOTE('--params-file'), ' it is still blue, with no error message. What do you check first?'])],
+  build: choice([[bi('第一層的 node 名稱', "The node's name on the first level")], [bi(['第二層的 ', QUOTE('ros__parameters'), ' 是不是少一條底線'], ['Whether ', QUOTE('ros__parameters'), ' on the second level is missing an underscore'])], [bi('顏色的值是不是寫成小數', 'Whether a colour was written as a decimal')]], 0,
+    bi([`名稱對不上（檔案寫 ${WRONG.node}，node 是 ${GREEN.node}），整個檔就沒有作用，也沒有錯誤訊息。`], [`The names do not match (the file says ${WRONG.node}, the node is ${GREEN.node}), so the whole file has no effect, and no error is printed.`]),
+    [null, bi('少一條底線會印錯誤，turtlesim 根本開不起來（Aborted）。', 'A missing underscore prints an error, and turtlesim does not start at all (Aborted).'), bi('寫成小數會印型別錯誤，turtlesim 根本開不起來（Aborted）。', 'A decimal prints a type error, and turtlesim does not start at all (Aborted).')],
+    () => { fx(S.q2.box, { o: 1 }, .1, .3); fx(S.q2.fix, { o: 1 }, .3, .3); }) };
+
+/* ---------- chapter practice (full screen): how often does the node print? ---------- */
+const V_EDIT = yamlOf(C.myParamsEdited).vals[0][1];   // 2.0
+const PRACTICE = [
+  { id: 'p-file-last', prompt: [bi([QUOTE('my_params.yaml'), ` 裡寫 period: ${V_FILE}，執行 `, ...cmdParts(cmdOf(C.runPFile)), '。', nowrap('多久印一次？')], [QUOTE('my_params.yaml'), ` says period: ${V_FILE}, and you run `, ...cmdParts(cmdOf(C.runPFile)), '. How often does it print?'])],
+    build: choice([[secs(V_P)], [secs(V_FILE)], [secs(P_DEF)]], 1,
+      bi(`每 ${V_FILE} 秒：檔案寫在 -p 後面，後面的蓋掉前面的。平常使用，-p 一律寫在 --params-file 後面。`, `Every ${V_FILE} seconds: the file comes after -p, and the later one wins. In everyday use, always write -p after --params-file.`),
+      [bi(`-p 寫在檔案前面，被檔案的 ${V_FILE} 蓋掉了。要 -p 贏，就把它寫在後面。`, `-p comes before the file, so the file's ${V_FILE} replaces it. For -p to win, write it after the file.`), null, bi(`檔案和 -p 都給了值，不會用到預設值 ${V_DEF}。`, `Both the file and -p give a value, so the default, ${V_DEF}, is not used.`)]) },
+  { id: 'p-refused', prompt: [bi([`node 正在每 ${V_LIVE} 秒印一次，你執行 `, ...cmdParts(cmdOf(C.setNeg)), '。', nowrap('接下來多久印一次？')], [`The node is printing every ${V_LIVE} seconds, and you run `, ...cmdParts(cmdOf(C.setNeg)), '. How often does it print from then on?'])],
+    build: choice([[bi(`每 ${P_DEF} 秒：不合理就回到預設值`, `Every ${P_DEF} seconds: a bad value puts it back to the default`)], [bi('停下來，不印了', 'It stops printing')], [secs(V_LIVE)]], 2,
+      bi([`每 ${V_LIVE} 秒：這次修改被拒絕（${NEG_WHY}），設定板上的值沒有變。`], `Every ${V_LIVE} seconds: the change is refused (${NEG_WHY}), so the value on the board stays.`),
+      [bi(`執行中被拒絕，值就維持原來的 ${V_LIVE}。（啟動時給 ${V_NEG}，這個程式才會改用預設值 ${V_DEF}。）`, `Refused while running, the value stays ${V_LIVE}. (Only when ${V_NEG} is given at the start does this program fall back to its default, ${V_DEF}.)`), bi('拒絕的是這次修改，node 照常執行。', 'Only the change is refused; the node keeps running.'), null]) },
+  { id: 'p-file-edited', prompt: [bi(['node 用 ', QUOTE('my_params.yaml'), ` 啟動，每 ${V_FILE} 秒印一次。它還在跑，你把檔案裡的 period 改成 ${V_EDIT} 並存檔。`, nowrap('接下來多久印一次？')], ['The node was started with ', QUOTE('my_params.yaml'), ` and prints every ${V_FILE} seconds. While it runs, you change period in the file to ${V_EDIT} and save. How often does it print from then on?`])],
+    build: choice([[secs(V_FILE)], [bi(`每 ${V_EDIT} 秒：存檔就生效`, `Every ${V_EDIT} seconds: saving is enough`)], [secs(P_DEF)]], 0,
+      bi(`每 ${V_FILE} 秒：檔案只在啟動時讀一次。想馬上改，用 ros2 param set；或是關掉重開。`, `Every ${V_FILE} seconds: the file is read once, at the start. To change it now, use ros2 param set, or close the node and start it again.`),
+      [null, bi(`檔案只在啟動時讀；這時候用 param get 查，還是 ${valOf(C.getFileEdited)}。`, `The file is read only at the start; param get still shows ${valOf(C.getFileEdited)}.`), bi('設定板上的值沒有動過，不會回到預設值。', 'The value on the board was never touched; it does not go back to the default.')]) },
+];
+boot();
+</script>
+</body>
+</html>

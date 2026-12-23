@@ -24,5 +24,12 @@
       C(372, 102, 20) + P('M372 102v-12M372 102h10') +
       P('M404 94H584M404 110H584', 'a') + Tx(494, 80, 'chatter:=cmd', 18, '', 'middle') +
       `<rect class="t hop" x="-9" y="-6" width="18" height="12" rx="2" fill="currentColor" stroke="none" style="--k:${k++};offset-path:path('M412 102H576')"/>`),
+    // W06 service: the client's request goes to the server's window, the response comes back.
+    reset(P('M236 72h86v60h-86Z') + P('M498 72h86v60h-86Z') + P('M328 92H490M480 86L490 92L480 98') + P('M492 114H330M340 108L330 114L340 120', 'a') +
+      Tx(279, 108, 'client', 18, '', 'middle') + Tx(541, 108, 'server', 18, '', 'middle') + Tx(410, 78, '2 + 3 ?', 20, '', 'middle') + Tx(410, 144, '5', 20, 'a', 'middle')),
+    // W07 parameter: a node and its settings board, one row with a value and a dial.
+    reset(P('M236 70h96v64h-96Z') + Tx(284, 108, 'node', 18, '', 'middle') + P('M332 102H372', 'a') +
+      P('M372 62h212v80h-212Z') + P('M372 88H584', 'a') + Tx(478, 81, '/my_node04', 16, '', 'middle') +
+      Tx(388, 122, 'period', 18) + P('M464 102h58v28h-58Z', 'a') + Tx(493, 122, '0.5', 18, '', 'middle') + C(554, 116, 12) + P('M554 116L546 110')),
   ];
 })();

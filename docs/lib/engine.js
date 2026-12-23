@@ -1646,7 +1646,22 @@ function bless(a, keep) {
   if (!a.paused) return;   // playing already, so allowed
   a.muted = true;
   if (!a.getAttribute('src')) a.src = SILENT;
-  a.play().then(() => { if (!keep()) a.pause(); a.muted = false; }, () => { a.muted = false; a._blessed = false; });
+  a.play().then(() => {
+    // iOS 27.3: a clip played so and paused at once is sometimes left with a length of a few ms, "ended", and stays
+    // silent when its turn comes. Loading it again keeps the permission and brings the whole clip back. load() puts the
+    // speed back to 1, so the reader's speed is set again.
+    if (!keep()) { a.pause(); if (VOICE.includes(a)) { const t = a.currentTime; a.load(); a.playbackRate = P.rate; if (t) a.currentTime = t; } }
+    a.muted = false;
+  }, () => { a.muted = false; a._blessed = false; });
+}
+// The same fault in the clip playing now (start() took it while it was being readied): it "ended" short of its
+// length in timings.js (a whole clip is within .1 s of it; a broken one can be as long as the point the reader clicked
+// to, plus a few ms). Loaded again, once per start, it goes on from where the picture is.
+function voiceMend(a, pre) {
+  if (P.mended || !a.ended || P.t < pre || !(a.duration < (TIMINGS[BEATS[P.i].id]?.dur ?? 0) - .3)) return;
+  P.mended = true;
+  a.load(); a.muted = false; a.playbackRate = P.rate; a.currentTime = P.t - pre;
+  voicePlay(a);
 }
 // a narration element blessed while another plays: at rest again at its start, unless start() took it to play by now
 const voiceKeep = a => () => {
@@ -1843,7 +1858,7 @@ function start(i, play) {
   stopAudio(); clearCards();
   // P.gen counts starts: a done() kept from an earlier start of this same beat (a step replayed) no longer counts
   const gen = P.gen = (P.gen || 0) + 1;
-  Object.assign(P, { i, t: 0, idle: 0, waiting: false, done: false, afail: false, stall: 0, ct: 0, lost: 0, back: 0 });
+  Object.assign(P, { i, t: 0, idle: 0, waiting: false, done: false, afail: false, stall: 0, ct: 0, lost: 0, back: 0, mended: false });
   P.end = runBeat(i);
   evalTo(0);
   const a = P.audio = beatClip(i, true);
@@ -1963,6 +1978,7 @@ function frameStep(now, most) {
     const a = P.audio, t0 = P.t;
     // While the clip plays, its clock drives the picture; before it starts or after it ends, wall time does.
     const pre = BEATS[P.i].pre || 0;
+    if (a && !P.afail) voiceMend(a, pre);
     if (a && P.t < pre) {   // the picture's lead before the narration, on wall time; then the clip starts
       P.t += dt * P.rate;
       if (P.t >= pre && !P.afail) { a.muted = false; a.currentTime = P.t - pre; voicePlay(a); }
