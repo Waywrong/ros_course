@@ -31,5 +31,10 @@
     reset(P('M236 70h96v64h-96Z') + Tx(284, 108, 'node', 18, '', 'middle') + P('M332 102H372', 'a') +
       P('M372 62h212v80h-212Z') + P('M372 88H584', 'a') + Tx(478, 81, '/my_node04', 16, '', 'middle') +
       Tx(388, 122, 'period', 18) + P('M464 102h58v28h-58Z', 'a') + Tx(493, 122, '0.5', 18, '', 'middle') + C(554, 116, 12) + P('M554 116L546 110')),
+    // W08 action: the client holds the bell; car by car the train of numbers grows, and each new car sends a photo back.
+    reset(P('M236 72h86v60h-86Z') + Tx(279, 108, 'client', 18, '', 'middle') + P('M352 136H584', 'a') +
+      [0, 1, 1, 2].map((n, i) => P(`M${360 + i * 46} 100h38v26h-38Z`) + Tx(379 + i * 46, 120, n, 18, '', 'middle') + C(370 + i * 46, 131, 4) + C(388 + i * 46, 131, 4)).join('') +
+      P('M544 100h38v26h-38Z', 'a faint') + Tx(563, 120, '?', 18, 'a', 'middle') +
+      P('M560 78H332M342 72L332 78L342 84', 'a') + Tx(446, 68, 'feedback', 18, '', 'middle')),
   ];
 })();

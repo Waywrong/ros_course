@@ -1059,7 +1059,7 @@ function quiz(pos, qs, done, label) {
     };
     const kick = () => pick(label ?? translate('quickCheck', {}, uiLang())) + (qs.length > 1 ? '  ·  ' + translate('countOf', { k: k + 1, n: qs.length }, uiLang()) : '');
     const head = h('div', 'head', [h('p', 'kicker', capLangs().length > 1 ? langSpan(kick) : kick()), h('p', 'prompt', [rich(q.prompt, pos.cls.startsWith('screen') ? 38 : 28)])]);   // match the prompt's type size
-    if (ctl.hint) head.append(h('p', 'keys', [translate('keysPrefix'), ...ctl.hint]));
+    if (ctl.hint) head.append(h('p', 'keys', [cardWord('keysPrefix'), ...ctl.hint]));
     c.replaceChildren(...(guide ? [guide] : []), head, fb, body, acts);
   };
   show();
@@ -1146,7 +1146,7 @@ const tap = (values, right, yes, no, onRight) => (body, api) => {
     return { g, label: translate('pointLabel', { v: num(v) }), ok: v === right, wrong: () => { shakeFx(S.dots[v]); return no(v); } };
   });
   return stageTap(api, targets, values.lastIndexOf(right), yes, onRight,
-    [kbd('←'), kbd('→'), translate('hintMoveAlongLine'), kbd('Enter'), translate('hintChoose')]);
+    [kbd('←'), kbd('→'), cardWord('hintMoveAlongLine'), kbd('Enter'), cardWord('hintChoose')]);
 };
 // Tap one token of a stage token row, e.g. the operation to do first. idx: tappable token indexes.
 const tapEls = (row, idx, right, yes, no, onRight) => (body, api) => {
@@ -1157,7 +1157,7 @@ const tapEls = (row, idx, right, yes, no, onRight) => (body, api) => {
     return { g, label: e.textContent.trim(), ok: i === right, wrong: () => { shakeFx(e); return no(i); } };
   });
   return stageTap(api, targets, idx.indexOf(right), yes, onRight,
-    [kbd('←'), kbd('→'), translate('hintMove'), kbd('Enter'), translate('hintChoose')]);
+    [kbd('←'), kbd('→'), cardWord('hintMove'), kbd('Enter'), cardWord('hintChoose')]);
 };
 // Click one of several stage objects (table cells, bars, small graphs). items: [{ el, box: [x, y, w, h], label }].
 const pickEls = (items, right, yes, no, onRight) => (body, api) => {
@@ -1168,7 +1168,7 @@ const pickEls = (items, right, yes, no, onRight) => (body, api) => {
     return { g, label: it.label, ok: i === right, wrong: () => { shakeFx(it.el); return no(i); } };
   });
   return stageTap(api, targets, right, yes, onRight,
-    [kbd('←'), kbd('→'), translate('hintMove'), kbd('Enter'), translate('hintChooseOrClick')]);
+    [kbd('←'), kbd('→'), cardWord('hintMove'), kbd('Enter'), cardWord('hintChooseOrClick')]);
 };
 /* ---------- listen and find ---------- */
 // A picture book's point-and-read stop, for young children learning words: a film's ask beat (CHAPTER.film),
@@ -1406,7 +1406,7 @@ const grid = (items, cols, { multi = true, text = false } = {}) => (body, api) =
       if (colr) b.style.setProperty('--c', colr);
       b.setAttribute('aria-pressed', 'false');
       b.onclick = () => {
-        const on = b.getAttribute('aria-pressed') !== 'true';
+        const on = !multi || b.getAttribute('aria-pressed') !== 'true';   // one column a row: choosing it again keeps it
         if (!multi) bs.forEach(x => x.setAttribute('aria-pressed', 'false'));
         b.setAttribute('aria-pressed', String(on));
       };
@@ -1439,7 +1439,7 @@ const grid = (items, cols, { multi = true, text = false } = {}) => (body, api) =
     check() {
       const right = rows.filter(judge).length;
       const all = right === rows.length;
-      api.grade(all, single ? rows[0].it.why : all ? [] : [translate('rowsRight', { r: right, n: rows.length })], { right, total: rows.length });
+      api.grade(all, single ? rows[0].it.why : all ? [] : [cardWord('rowsRight', { r: right, n: rows.length })], { right, total: rows.length });
     },
     reveal() {
       for (const r of rows) {
@@ -1447,10 +1447,10 @@ const grid = (items, cols, { multi = true, text = false } = {}) => (body, api) =
         judge(r);
         if (!single) r.why.replaceChildren(rich(r.it.why, 20));
       }
-      return single ? rows[0].it.why : translate('choicesShown');
+      return single ? rows[0].it.why : cardWord('choicesShown');
     },
     lock() { locked = true; showCur(); rows.forEach(r => r.bs.forEach(b => { b.disabled = true; })); },
-    hint: [...(single ? [] : [kbd('↑'), kbd('↓'), translate('hintRow')]), ...(/\d/.test(hot[0]) ? [kbd(hot[0]), '–', kbd(hot[hot.length - 1])] : hot.map(kbd)), translate('hintChoose')],
+    hint: [...(single ? [] : [kbd('↑'), kbd('↓'), cardWord('hintRow')]), ...(/\d/.test(hot[0]) ? [kbd(hot[0]), '–', kbd(hot[hot.length - 1])] : hot.map(kbd)), cardWord('hintChoose')],
     key(e) {
       if (locked) return false;
       if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !single) {
@@ -1539,7 +1539,7 @@ const blanks = rowsIn => (body, api) => {
     check() {
       const right = rows.filter(judge).length, done = right === rows.length;
       const msg = single ? (done ? rows[0].it.why : rows[0].it.hint ?? rows[0].it.why)
-        : done ? [] : [translate('rowsRight', { r: right, n: rows.length })];
+        : done ? [] : [cardWord('rowsRight', { r: right, n: rows.length })];
       api.grade(done, msg, { right, total: rows.length });
     },
     reveal() {
@@ -1548,11 +1548,11 @@ const blanks = rowsIn => (body, api) => {
         judge(r);
         if (!single) r.why.replaceChildren(rich(r.it.why, 20));
       }
-      return single ? rows[0].it.why : translate('numbersShown');
+      return single ? rows[0].it.why : cardWord('numbersShown');
     },
     lock() { all.forEach(b => { b.disabled = true; }); },
-    hint: [translate(all.some(b => b.dataset.ans.includes('/')) ? 'hintTypeFraction' : all.some(b => /[.,]/.test(b.dataset.ans)) ? 'hintTypeDecimal' : 'hintTypeNumber'),
-      kbd('Tab'), translate('hintNextBox'), kbd('Enter'), translate('hintCheck'), kbd('Esc'), translate('hintLeaveBox')],
+    hint: [cardWord(all.some(b => b.dataset.ans.includes('/')) ? 'hintTypeFraction' : all.some(b => /[.,]/.test(b.dataset.ans)) ? 'hintTypeDecimal' : 'hintTypeNumber'),
+      kbd('Tab'), cardWord('hintNextBox'), kbd('Enter'), cardWord('hintCheck'), kbd('Esc'), cardWord('hintLeaveBox')],
   };
 };
 

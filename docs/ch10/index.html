@@ -1,0 +1,927 @@
+<!doctype html>
+<html lang="zh-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>action：會回報進度、可以取消的工作</title>
+<link rel="stylesheet" href="../lib/engine.css">
+<link rel="expect" href="#bar" blocking="render"><!-- hold the first frame until the player exists, so the page transition can run -->
+</head>
+<body>
+<script src="../lib/engine.js"></script>
+<script src="../lib/rooms.js"></script>
+<script src="../lib/robots.js"></script>
+<script src="../lib/screens.js"></script>
+<script src="captured.js"></script>
+<script src="audio/zh-TW/timings.js"></script>
+<script src="captions.en.js"></script>
+<script>
+'use strict';
+/* Chapter 10, tier 2: action, a job that reports its progress and can be cancelled. Behind chapter 8's service window
+   there is now a workshop that builds a toy number train, one car per Fibonacci number. The client (pink) hands in a work
+   order (goal); after each car is coupled the workshop sends out a photo of the train so far (feedback); at the end the
+   whole train comes out of the window (result). The client holds a cancel bell; the server (blue) glances up at the bell on
+   its wall before it couples each next car. Cars 0 and 1 (stone grey) stand ready before the work begins, then order - 1
+   more (ivory) are coupled: order 5 is four photos and a six-car train. cancel keeps two clients apart: the one that rang
+   and left, and another (pale) that still waits and gets the half train. check: the course's server beside a changed copy
+   that lacks the four lines of the check. parts: the wall gone transparent, three windows and two tubes with their real
+   names. The navigation part of when is a sketch, with no terminal and no numbers. Every terminal line is real output. */
+const CHAPTER = { number: 10, title: 'action：會回報進度、可以取消的工作', minutes: 7, language: 'zh-TW', languages: ['en'] };   // English: captions.en.js and the cards (bi)
+
+/* ---------- the real terminal output and the course's files (captured.js, generated from the real captures) ---------- */
+const C = CAPTURED;
+const shortTs = line => line.replace(/\[\d+\.\d+\]/, '[…]');   // the page shortens the timestamp to […] where time is not the point
+const tsOf = line => +line.match(/\[(\d+\.\d+)\]/)[1];
+// a long line wrapped at most `cols` characters wide, broken after a space (dropped) or a slash, where it can be
+const wrapCols = (lines, cols) => lines.flatMap(l => {
+  const o = []; let s = l;
+  while (s.length > cols) { const sp = s.lastIndexOf(' ', cols), sl = s.lastIndexOf('/', cols - 1) + 1, k = Math.max(sp, sl); const cut = k >= cols / 2 ? k : cols; o.push(s.slice(0, cut).trimEnd()); s = s.slice(cut === sp ? cut + 1 : cut); }
+  o.push(s); return o;
+});
+// a line of a course file as in the file, its trailing comment left out unless asked for; only the code after the docstring is searched
+const codeBody = file => { const L = CODE[file], a = L.findIndex(l => l.trim().startsWith('"""')), b = L.findIndex((l, i) => i > a && l.includes('"""')); return L.slice(b + 1); };
+const codeLine = (file, needle, comment = false) => {
+  const line = codeBody(file).find(l => l.includes(needle));
+  if (!line) throw new Error(`codeLine: no line with "${needle}" in ${file}.py`);
+  return comment ? line : line.replace(/\s+#.*$/, '');
+};
+const pick = (file, keys) => keys.map(k => k?.trim?.() === '⋮' || k === '' ? k : Array.isArray(k) ? codeLine(file, k[0], true) : codeLine(file, k));
+// the same, broken only after a space: a command's words stay whole
+const wrapWords = (lines, cols) => lines.flatMap(l => { const o = []; let s = l; while (s.length > cols) { const k = s.lastIndexOf(' ', cols); if (k <= 0) break; o.push(s.slice(0, k)); s = s.slice(k + 1); } o.push(s); return o; });
+const cmdOf = lines => lines[0].replace(/^\$ /, '');
+const poseOf = lines => Object.fromEntries(lines.filter(l => /^\w+: -?\d/.test(l)).map(l => { const [k, v] = l.split(': '); return [k, +v]; }));
+const lineWith = (lines, s) => { const l = lines.find(x => x.includes(s)); if (!l) throw new Error(`ch10: no line with ${s}`); return l; };
+const S5 = C.server5.map(shortTs), C5 = C.client5.map(shortTs);
+const seqOf = l => l.match(/\[([\d, ]+)\]\s*$/)[1].split(', ').map(Number);                       /* the numbers at a line's end */
+const seqs = (lines, word) => lines.filter(l => l.includes(word)).map(seqOf);
+const show5 = seqs(C.client5, 'feedback:'), RES5 = seqs(C.client5, 'result:')[0];                  /* four photos, the whole train */
+const TWO = seqs(C.twoA, 'feedback:'), RES4 = seqs(C.twoA, 'result:')[0];
+const CTRL = seqs(C.ctrlcClient, 'feedback:'), CTRL_LAST = CTRL.at(-1);                            /* where the workshop stopped */
+const HALF20 = seqs(C.cancelClient20, 'partial result:')[0], HALF5 = seqs(C.cancelClient5, 'partial result:')[0], NEVER = seqs(C.neverClient5, ' result:')[0];
+const RES3 = seqs(C.client3, 'result:')[0], N3 = seqs(C.client3, 'feedback:').length;
+const orderOf = lines => +lines[0].match(/fibonacci_client (\d+)/)[1];
+const ACT = C.actionList[1], ACT_BARE = ACT.slice(1);                                             /* /ros_tutorial_action */
+const REPLY = l => l.match(/return_code=\d+/)[0];
+const OK5 = REPLY(lineWith(C.neverCall5, 'return_code'));                                          /* return_code=0 */
+const REMAIN = C.tsGoal.filter(l => l.includes('remaining:')).map(l => +l.split(': ')[1]), THETA = +cmdOf(C.tsGoal).match(/theta: ([\d.]+)/)[1];   /* 1.57 */
+const TS_ACT = C.tsList[1].split(' ')[0];                                                          /* /turtle1/rotate_absolute */
+const P1 = poseOf(C.tsPose0), FIELD = 2 * P1.x;
+const FILE = CODE.Fibonacci, HIDDEN_S = C.hiddenServices.slice(1), HIDDEN_T = C.hiddenTopics.slice(1);
+/* the captures this chapter's claims rest on: checked here, so a recapture that changes them stops the page */
+{
+  const j = a => a.join(), at = (lines, s) => tsOf(lineWith(lines, s));
+  const answered = +C.neverTimes[0].split(' ')[1], nf = C.neverServer.filter(l => l.includes('feedback:')).map(tsOf);
+  const ok = C.interfaceShow.slice(1).join('|') === FILE.join('|') && FILE.filter(l => l === '---').length === 2
+    && orderOf(C.client5) === 5 && show5.length === 4 && j(RES5) === '0,1,1,2,3,5' && j(show5.at(-1)) === j(RES5) && j(show5[0]) === '0,1,1'
+    && N3 === 2 && orderOf(C.client3) === 3 && j(RES3) === '0,1,1,2'
+    && TWO.length === 3 && j(RES4) === '0,1,1,2,3' && C.twoServer.filter(l => l.includes('order=4')).length === 2
+    && orderOf(C.ctrlcClient) === 20 && CTRL.length === 3 && C.ctrlcServer.at(-1).endsWith('goal canceled') && !C.ctrlcClient.some(l => l.includes('result'))
+    && at(C.ctrlcServer, 'goal canceled') > at(C.ctrlcClient, 'Ctrl-C') && j(seqs(C.ctrlcServer, 'feedback:').at(-1)) === j(CTRL_LAST)
+    && j(HALF5) === '0,1,1,2' && j(NEVER) === j(RES5) && OK5 === 'return_code=0' && nf[1] < answered && answered < nf[2] && !C.neverServer.some(l => l.includes('canceled'))
+    && C.waitOnly.length === 2 && C.waitList.includes(ACT) && C.waitInfo.includes('Action servers: 0') && C.waitInfo.includes('Action clients: 1') && C.actionInfo.includes('Action servers: 1')
+    && C.typoClient.length === 3 && C.typoInfo.includes('Action servers: 0')
+    && HIDDEN_S.length === 3 && HIDDEN_T.length === 2 && ![...C.serviceList, ...C.topicList].some(l => l.includes('/_action/'))
+    && THETA === 1.57 && Math.abs(REMAIN[0] - THETA) < .01 && REMAIN.at(-1) < .05 && REMAIN.every((v, i) => !i || v < REMAIN[i - 1]) && P1.theta === 0 && Math.abs(poseOf(C.tsPose1).theta - THETA) < .03;
+  if (!ok) throw new Error('ch10: the captures changed');
+}
+
+/* ---------- the cast: the server (blue, the workshop) and the client (pink); a second client is pale with a dark rim ---------- */
+ROBOT.server = { body: '#4d8ed8', dark: '#2d64a6', light: '#aacdf2', name: 'server' };
+ROBOT.client = { body: '#e47cb4', dark: '#b04f88', light: '#f6c6e0', name: 'client' };
+ROBOT.client2 = { body: '#fbdcea', dark: '#8f2f66', light: '#fff4f9', name: 'client' };
+ROBOT_POSE.giveR = { L: [10, -4], R: [100, 110], head: 4 };       /* R hand out at the counter's height: handing in a slip */
+ROBOT_POSE.giveL = { L: [100, 110], R: [10, -4], head: -4 };
+ROBOT_POSE.glanceR = { L: [60, 88], R: [10, -4], head: 12 };      /* a look up to the viewer's right, one hand still on the train */
+ROBOT_POSE.glanceL = { L: [60, 88], R: [10, -4], head: -12 };
+ROBOT_POSE.coupleL = { L: [62, 96], R: [10, -4], head: -4 };      /* L hand on the car being coupled */
+ROBOT_POSE.ringL = { L: [70, 112], R: [10, -4], head: -4 };        /* L hand well out: the bell hangs clear of the body */
+ROBOT_POSE.liftBell = { L: [60, 150], R: [10, -4], head: -4 };    /* L hand up beside the head: the bell held up to be seen */
+ROBOT_POSE.bellLow = { L: [44, 58], R: [10, -4], head: 0 };         /* the bell at her side, clear of the feet */
+ROBOT_POSE.busy = { L: [40, 20], R: [40, 20], head: 4 };
+
+/* ---------- layout ---------- */
+const MONO = ROOMS.mono, FLOOR = 700, LOW = 760;                  /* LOW: the floor where two terminals fill the top */
+const CL = { wall: '#f3ebdd', wallLo: '#ece1cf', rail: '#dccdb4', floor: '#d9c19c', floorLt: '#e6d2b0',
+  booth: '#f6ead2', boothDk: '#dcc9a6', trim: ROBOT.server.dark, inside: '#4a4038', insideLt: '#5d5047',
+  shop: '#6a5b4e', shopLt: '#7a6a5b', shopLn: '#5a4c41', bench: '#b98a55', benchDk: '#8c6239', benchLt: '#d3a56f', rails: '#cfc9bd',
+  shutter: '#bcb6ab', shutterDk: '#8f897f', counter: '#c9955c', counterDk: '#9e6f3d', sign: '#fffdf8',
+  car: '#fdf8ea', carDk: '#b9ab88', base: '#d5d1c6', baseDk: '#98938a', loco: '#3d4249', locoLt: '#5b626b', brass: '#d9a441', brassDk: '#a87820',
+  bad: '#e0503f', good: '#3f8a4d', grey: '#b3ada3', greyDk: '#8d877d', ts: '#4556ff', tsChrome: '#d9d4cb', old: '#9b8a6c' };
+const GOAL = ROBOT.client.dark, FEED = ROOMS.violet, RESULT = ROBOT.server.dark;   /* the three parts' colours: who sends it (the photos travel a topic) */
+const CODE_TINT = '#8fbdf0', CLIENT_TINT = '#f0a5cc', RATE = 2.5;
+const Q_CARD = { x: 870, y: 24, w: 700, cls: 'side', maxH: 840 };
+
+/* ---------- small helpers (as in ch04-ch09) ---------- */
+const clamp01 = q => Math.max(0, Math.min(1, q));
+const ease2 = q => q < .5 ? 2 * q * q : 1 - 2 * (1 - q) * (1 - q);
+const popIn = (e, t, d = .45) => { put(e, { o: 0, s: .6 }); tw(e, { o: 1, s: 1 }, t, d, back); return e; };
+const fadeIn = (e, t, d = .4) => { put(e, { o: 0 }); tw(e, { o: 1 }, t, d); return e; };
+function pill(p, main, sub, { x, y, bg, ink = '#fff', size = 28, point = 0, side = 'down', px = 0, line, font = UI } = {}) {
+  const g = G(p, { x, y, o: 0 });
+  ctx2d.font = `700 ${size}px ${font}`; const w1 = ctx2d.measureText(main).width;
+  ctx2d.font = `500 ${size * .82}px ${font}`; const w2 = sub ? ctx2d.measureText(' ' + sub).width : 0;
+  const w = w1 + w2 + size * 1.1, h = size * 1.55, k = side === 'up' ? -1 : 1, attrs = { fill: bg, stroke: line || 'none', 'stroke-width': 3 };
+  const sx = side === 'right' ? -1 : 1;
+  if (point) path(g, side === 'left' || side === 'right' ? `M${sx * (-w / 2 + 4)} ${px - 12}L${sx * (-w / 2 - point)} ${px}L${sx * (-w / 2 + 4)} ${px + 12}Z`
+    : `M${px - 13} ${k * (h / 2 - 2)}L${px} ${k * (h / 2 + point)}L${px + 13} ${k * (h / 2 - 2)}Z`, attrs);
+  mk('rect', { x: -w / 2, y: -h / 2, width: w, height: h, rx: h / 2, ...attrs }, g);
+  if (point && line) path(g, side === 'left' || side === 'right' ? `M${sx * (-w / 2 + 5.5)} ${px - 10}V${px + 10}` : `M${px - 11} ${k * (h / 2 - 1.5)}H${px + 11}`, { stroke: bg, 'stroke-width': 4 });
+  const t = put(mk('text', { 'font-size': size, 'font-weight': 700, 'font-family': font, fill: ink }, g), { x: -w / 2 + size * .55, y: size * .36 });
+  t.textContent = main; t.style.whiteSpace = 'pre';
+  if (sub) { const ts = mk('tspan', { 'font-size': size * .82, 'font-weight': 500 }, t); ts.textContent = ' ' + sub; }
+  return Object.assign(g, { w, h });
+}
+const note = (p, words, x, y, color = ROOMS.ink, o = {}) => pill(p, words, null, { x, y, bg: '#fffdf8', ink: ROOMS.ink, line: color, size: 26, ...o });
+function stepTag(p, k, words, { x, y, color = ROOMS.ink, size = 32, side = 'right', o = 0 }) {
+  const g = G(p, { x, y, o }), r = size * .95;
+  const pl = pill(g, words, null, { x: 0, y: 0, bg: '#fffdf8', ink: ROOMS.ink, line: color, size });
+  put(pl, { o: 1, x: (side === 'left' ? -1 : 1) * (pl.w / 2 + r * .7) });
+  mk('circle', { r, fill: color, stroke: '#fffdf8', 'stroke-width': 4 }, g);
+  T(g, String(k), { y: size * .36, size: size * 1.05, weight: 800, fill: '#fff', anchor: 'middle' });
+  return Object.assign(g, { pill: pl });
+}
+// 「放慢」: a small badge, bottom right (clear of the captions, centred and at most 1180 wide), while the picture runs
+// slower than real time
+function slowBadge(p, spans, { xr = 1584, y = 852 } = {}) {
+  spans.forEach(([t0, t1, k]) => {
+    const b = pill(p, '放慢', k ? `${Math.round(k)} 倍` : null, { x: 0, y, bg: '#3d3833', ink: '#fff', size: 24 });
+    put(b, { x: xr - b.w / 2 }); tw(b, { o: .92 }, t0, .3); if (t1 != null) tw(b, { o: 0 }, t1, .3);
+  });
+}
+// a terminal's lines from the beat clock: steps [t0, n, typing] (from t0 the first n lines; with typing, line n is typed);
+// its cursor blinks after what is typed, or on the next row, until `until` (another terminal takes over)
+function termAt(term, lines, steps, D, { cps = 26, until = Infinity } = {}) {
+  const cur = put(mk('rect', { x: 0, y: -term.size * .82, width: term.size * .56, height: term.size * 1.06, fill: '#ece6da' }, term), { o: 0 });
+  clockRun(t => {
+    let n = 0, k = 0, ty = false;
+    for (const [t0, nn, typing] of steps) if (t >= t0) { n = nn; ty = !!typing; k = typing ? Math.min(lines[nn].length, 2 + Math.max(0, Math.floor((t - t0 - .35) * cps))) : 0; }
+    term.show(n, k);
+    const all = n + (k ? 1 : 0), used = Math.min(all, term.rows), end = ty || used >= term.rows, str = !all ? '' : ty ? lines[n].slice(0, k) : end ? lines[all - 1] : '';
+    const busy = ty && k > 2 && k < lines[n].length;
+    put(cur, { x: Math.round(term.x + 14 + (str ? screensWidth(str, term.size) + 3 : 0)), y: Math.round(term.y + 44 + ((end ? Math.max(1, used) - 1 : used) + .7) * term.lineH), o: t < until && (busy || t % 1 < .55) && (!str || screensWidth(str, term.size) < term.w - 26 - term.size * .56) ? .85 : 0 });   // none where the row is full
+  }, D, { tail: true });
+  return term;
+}
+const outline = (p, e, color, pad = 4) => put(mk('rect', { x: e.x - pad, y: e.y - pad, width: e.w + 2 * pad, height: e.h + 2 * pad, rx: 13, fill: 'none', stroke: color, 'stroke-width': 6 }, p), { o: 0 });
+// a box round a piece of mono text on baseline y: its lower edge clears the underscores (they reach .24 em under the
+// baseline), so a name such as background_r keeps them in sight
+const tokenBox = (p, x, y, w, size, stroke) => { const top = y - .78 * size - 4, bot = y + .24 * size + 6; return put(mk('rect', { x: x - 4, y: top, width: w + 8, height: bot - top, rx: 6, fill: 'none', stroke, 'stroke-width': 3 }, p), { o: 0 }); };
+// screens.js's code panel with a larger file name and boxes that clear the underscores
+function codeView(p, lines, o) {
+  const cp = codePanel(p, lines, o); if (o.title) cp.querySelector('text').setAttribute('font-size', 24);
+  lines.forEach((l, i) => { if (l.trim() === '⋮') put(cp.row(i).text, { x: cp.x + 18 + screensWidth(' '.repeat(Math.max(0, l.search(/\S/) - Math.min(...lines.filter(q => q.trim() && q.trim() !== '⋮').map(q => q.search(/\S/))))), cp.size) }); });   /* the elision mark stands at the depth of the lines it leaves out */
+  cp.box = (i, str, { stroke = SCREENS.str } = {}) => { const r = cp.row(i); return tokenBox(cp, cp.x + 18 + screensWidth(r.line.slice(0, r.line.indexOf(str)), cp.size), r.y, screensWidth(str, cp.size), cp.size, stroke); };
+  return cp;
+}
+// a box around `str` in a terminal's screen row `row` that shows `line` (o 0)
+function termBox(tp, row, line, str, { stroke = SCREENS.str, nth = 0 } = {}) {
+  let k = -1; for (let i = 0; i <= nth; i++) k = line.indexOf(str, k + 1);
+  return tokenBox(tp, tp.x + 14 + screensWidth(line.slice(0, k), tp.size), tp.y + 34 + 10 + (row + .7) * tp.lineH, screensWidth(str, tp.size), tp.size, stroke);
+}
+// the middle of `str` in a terminal row, on the stage (where a slip leaves from)
+const termAtStr = (tp, row, line, str) => [tp.x + 14 + screensWidth(line.slice(0, line.indexOf(str)) + str.slice(0, str.length / 2), tp.size), tp.y + 34 + 10 + (row + .5) * tp.lineH];
+const dim = (list, t0, o = .35, d = .4) => list.forEach(e => e && tw(e, { o }, t0, d));
+const term = (p, lines, at, { rows = 4, size = 22, title, o = 0, y } = {}) => termPanel(p, lines, { ...at, ...(y != null ? { y } : {}), rows, size, title, titleSize: 22, o });
+// something carried: keys [[t0, pos, dur]]: from t0 it moves to pos over dur (pos [x, y], or t => [x, y], which it then
+// follows: a hand). Pure: drawn from t, so seeking and playing agree
+function track(e, D, keys) {
+  const at = (k, t) => { const v = keys[k][1]; return typeof v === 'function' ? v(t) : v; };
+  const posAt = t => {
+    let k = -1; for (let i = 0; i < keys.length; i++) if (t >= keys[i][0]) k = i;
+    if (k < 0) return at(0, keys[0][0]);
+    const [t0, , d = 0] = keys[k], to = at(k, t);
+    if (!d || k === 0 || t >= t0 + d) return to;
+    const from = posAt(t0 - 1e-6), q = ease2((t - t0) / d);
+    return [from[0] + (to[0] - from[0]) * q, from[1] + (to[1] - from[1]) * q];
+  };
+  clockRun(t => { const [x, y] = posAt(t); put(e, { x: Math.round(x * 2) / 2, y: Math.round(y * 2) / 2 }); }, D, { tail: true });
+  return e;
+}
+const above = (f, dy = -34) => t => { const [x, y] = f(t); return [x, y + dy]; };
+
+// something carried in an arc: keys [[t0, pos, dur, height, ease]]; pos a point, or t => a point. Pure, as track
+function carry(e, D, keys) {
+  const at = (k, t) => { const v = keys[k][1]; return typeof v === 'function' ? v(t) : v; };
+  const posAt = t => {
+    let k = -1; for (let i = 0; i < keys.length; i++) if (t >= keys[i][0]) k = i;
+    if (k < 0) return at(0, keys[0][0]);
+    const [t0, , d = 0, h = 0, es = ease2] = keys[k], to = at(k, t);
+    if (!d || k === 0 || t >= t0 + d) return to;
+    const from = posAt(t0 - 1e-6), u = (t - t0) / d, q = es(u);
+    return [from[0] + (to[0] - from[0]) * q, from[1] + (to[1] - from[1]) * q - h * 4 * u * (1 - u)];
+  };
+  clockRun(t => { const [x, y] = posAt(t); put(e, { x: Math.round(x * 2) / 2, y: Math.round(y * 2) / 2 }); }, D, { tail: true });
+  return e;
+}
+const fast = q => 1 - (1 - q) * (1 - q), slowIn = q => q * q;      // out of a hand; into a landing
+const gone = (e, t, d = .3) => tw(e, { o: 0 }, t, d);
+const note2 = (p, words, x, y, color, o = {}) => { const e = note(p, words, 0, y, color, o); put(e, { x: x + e.w / 2 }); return e; };   // placed by its left edge
+// a small badge like 放慢's, for the strips of paper: the seconds run faster than real ones
+function fastBadge(p, spans, k, { xr = 1584, y = 852 } = {}) {
+  spans.forEach(([t0, t1]) => { const b = pill(p, '快轉', `${k} 倍`, { x: 0, y, bg: '#3d3833', ink: '#fff', size: 24 }); put(b, { x: xr - b.w / 2 }); tw(b, { o: .92 }, t0, .3); if (t1 != null) tw(b, { o: 0 }, t1, .3); });
+}
+
+/* ---------- the room the window stands in ---------- */
+function lobby(p, { floor = FLOOR } = {}) {
+  const g = G(p);
+  mk('rect', { x: -400, y: -100, width: 2400, height: 1100, fill: CL.wall }, g);
+  mk('rect', { x: -400, y: floor - 190, width: 2400, height: 190, fill: CL.wallLo }, g);
+  mk('rect', { x: -400, y: floor - 198, width: 2400, height: 9, fill: CL.rail }, g);
+  mk('rect', { x: -400, y: floor, width: 2400, height: 1000, fill: CL.floor }, g);
+  mk('rect', { x: -400, y: floor, width: 2400, height: 6, fill: CL.floorLt }, g);
+  return g;
+}
+const plain = p => mk('rect', { x: -400, y: -100, width: 2400, height: 1100, fill: CL.wall }, p);
+
+// a yellow slip: rows as ros2 prints the fields (a: 2), a small heading (request / response). Drawn around its middle
+function paper(p, rows, { x = 0, y = 0, s = 1, head, o = 0, size = 24, lit } = {}) {
+  const g = G(p, { x, y, s, o });
+  const w = Math.max(96, ...rows.map(r => screensWidth(r, size))) + 34, hh = head ? 26 : 0, h = rows.length * size * 1.3 + hh + 22;
+  mk('rect', { x: -w / 2, y: -h / 2, width: w, height: h, rx: 8, fill: ROOMS.paper, stroke: lit || ROOMS.yellowDk, 'stroke-width': lit ? 4 : 3 }, g);
+  if (head) T(g, head, { x: -w / 2 + 14, y: -h / 2 + 22, size: 17, weight: 700, fill: ROOMS.dim });
+  const texts = rows.map((r, i) => T(g, r, { x: -w / 2 + 17, y: -h / 2 + hh + 12 + (i + .78) * size * 1.3, size, weight: 700, fill: ROOMS.ink, font: MONO }));
+  return Object.assign(g, { w, h, texts });
+}
+// "waiting" puffs over a waiting client: one at each time, rising and fading (pure)
+function puffs(p, D, { at, times, word = 'waiting', life = 1.7, size = 22 }) {
+  // each puff waits, hidden, where it will start (so a hidden one is drawn the same after a seek as after playing)
+  const pool = times.map(t0 => { const [x, y] = at(t0); return put(pill(p, word, null, { x: 0, y: 0, bg: '#fffdf8', ink: ROOMS.dim, line: '#cfc6b6', size }), { x: Math.round(x), y: Math.round(y) }); });
+  clockRun(t => times.forEach((t0, k) => {
+    const q = (t - t0) / life, e = pool[k], [x, y] = at(t0);
+    if (q < 0 || q > 1) return put(e, { o: 0, x: Math.round(x), y: Math.round(y) });
+    put(e, { o: Math.round(Math.min(1, q * 8, (1 - q) * 2.5) * 20) / 20, x: Math.round(x + 14 * q), y: Math.round(y - 70 * q) });
+  }), D, { tail: true });
+  return pool;
+}
+function miniWindow(p, { x, y, w, h = 70, name, rows = 1, size = 17, grey = false, o = 1 }) {
+  const g = G(p, { o }), trim = grey ? CL.greyDk : CL.trim; let top = y - 50;
+  mk('rect', { x: x - 6, y: y - 6, width: w + 12, height: h + 18, rx: 8, fill: grey ? '#e3ded5' : CL.booth, stroke: trim, 'stroke-width': 4 }, g);
+  mk('rect', { x: x + 6, y: y + 6, width: w - 12, height: h - 12, rx: 4, fill: CL.inside }, g);
+  mk('rect', { x: x - 10, y: y + h - 2, width: w + 20, height: 10, rx: 4, fill: grey ? CL.grey : CL.counter }, g);
+  if (name !== undefined) {
+    const L = name.split('\n'), sw = Math.max(...L.map(l => screensWidth(l, size))) + 22, sh = rows > 1 ? size * 1.12 * rows + 10 : Math.max(30, size * 1.6);   // rows: every sign as tall as the tallest
+    mk('rect', { x: x + w / 2 - sw / 2, y: y - 10 - sh, width: sw, height: sh, rx: 7, fill: grey ? '#ece8e1' : CL.sign, stroke: trim, 'stroke-width': 3 }, g);
+    L.forEach((l, i) => T(g, l, { x: x + w / 2, y: y - 10 - sh / 2 + size * .33 + (i - (L.length - 1) / 2) * size * 1.12, size, weight: 700, fill: ROOMS.ink, anchor: 'middle', font: MONO }).setAttribute('data-sign', L.join('')));   /* the whole name */
+    top = y - 10 - sh;
+  }
+  const lit = put(mk('rect', { x: x - 14, y: top - 8, width: w + 28, height: y + h + 16 - top + 8, rx: 12, fill: 'none', stroke: SCREENS.str, 'stroke-width': 5 }, g), { o: 0 });   // lit while it is named
+  return Object.assign(g, { mouth: [x + w / 2, y + h / 2], top, lit });
+}
+/* ---------- turtlesim, drawn: its blue field (0 to FIELD on both axes, y up), turtles of our own, the pen's lines ---------- */
+function turtlesimWin(p, { x, y, size }) {
+  const g = G(p);
+  mk('rect', { x: x - 8, y: y - 40, width: size + 16, height: size + 48, rx: 10, fill: CL.tsChrome }, g);
+  T(g, 'TurtleSim', { x: x + size / 2, y: y - 13, size: 20, weight: 700, fill: '#57524b', anchor: 'middle' });
+  [0, 1, 2].forEach(k => mk('circle', { cx: x + size - 44 + k * 18, cy: y - 20, r: 6, fill: k === 2 ? '#e8743b' : '#9a948b' }, g));
+  mk('rect', { x, y, width: size, height: size, fill: CL.ts }, g);
+  const at = (tx, ty) => [x + tx / FIELD * size, y + size - ty / FIELD * size];
+  return { g, at, pen: G(g), x, y, size };
+}
+// a paper-cut turtle facing +x (theta 0) at the field's scale: about 52 px nose to tail at s = 1
+function turtle(p, { x, y, th = 0, s = 1, shell = '#6fae5d', o = 1 }) {
+  const g = G(p, { x, y, s, o, r: -th * 180 / Math.PI }), skin = '#b7dc8f', line = '#3e6b35';
+  [[11, 15], [11, -15], [-11, 15], [-11, -15]].forEach(([lx, ly]) => mk('ellipse', { cx: lx, cy: ly, rx: 7, ry: 5, fill: skin, stroke: line, 'stroke-width': 2 }, g));
+  path(g, 'M-20 -3L-31 0L-20 3Z', { fill: skin, stroke: line, 'stroke-width': 2 });
+  mk('circle', { cx: 24, cy: 0, r: 8, fill: skin, stroke: line, 'stroke-width': 2 }, g);
+  [-3.5, 3.5].forEach(ey => mk('circle', { cx: 27, cy: ey, r: 1.8, fill: '#26331f' }, g));
+  mk('ellipse', { rx: 20, ry: 16, fill: shell, stroke: line, 'stroke-width': 3 }, g);
+  path(g, 'M-7 -6L7 -6L11 0L7 6L-7 6L-11 0Z M-7 -6L-12 -13M7 -6L12 -13M-7 6L-12 13M7 6L12 13', { stroke: line, 'stroke-width': 2, fill: 'none' });
+  return g;
+}
+// a topic's tube from a to b (as in ch07): violet glass, its name on a plate, messages travelling it at RATE from t0
+function link(p, D, { a, b, name = '/chatter', plate = true, t0 = Infinity, v = 380, k1 = 120, max = 10, size = 26, s = .34, type = 'String' }) {
+  const g = G(p), [ax, ay] = a, [bx, by] = b, len = Math.hypot(bx - ax, by - ay), d = `M${ax} ${ay}L${bx} ${by}`;
+  const outer = path(g, d, { stroke: ROOMS.violet, 'stroke-width': 22 }), inner = path(g, d, { stroke: ROOMS.glass, 'stroke-width': 11 });
+  const slips = [...Array(max)].map(() => roomsSlip(g, { o: 0, s, type }));
+  const pl = plate ? pill(g, name, null, { x: (ax + bx) / 2, y: (ay + by) / 2 - 46, bg: ROOMS.violet, ink: '#fff', size, font: MONO, point: 12, line: ROOMS.violetDk }) : null;
+  if (pl) put(pl, { o: 1 });
+  clockRun(t => {
+    const on = new Set();
+    for (let k = 0; k <= k1; k++) {
+      const q = (t - (t0 + k / RATE)) * v / len; if (q < 0) break; if (q > 1) continue;
+      const j = k % max; on.add(j); put(slips[j], { o: Math.min(1, q * 8, (1 - q) * 8), x: ax + (bx - ax) * q, y: ay + (by - ay) * q });
+    }
+    slips.forEach((e, j) => { if (!on.has(j)) put(e, { o: 0, x: ax, y: ay }); });   // a hidden slip waits at the start (the same after a seek)
+  }, D, { tail: true });
+  return Object.assign(g, { plate: pl });
+}
+
+/* ---------- the number train: a charcoal engine at the left (its front faces the window), one car per number ---------- */
+const PITCH = 84, ELEN = 108;
+const wheel = (g, cx, r) => { const w = mk('g', { transform: `translate(${cx} ${-r})` }, g); mk('circle', { r, fill: CL.loco }, w); mk('circle', { r: r * .42, fill: CL.brass }, w); path(w, `M${-r * .8} 0H${r * .8}`, { stroke: CL.brass, 'stroke-width': 2.5 }); return Object.assign(w, { cx, r }); };
+function trainCar(p, n, { x = 0, y = 0, s = 1, base = false, o = 1, blank = false } = {}) {   /* drawn round the middle of its foot, on the rail */
+  const g = G(p, { x, y, s, o });
+  mk('rect', { x: -50, y: -26, width: 16, height: 7, rx: 3, fill: CL.brass }, g);                                   /* the coupling, on the engine's side */
+  mk('rect', { x: -37, y: -28, width: 74, height: 10, rx: 3, fill: CL.loco }, g);
+  g.wheels = [-20, 20].map(cx => wheel(g, cx, 11));
+  mk('rect', { x: -37, y: -82, width: 74, height: 56, rx: 8, fill: base ? CL.base : CL.car, stroke: base ? CL.baseDk : CL.carDk, 'stroke-width': 3 }, g);
+  if (!blank) T(g, String(n), { y: -41, size: 38, weight: 800, fill: ROOMS.ink, anchor: 'middle', font: MONO });
+  return g;
+}
+function trainEngine(p, { x = 0, y = 0 } = {}) {
+  const g = G(p, { x, y });
+  path(g, 'M52 -12L40 -28H-40L-54 -10H-40Z', { fill: CL.loco, stroke: 'none' });
+  mk('rect', { x: -40, y: -66, width: 62, height: 42, rx: 14, fill: CL.locoLt }, g);
+  mk('rect', { x: 8, y: -96, width: 40, height: 72, rx: 6, fill: CL.loco }, g); mk('rect', { x: 2, y: -102, width: 52, height: 9, rx: 4, fill: CL.brass }, g);
+  mk('rect', { x: 17, y: -84, width: 22, height: 22, rx: 4, fill: '#ffe9a0' }, g);
+  path(g, 'M-34 -64L-38 -92H-14L-18 -64Z', { fill: CL.loco, stroke: 'none' }); mk('rect', { x: -41, y: -97, width: 30, height: 8, rx: 4, fill: CL.brass }, g);
+  mk('circle', { cx: -42, cy: -46, r: 7, fill: '#ffd34d', stroke: CL.loco, 'stroke-width': 3 }, g);
+  g.wheels = [[-24, 11], [2, 11], [30, 14]].map(([cx, r]) => wheel(g, cx, r));
+  return g;
+}
+/* a train from its front (x) on the rail (y): t.cars[i], t.cx(i) a car's middle on the stage when the train stands at x, t.w(n)
+   its length with n cars. Its motion is one pure function of the beat clock (t.live(D), once):
+     t.couple(i, hit, k)  car i is set down on the rail and pushed left into the coupling, which closes at `hit` (the whole move
+       takes COUPLE * k s before it); the jolt runs forward along the train, car by car. Returns hit
+     t.drive(t0, dx, d, es)  the whole train rolls dx px from where it is, its wheels turning */
+const COUPLE = .62;
+function train(p, seq, { x, y, s = 1, base = 2, o = 1, blank = false, engine = true, hidden = Infinity, lift = 96, push = 48 } = {}) {
+  const g = G(p, { x, y, s, o }), off = engine ? ELEN + 6 : 0, eng = engine ? trainEngine(g, { x: ELEN / 2 }) : null;
+  const cars = seq.map((n, i) => trainCar(g, n, { x: off + PITCH * (i + .5), base: i < base, o: i >= hidden ? 0 : 1, blank })), x1 = i => off + PITCH * (i + .5);
+  const hits = [], drives = [];
+  const jolt = (t, j) => { let d = 0; for (const h of hits) { const u = t - h.hit - (h.i - j) * .05; if (h.i >= j && u > 0 && u < .7) d -= 8 * Math.exp(-6 * u) * Math.sin(17 * u) * (h.i === j ? .7 : 1); } return d; };
+  const moved = t => { let d = 0; for (const q of drives) if (t > q.t0) d += q.dx * q.es(clamp01((t - q.t0) / q.d)); return d; };
+  return Object.assign(g, { cars, eng, s, cx: i => x + s * x1(i), w: n => s * (off + PITCH * n), rail: y,
+    couple(i, hit, k = 1) { hits.push({ i, hit, k }); put(cars[i], { o: 0 }); return hit; },
+    drive(t0, dx, d = .8, es = ease2) { drives.push({ t0, dx, d, es }); return t0 + d; },
+    live(D) {
+      let lastW = null;
+      clockRun(t => {
+        const dx = moved(t); if (drives.length) { put(g, { x: Math.round((x + dx) * 2) / 2 }); const wq = Math.round(dx / s); if (wq !== lastW) { lastW = wq; [eng, ...cars].forEach(c => c && c.wheels.forEach(w => w.setAttribute('transform', `translate(${w.cx} ${-w.r}) rotate(${Math.round(wq / w.r * 57.3)})`))); } }
+        if (eng) put(eng, { x: ELEN / 2 + Math.round(jolt(t, -1) * 2) / 2 });
+        cars.forEach((c, i) => {
+          const h = hits.find(q => q.i === i); let ox = Math.round(jolt(t, i) * 2) / 2, oy = 0;
+          if (h && t < h.hit) {
+            const u = COUPLE + (t - h.hit) / h.k;                                                    /* 0: in the server's hand; COUPLE: it couples */
+            if (u < 0) return put(c, { o: 0, x: x1(i) + push, y: -lift });
+            oy = u < .3 ? -lift * (1 - (u / .3) ** 2) : -5 * Math.max(0, Math.sin(Math.PI * (u - .3) / .1)) * (u < .4 ? 1 : 0); ox = u < .42 ? push : push * (1 - ((u - .42) / .2) ** 2);
+            return put(c, { o: Math.round(clamp01(u / .12) * 20) / 20, x: Math.round((x1(i) + ox) * 2) / 2, y: Math.round(oy * 2) / 2 });
+          }
+          put(c, h ? { o: 1, x: x1(i) + ox, y: 0 } : { x: x1(i) + ox });
+        });
+      }, D, { tail: true });
+      return g;
+    } });
+}
+const railLine = (p, x0, x1, y) => { mk('rect', { x: x0, y: y - 1, width: x1 - x0, height: 7, rx: 3, fill: CL.rails }, p); };
+/* a photo of the train so far: what feedback carries, its sequence printed under it as in the terminal */
+const seqText = seq => `[${seq.join(', ')}]`;
+function photo(p, seq, { x = 0, y = 0, s = 1, o = 0, size = 22, r = 0 } = {}) {
+  const g = G(p, { x, y, s, o, r }), w = Math.max(150, screensWidth(seqText(seq), size) + 28), h = 112;
+  mk('rect', { x: -w / 2, y: -h / 2, width: w, height: h, rx: 7, fill: ROOMS.paper, stroke: ROOMS.yellowDk, 'stroke-width': 3 }, g);
+  mk('rect', { x: -w / 2 + 9, y: -h / 2 + 9, width: w - 18, height: 58, rx: 3, fill: '#c9dfe4' }, g);
+  mk('rect', { x: -w / 2 + 9, y: 4, width: w - 18, height: 7, fill: CL.bench }, g);
+  const k = Math.min(.42, (w - 34) / (ELEN + 6 + PITCH * seq.length)); train(g, seq, { x: -k * (ELEN + 6 + PITCH * seq.length) / 2, y: 5, s: k, blank: true });
+  T(g, seqText(seq), { y: h / 2 - 13, size, weight: 700, fill: ROOMS.ink, anchor: 'middle', font: MONO });
+  return Object.assign(g, { w, h });
+}
+/* the cancel bell, hung from (x, y); b.ring(t0, t1): it swings, with its marks, from t0 to t1 */
+function bell(p, D, { x, y, s = 1, hand = false, o = 1 } = {}) {
+  const g = G(p, { x, y, s, o }), sw = mk('g', {}, g);
+  if (hand) mk('rect', { x: -7, y: -4, width: 14, height: 34, rx: 6, fill: CL.benchDk }, sw); else { mk('rect', { x: -26, y: -8, width: 52, height: 10, rx: 4, fill: CL.loco }, g); path(sw, 'M0 0V26', { stroke: CL.loco, 'stroke-width': 6 }); }
+  mk('circle', { cx: 0, cy: 80, r: 9, fill: CL.brassDk }, sw);
+  path(sw, 'M0 24C-26 24 -24 56 -36 74H36C24 56 26 24 0 24Z', { fill: CL.brass, stroke: CL.brassDk, 'stroke-width': 3 });
+  path(sw, 'M-12 36Q-17 48 -20 62', { stroke: '#f3d588', 'stroke-width': 5 });
+  const marks = G(g, { o: 0 }); path(marks, 'M-46 34Q-58 52 -52 72M-62 26Q-78 52 -68 82M46 34Q58 52 52 72M62 26Q78 52 68 82', { stroke: CL.brass, 'stroke-width': 6 });
+  const spans = []; let last = null;
+  clockRun(t => { const on = spans.find(([a, b]) => t >= a && t < b), r = on ? Math.round(16 * Math.sin((t - on[0]) * 15) * 2) / 2 : 0; if (r !== last) { last = r; sw.setAttribute('transform', r ? `rotate(${r})` : ''); } }, D, { tail: true });
+  return Object.assign(g, { marks, ring(t0, t1) { spans.push([t0, t1]); tw(marks, { o: 1 }, t0, .12); if (t1 < D) tw(marks, { o: 0 }, t1, .2); return g; } });
+}
+/* the plate under the workshop's bell: has anyone asked to cancel? (is_cancel_requested) */
+function askPlate(p, x, y, t1 = null) {
+  const g = G(p, { x, y }), mkp = (str, bg, ink) => { const e = pill(g, str, null, { x: 0, y: 0, bg, ink, size: 24, line: '#3f362f' }); return put(e, { o: 1 }); };
+  const no = mkp('取消：沒有', '#efe6d4', ROOMS.ink), yes = put(mkp('取消：有', CL.brass, ROOMS.ink), { o: 0 });
+  if (t1 != null) { tw(no, { o: 0 }, t1, .1); tw(yes, { o: 1 }, t1, .1); }
+  return g;
+}
+
+/* ---------- the service window (chapter 8's ticket booth), with a lower one for a stage half full of terminals ---------- */
+/* drawn round the middle of its floor (x, y) at scale s: 480 wide at the counter. H: the opening's height (280); awning false:
+   a plain front. who: the robot inside; name: its sign; shut 0..1: the roller shutter. As in chapter 8. */
+function booth(p, D, { x = 800, y = FLOOR, s = 1, name = ACT, who = 'server', shut = 0, o = 1, signSize = 34, H = 280, awning = true, signDy = 0, thru = false } = {}) {
+  const g = G(p, { x, y, s, o }), L = { back: G(g), inside: G(g), front: G(g), shutter: G(g), top: G(g) }, T0 = -160 - H, trim = CL.trim;
+  mk('rect', { x: -170, y: T0, width: 340, height: H, fill: CL.inside }, L.back); mk('rect', { x: -170, y: T0, width: 340, height: H / 4, fill: CL.insideLt }, L.back);
+  if (thru) { mk('rect', { x: -170, y: T0, width: 340, height: H, fill: CL.shop }, L.back); let d = ''; for (let k = 1; k * 55 < H - 60; k++) d += `M-170 ${T0 + k * 55}H170`; path(L.back, d, { stroke: CL.shopLn, 'stroke-width': 2 }); mk('rect', { x: -170, y: -222, width: 340, height: 70, fill: CL.bench }, L.back); mk('rect', { x: -170, y: -226, width: 340, height: 10, fill: CL.benchLt }, L.back); }   /* the workshop seen through it */
+  const rb = who ? robot(L.inside, who, { x: 0, y: -137, s: Math.min(.8, .8 * (H - 4) / 276) }) : null;
+  if (rb) { put(rb.tag, { o: 1, s: 1 }); rb.live(D); }
+  path(L.front, `M-220 ${T0 - 60}H220V0H-220Z M-170 ${T0}V-160H170V${T0}Z`, { fill: CL.booth, stroke: '#b9a37c', 'stroke-width': 5, 'fill-rule': 'evenodd' });
+  [-220, 194].forEach(px => mk('rect', { x: px, y: T0 - 60, width: 26, height: 220 + H, fill: ROBOT.server.light }, L.front));
+  mk('rect', { x: -176, y: T0 - 6, width: 352, height: H + 12, rx: 8, fill: 'none', stroke: trim, 'stroke-width': 12 }, L.front);
+  mk('rect', { x: -186, y: -128, width: 372, height: 104, rx: 8, fill: 'none', stroke: CL.boothDk, 'stroke-width': 6 }, L.front);
+  const hatch = put(mk('rect', { x: -186, y: -128, width: 372, height: 104, rx: 8, fill: CL.inside }, L.front), { o: 0 });
+  mk('rect', { x: -240, y: -172, width: 480, height: 22, rx: 6, fill: CL.counter }, L.front); mk('rect', { x: -240, y: -156, width: 480, height: 8, rx: 4, fill: CL.counterDk }, L.front);
+  if (awning) {
+    for (let k = 0; k < 8; k++) path(L.top, `M${-240 + k * 60} ${T0 - 100}H${-180 + k * 60}V${T0 - 66}Q${-210 + k * 60} ${T0 - 44} ${-240 + k * 60} ${T0 - 66}Z`, { fill: k % 2 ? '#fffdf8' : trim, stroke: trim, 'stroke-width': 3 });
+    mk('rect', { x: -252, y: T0 - 112, width: 504, height: 16, rx: 6, fill: trim }, L.top);
+  }
+  const keys = [], SL = 16, SH = H / SL;
+  const sl = [...Array(SL)].map((_, k) => mk('rect', { x: -170, y: T0 + k * SH, width: 340, height: 0, fill: CL.shutter }, L.shutter));
+  const seams = [...Array(SL)].map((_, k) => mk('rect', { x: -170, y: T0 + k * SH + SH - 4, width: 340, height: 0, fill: CL.shutterDk }, L.shutter));
+  const bar = mk('rect', { x: -174, y: T0 - 8 + H * shut, width: 348, height: 12, rx: 4, fill: CL.shutterDk }, L.shutter);
+  mk('rect', { x: -182, y: T0 - 20, width: 364, height: 20, rx: 6, fill: CL.shutterDk }, L.shutter);
+  const qAt = t => { let q = shut; for (const [t0, q1, d] of keys) { if (t < t0) break; q = q + (q1 - q) * ease2(Math.min(1, (t - t0) / d)); } return q; };
+  let lastH = -1;
+  const drawShut = t => { const h = Math.round(H * qAt(t)); if (h === lastH) return; lastH = h; sl.forEach((e, k) => e.setAttribute('height', Math.max(0, Math.min(SH, h - k * SH)))); seams.forEach((e, k) => e.setAttribute('height', h >= (k + 1) * SH ? 4 : 0)); bar.setAttribute('y', T0 - 8 + h); };
+  drawShut(0); clockRun(drawShut, D, { tail: true });
+  let sign = null;
+  if (name) {
+    const w = Math.max(300, screensWidth(name, signSize) + 48), up = awning ? 152 : 92, sy = T0 - up + signDy;
+    sign = G(L.top, { x: 0, y: sy });
+    if (awning) path(sign, `M${-w / 2 + 40} 34V60M${w / 2 - 40} 34V60`, { stroke: trim, 'stroke-width': 6 });
+    mk('rect', { x: -w / 2, y: -34, width: w, height: 68, rx: 14, fill: CL.sign, stroke: trim, 'stroke-width': 5 }, sign);
+    T(sign, name, { y: signSize * .36, size: signSize, weight: 700, fill: ROOMS.ink, anchor: 'middle', font: MONO }).setAttribute('data-sign', name);
+  }
+  const local = ([lx, ly]) => [x + s * lx, y + s * ly];
+  return Object.assign(g, { L, rb, sign, local, s, x, y, hatch, hatchAt: local([0, -30]), shelf: lx => local([lx, -186]), top: y + s * (T0 - (awning ? 190 : 130)),
+    shutTo(t, q, dur = .8) { keys.push([t, q, dur]); keys.sort((a, b) => a[0] - b[0]); return g; } });
+}
+
+/* ---------- the workshop behind the window: a dark room cut open, a bench with rails, the server behind it, the bell on the wall ---------- */
+/* x0..x1 its walls, top its ceiling, floor its ground; the server stands behind the bench at rx, the bell hangs at bx, the
+   train's front is at tx. f.hand(t): where the server's left hand is */
+function factory(p, D, { x0, x1, top, floor = FLOOR, rx, bx, tx, ts = 1, seq, hidden = 2, rs = .8, who = 'server', plate = null, bellS = .9, roof = true, trim = CL.trim, noBell = false } = {}) {
+  const g = G(p), back = G(g), mid = G(g), front = G(g), over = G(g), rail = floor - 62;
+  if (roof) { let d = `M${x0 - 12} ${top}`; const n = Math.max(2, Math.round((x1 - x0) / 170)), w = (x1 - x0 + 24) / n; for (let k = 0; k < n; k++) d += `L${x0 - 12 + k * w} ${top - 34}L${x0 - 12 + (k + 1) * w} ${top}`; path(back, d + 'Z', { fill: trim, stroke: 'none' }); }
+  mk('rect', { x: x0, y: top, width: x1 - x0, height: floor - top, fill: CL.shop }, back);
+  let bricks = ''; for (let y = top + 44, k = 0; y < floor - 150; y += 44, k++) bricks += `M${x0} ${y}H${x1}`; path(back, bricks, { stroke: CL.shopLn, 'stroke-width': 2, 'stroke-linecap': 'butt' });
+  mk('rect', { x: x0, y: top, width: x1 - x0, height: floor - top, fill: 'none', stroke: trim, 'stroke-width': 12 }, over);
+  const rb = robot(mid, who, { x: rx, y: floor - 152 + 64 * rs, s: rs }); put(rb.tag, { o: 1, s: 1 });
+  mk('rect', { x: x0 + 6, y: floor - 146, width: x1 - x0 - 12, height: 90, fill: CL.bench }, front); mk('rect', { x: x0 + 6, y: floor - 150, width: x1 - x0 - 12, height: 9, fill: CL.benchLt }, front);
+  mk('rect', { x: x0 + 6, y: floor - 56, width: x1 - x0 - 12, height: 52, fill: CL.benchDk }, front); railLine(front, x0 + 20, x1 - 20, rail);
+  const tr = seq ? train(front, seq, { x: tx, y: rail, s: ts, hidden }) : null; if (tr) tr.live(D);
+  const b = noBell ? null : bell(back, D, { x: bx, y: top + 14, s: bellS }), pl = noBell ? null : askPlate(back, bx, top + 14 + 90 * bellS + 26, plate);
+  return Object.assign(g, { rb, train: tr, bell: b, plate: pl, back, mid, front, over, rail, hand: (t, k = 'L') => rb.handAt(t, k) });
+}
+const bracket = (p, x0, x1, y, color, o = 0) => path(p, `M${x0} ${y}V${y + 14}H${x1}V${y}`, { stroke: color, 'stroke-width': 5, 'stroke-linejoin': 'round' }, { o });
+const arrowTo = (p, [ax, ay], [bx, by], color, { w = 6, dash, o = 0 } = {}) => {
+  const a = Math.atan2(by - ay, bx - ax), h = 8 + w * 1.6, g = G(p, { o });
+  path(g, `M${ax} ${ay}L${bx} ${by}`, { stroke: color, 'stroke-width': w, ...(dash ? { 'stroke-dasharray': dash } : {}) });
+  path(g, `M${bx - h * Math.cos(a - .5)} ${by - h * Math.sin(a - .5)}L${bx} ${by}L${bx - h * Math.cos(a + .5)} ${by - h * Math.sin(a + .5)}`, { stroke: color, 'stroke-width': w }); return g;
+};
+const barsOf = (tp, rows, t0, o = 1) => rows.forEach(r => tw(tp.bar(r), { o }, t0, .3));
+const cross = (p, x, y, r = 16, o = 0) => { const g = G(p, { x, y, o }); mk('circle', { r, fill: CL.bad, stroke: '#fffdf8', 'stroke-width': 4 }, g); path(g, `M${-r * .4} ${-r * .4}L${r * .4} ${r * .4}M${r * .4} ${-r * .4}L${-r * .4} ${r * .4}`, { stroke: '#fff', 'stroke-width': 4.5 }); return g; };
+const tickMark = (p, x, y, r = 16, o = 0) => { const g = G(p, { x, y, o }); mk('circle', { r, fill: CL.good, stroke: '#fffdf8', 'stroke-width': 4 }, g); path(g, `M${-r * .45} 0L${-r * .1} ${r * .38}L${r * .48} ${-r * .34}`, { stroke: '#fff', 'stroke-width': 4.5 }); return g; };
+/* the last line of the course's file with `needle` (the return after the loop, not the one inside the check) */
+const lastLine = (file, needle) => codeBody(file).filter(l => l.includes(needle)).at(-1);
+const flagSign = (p, str, x, y, size, color) => { const w = screensWidth(str, size) + 36, g = G(p, { x, y }); mk('rect', { x: -w / 2, y: -size * .95, width: w, height: size * 1.9, rx: 12, fill: CL.sign, stroke: color, 'stroke-width': 4 }, g); T(g, str, { y: size * .34, size, weight: 700, fill: ROOMS.ink, anchor: 'middle', font: MONO }).setAttribute('data-sign', str); return Object.assign(g, { w }); };
+
+const out2 = q => 1 - (1 - q) * (1 - q) * (1 - q);                                                  /* rolling out, slowing down */
+/* the inside of the workshop, filling the stage, and a bench with rails on its own */
+function inShop(p) {
+  mk('rect', { x: -400, y: -100, width: 2400, height: 1100, fill: CL.shop }, p); let d = ''; for (let y = 60; y < LOW; y += 56) d += `M-400 ${y}H2000`; path(p, d, { stroke: CL.shopLn, 'stroke-width': 2 });
+  mk('rect', { x: -400, y: LOW, width: 2400, height: 400, fill: CL.benchDk }, p); mk('rect', { x: -400, y: LOW, width: 2400, height: 6, fill: CL.bench }, p);
+}
+function bench(p, x0, x1, floor, h = 132) {
+  const g = G(p), y = floor - h, rail = floor - h + 70; mk('rect', { x: x0, y, width: x1 - x0, height: h, rx: 6, fill: CL.bench }, g); mk('rect', { x: x0 - 8, y: y - 6, width: x1 - x0 + 16, height: 12, rx: 5, fill: CL.benchLt }, g); mk('rect', { x: x0, y: rail + 8, width: x1 - x0, height: floor - rail - 8, rx: 4, fill: CL.benchDk }, g); railLine(g, x0 + 10, x1 - 10, rail);
+  return Object.assign(g, { rail });
+}
+/* the .action file as a work order in three parts: every row is a line of the file. tape: the three notes covered (q1) */
+function fileForm(p, { x, y, w, title, size = 30, tape = false } = {}) {
+  const g = G(p), th = size * 1.6, rowH = size * 1.55, pad = size * .45, parts = [], dashes = [], tapes = []; let at = y + th;
+  const card = mk('rect', { x, y, width: w, height: 10, rx: 14, fill: ROOMS.paper, stroke: ROOMS.yellowDk, 'stroke-width': 4 }, g); mk('rect', { x: x + 2, y: y + 2, width: w - 4, height: th, rx: 12, fill: '#f4dc84' }, g); T(g, title, { x: x + size * .7, y: y + th * .7, size: size * .92, weight: 700, fill: ROOMS.dim, font: MONO });
+  const tints = [ROBOT.client.light, ROBOT.server.light, ROOMS.violetLt], groups = FILE.join('\n').split('\n---\n').map(s => s.split('\n'));
+  groups.forEach((rows, i) => { const h0 = rows.length * rowH + 2 * pad, tint = put(mk('rect', { x: x + 10, y: at + 4, width: w - 20, height: h0 - 8, rx: 10, fill: tints[i] }, g), { o: 0 });
+    rows.forEach((r, k) => { T(g, r, { x: x + size * .9, y: at + pad + (k + .7) * rowH, size, weight: r.startsWith('#') ? 500 : 700, fill: r.startsWith('#') ? ROOMS.dim : ROOMS.ink, font: MONO });
+      if (tape && r.startsWith('#')) { const e = G(g); mk('rect', { x: x + size * .6, y: at + pad + k * rowH + 3, width: w - size * 1.6, height: rowH - 6, rx: 4, fill: '#d9cfb6' }, e); tapes.push(e); } });
+    parts.push({ tint, cy: at + h0 / 2, y0: at, y1: at + h0 }); at += h0;
+    if (i < 2) { const box = put(mk('rect', { x: x + 14, y: at + 3, width: w - 28, height: rowH - 6, rx: 8, fill: '#ffe08a', stroke: ROOMS.yellowDk, 'stroke-width': 4 }, g), { o: 0 }); T(g, '---', { x: x + size * .9, y: at + rowH * .7, size: size * 1.1, weight: 800, fill: ROOMS.yellowDk, font: MONO }); dashes.push({ box, cy: at + rowH / 2 }); at += rowH; } });
+  card.setAttribute('height', at - y + 6); return Object.assign(g, { parts, dashes, tapes, h: at - y + 6 });
+}
+/* q2's answer: the half train out of the window, with its real result line */
+function photoFree(p, seq) { const g = G(p, { o: 0 }), t = train(g, seq, { x: 70, y: 768, s: 1.02 }); const n = note(g, '做到一半的火車', 0, 726, CL.good, { size: 32 }); put(n, { o: 1, x: 70 + t.w(4) + 30 + n.w / 2 }); return g; }
+/* week 14's little car seen from above, facing +x: a body, two wheels, a lidar */
+function navBot(p) {
+  const g = G(p); [[-6, -30], [-6, 30]].forEach(([x, y]) => mk('rect', { x: x - 17, y: y - 8, width: 34, height: 16, rx: 5, fill: '#2b2f35' }, g)); mk('rect', { x: -36, y: -26, width: 72, height: 52, rx: 14, fill: '#f0ead9', stroke: CL.loco, 'stroke-width': 5 }, g);
+  mk('circle', { cx: -6, cy: 0, r: 14, fill: CL.loco }, g); mk('circle', { cx: -6, cy: 0, r: 6, fill: CL.brass }, g); path(g, 'M22 -11L34 0L22 11', { stroke: CL.loco, 'stroke-width': 5 }); return g;
+}
+
+/* ---------- acting ---------- */
+const setClock = (ck, q, ring = 0) => ck.time(Math.round(clamp01(q) * 200) / 200, ring);              /* in steps, so a seek and a play-through draw the same face */
+const typedAt = (t0, str, cps = 40) => t0 + .4 + str.length / cps;                                  /* when a command typed from t0 (termAt) is complete */
+/* a photo is taken at t (a flash at `from`), then flies to `to` and lands: e.land */
+function shoot(p, D, seq, t, from, to, { d = .5, h = 60, s = 1 } = {}) {
+  const f = mk('circle', { cx: from[0], cy: from[1], r: 12, fill: '#fffdf2' }, p); put(f, { o: 0 }); tw(f, { o: .95 }, t, .05); tw(f, { a_r: 84, o: 0 }, t + .05, .28, out);
+  const e = photo(p, seq, { x: from[0], y: from[1] }), land = t + .32 + d; put(e, { s: .3 * s }); tw(e, { o: 1 }, t + .04, .08); tw(e, { s }, t + .04, .24, back);
+  carry(e, D, [[0, from], [t + .32, to, d, h]]); tw(e, { s: 1.08 * s }, land, .08); tw(e, { s }, land + .08, .16); return Object.assign(e, { land });
+}
+/* photos taken one after another, each landing on the last: list of { land } */
+function album(p, D, shots, from, to, o) { const es = shots.map(([s, t]) => shoot(p, D, s, t, typeof from === 'function' ? from(s) : from, to, o)); es.forEach((e, k) => { if (k) gone(es[k - 1], e.land + .02, .06); }); return es; }
+/* the server at the bench behind a train: it steps beside each next car's place, sets the car down, pushes it home. laps [[i, hit, k]] */
+function work(rb, tr, laps, { s, look = .3 } = {}) {
+  laps.forEach(([i, hit, k = 1], n) => {
+    const t0 = hit - (COUPLE + .06) * k, free = n ? laps[n - 1][1] + .1 : -Infinity; rb.walk(Math.max(free, t0 - .5 * k), tr.cx(i) + 172 * s, 640 / Math.max(.6, k));
+    rb.to(t0 - .1, { L: [66, 118], R: [10, -4], head: -4 }, .2 * k).eyes(t0 - .1, -.8, .1, .2).to(t0 + .1 * k, 'coupleL', .3 * k).eyes(t0 + .15, -.8, .7, .2).to(hit - .16 * k, { L: [74, 104], R: [10, -4], head: -8 }, .16 * k).to(hit + .12, 'rest', .3);
+  }); return rb;
+}
+/* the train comes out of a hatch towards the viewer, down to the floor */
+function rollOut(tr, D, t0, [hx, hy], [x, y], { s = .74, d = .75, hatch } = {}) {
+  if (hatch) { tw(hatch, { o: 1 }, t0 - .2, .2); tw(hatch, { o: 0 }, t0 + d + .3, .4); }
+  put(tr, { o: 0, x: hx, y: hy, s: s * .3 }); tw(tr, { o: 1 }, t0, .15); tw(tr, { x, s }, t0, d, out2); tw(tr, { y: y - 14 }, t0, d * .55, out); tw(tr, { y }, t0 + d * .55, d * .45, slowIn); tw(tr, { y: y - 5 }, t0 + d, .09, out); tw(tr, { y }, t0 + d + .09, .1, slowIn); return t0 + d + .2;
+}
+/* a call running from one bell to the other: three rings along the way */
+function hail(p, D, t0, [ax, ay], [bx, by], d = .4) { [0, .09, .18].forEach(k => { const e = mk('circle', { r: 15, fill: 'none', stroke: CL.brass, 'stroke-width': 5 }, p); put(e, { x: ax, y: ay, o: 0 }); tw(e, { o: .95 }, t0 + k, .06); carry(e, D, [[0, [ax, ay]], [t0 + k, [bx, by], d, 70, q => q]]); tw(e, { o: 0 }, t0 + k + d - .06, .08); }); return t0 + d; }
+/* 放慢 / 快轉 with its rate to one decimal; none where the picture runs at real speed */
+function rateBadge(p, spans) { spans.forEach(([t0, t1, rate]) => { if (Math.abs(rate - 1) < .08) return; const slow = rate < 1, k = slow ? 1 / rate : rate, b = pill(p, slow ? '放慢' : '快轉', `${+k.toFixed(1)} 倍`, { x: 0, y: 852, bg: '#3d3833', ink: '#fff', size: 24 }); put(b, { x: 1584 - b.w / 2 }); tw(b, { o: .92 }, t0, .3); if (t1 != null) tw(b, { o: 0 }, t1, .3); }); }
+const last = (...ts) => Math.max(...ts);                                                             /* the latest of these times: a mark, and the end of what must come first */
+const thump = (e, t, k, s) => { tw(e, { s: s * k }, t, .12, out); tw(e, { s }, t + .12, .3); };                /* a pulse for something drawn at scale s */
+/* a slip carried beside the raised hand, clear of the face */
+const held = (rb, k = 'R') => t => { const [x, y] = rb.handAt(t, k), q = st(rb).s / .8; return [x + (k === 'R' ? 54 : -54) * q, y - 14 * q]; };
+const fidget = (rb, t0, t1, poses, per = .9) => { for (let t = t0, k = 0; t < t1; t += per, k++) rb.to(t, poses[k % poses.length], per * .55); return rb; };
+/* a slip or a sign that drops in and settles */
+const dropIn = (e, t, y, { h = 60, d = .3 } = {}) => { put(e, { o: 0, y: y - h }); tw(e, { o: 1 }, t, .12); tw(e, { y }, t, d, slowIn); tw(e, { y: y - 7 }, t + d, .09, out); tw(e, { y }, t + d + .09, .1, slowIn); return e; };
+
+/* the real lines the server and client beats show; an elision mark (gap) stands at the depth of the lines it leaves out, so no line
+   seems to change its branch or its loop */
+const gap = n => ' '.repeat(n) + '⋮';
+const LOOP = [...pick('fibonacci_server', ['for i in range(1, order):', 'if goal_handle.is_cancel_requested:', gap(16), 'feedback.sequence.append(', 'goal_handle.publish_feedback(', gap(12), 'time.sleep(1.0)', 'goal_handle.succeed()']), lastLine('fibonacci_server', 'return Fibonacci.Result(')];
+const OPENING = pick('fibonacci_server', ['self.server = ActionServer(', "self, Fibonacci, 'ros_tutorial_action'", 'execute_callback=self.execute', gap(12)]);
+const CLIENT = pick('fibonacci_client', ['client.wait_for_server()', 'def on_feedback(msg):', "info(f'feedback:", 'client.send_goal_async(', 'goal_handle = wait_for(', 'if not goal_handle.accepted:', gap(12), 'else:', 'get_result_async()', 'response = wait_for(']);
+
+/* ---------- beats: [id, title, run(m, D), extra] ---------- */
+/* Every action hangs on a mark; where one thing causes another, the later time is last(its mark, the end of the earlier one),
+   so the order holds whatever the pauses of the voice. */
+const LIFT = 172;                                                                                      /* the server's feet, this far (at s 1) right of the car in its hand */
+const BEATS = [
+  ['open', '要做很久的工作', (m, D) => {
+    const p = panel(0); lobby(p);
+    const B = booth(p, D, { x: 870, name: '/ros_tutorial_srv' }), sv = B.rb;
+    const cl = robot(p, 'client', { x: 180, y: FLOOR, s: .9, pose: 'holdR' }); put(cl.tag, { o: 1, s: 1 });
+    /* two plus three: the service answers at once (chapter 8's real run) */
+    const here = cl.walk(.1, 503, 330), tG = last(m('q', -.1), here), tOn = tG + .5, tA = last(m('ans', .1), tOn + .35);
+    const TX = C.service23.map(shortTs), tp = term(p, TX, { x: 30, y: 28, w: 550 }, { rows: 2, size: 22, title: 'client 的終端機' });
+    termAt(tp, TX, [[.3, 0, true], [tA, 2]], D, { cps: 40 }); fadeIn(tp, .1);
+    const s1 = paper(p, ['a: 2', 'b: 3'], { head: 'request' }), r1 = paper(p, ['result: 5'], { head: 'response', size: 28 }); put(s1, { o: 1 });
+    carry(s1, D, [[0, held(cl)], [tG + .15, [710, 505], .35, 30]]); gone(s1, tA - .25, .15); cl.to(tG - .1, 'giveR', .3);
+    sv.eyes(tOn - .1, -.5, .7).to(tOn, 'takeL', .25).to(tA - .05, 'giveL', .2).to(tA + .5, 'rest', .4); tw(r1, { o: 1 }, tA - .05, .15); carry(r1, D, [[0, [790, 500]], [tA, [710, 512], .25, 24]]); pulse(r1, tA + .3, 1.1);
+    const fastN = note(p, '馬上就有答案', 710, 428, CL.good, { size: 30, point: 14 }); popIn(fastN, tA + .35); cl.face(tA + .25, 'happy').hop(tA + .3, 14);
+    /* a job of twenty seconds: she stands there, not knowing, and cannot change her mind */
+    const tOut = last(m('long', -.1), tA + 1); let tS = last(m('eg', .55), tOut + 1.9); [tp, r1, fastN].forEach(e => gone(e, tOut));
+    const s3 = paper(p, ['很久的工作'], { size: 26 }); s3.texts[0].setAttribute('font-family', UI); tw(s3, { o: 1 }, tOut + .75, .2); track(s3, D, [[0, held(cl)]]); gone(s3, tS - .55, .1); cl.walk(tOut, 380, 300); const back2 = cl.walk(tOut + .95, 503, 300); tS = last(tS, back2);
+    cl.to(tOut, 'takeL', .35).to(tOut + .6, 'holdR', .35).face(tOut, 'smile').to(tS + .1, 'giveR', .3); const tL = tS + .6; cl.to(tL + .1, 'rest', .4).eyes(tL, .6, -.1);
+    const s2 = paper(p, ['要做 20 秒'], { size: 26 }); s2.texts[0].setAttribute('font-family', UI); popIn(s2, tS - .5, .35); carry(s2, D, [[0, held(cl)], [tS + .2, [725, 512], .35, 26]]);
+    const tEnd = last(m('action', .1), tL + 3), K = 1.5, secsAt = t => Math.max(0, Math.min(19, (Math.min(t, tEnd) - tL) * K));
+    const ck = roomsClock(p, { x: 1340, y: 330, s: 2.7 }); popIn(ck, tL - .4); put(ck, { s: .6 * 2.7 }); tw(ck, { s: 2.7 }, tL - .4, .45, back); clockRun(t => setClock(ck, secsAt(t) / 20), D, { tail: true });
+    const lab = pill(p, '已經等了 0 秒', null, { x: 1340, y: 510, bg: '#fffdf8', ink: ROOMS.ink, size: 32, line: ROOMS.dim }), lt = lab.querySelector('text'); lt.setAttribute('text-anchor', 'middle'); put(lt, { x: 0 }); lab.querySelector('rect').setAttribute('width', lab.w + 24); lab.querySelector('rect').setAttribute('x', -lab.w / 2 - 12); popIn(lab, tL - .2);
+    let lastS = -1; clockRun(t => { const k = Math.floor(secsAt(t)); if (k !== lastS) { lastS = k; lt.textContent = `已經等了 ${k} 秒`; } }, D, { tail: true }); rateBadge(p, [[tL, tEnd - .2, K]]);
+    sv.eyes(tL, .3, .8); fidget(sv, tL, tEnd - .5, ['busy', { L: [70, 30], R: [20, -10], head: -5 }, { L: [20, -10], R: [70, 30], head: 6 }], .7).to(tEnd - .3, 'rest', .3);   /* it works on, head down, and says nothing */
+    const tW = last(m('where'), tL + .6), tU = last(m('undo', .1), tW + 1); cl.to(m('stand', .1), 'tiltR', .5).face(m('stand', .1), 'flat').eyes(m('stand', .6), .9, -.7).eyes(tW - .2, .7, -.2).face(tW, 'o').to(tW, 'reachR', .35).to(tW + .8, 'tiltL', .4).face(tU, 'flat').to(tU, 'shrug', .35).to(tU + 1.1, 'shrugL', .4);
+    const b1 = robotSay(p, ['做到哪了？'], { x: 300, y: 250, to: [440, 380], size: 36, o: 0 }), b2 = robotSay(p, ['我不想要了……'], { x: 300, y: 250, to: [440, 380], size: 36, o: 0 }); popIn(b1, tW); gone(b1, tU - .15, .12); popIn(b2, tU); gone(b2, tEnd - .25, .2);
+    const n1 = note(p, '沒有回報', 1340, 590, CL.bad, { size: 28 }), n2 = note(p, '沒辦法取消', 1340, 650, CL.bad, { size: 28 }); popIn(n1, tW + .45); popIn(n2, tU + .6); [ck, lab, n1, n2, s2].forEach(e => gone(e, tEnd - .15, .25));
+    /* such work goes to an action */
+    const tt = G(p, { x: 1340, y: 330 }), tp1 = pill(tt, 'action', null, { x: 0, y: 0, bg: ROBOT.server.dark, size: 62 }), t2 = note(tt, '會回報進度', 0, 100, FEED, { size: 34 }), t3 = note(tt, '可以取消', 0, 166, CL.brassDk, { size: 34 }); popIn(tp1, tEnd + .1, .5); popIn(t2, tEnd + .75); popIn(t3, tEnd + 1.15); pulse(tp1, tEnd + 1.8, 1.07);
+    cl.face(tEnd + .15, 'happy').to(tEnd, 'rest', .3).eyes(tEnd + .1, .9, -.5).hop(tEnd + .75, 9).hop(tEnd + 1.15, 9); sv.eyes(tEnd, .9, -.3); cl.live(D);
+  }, { lead: false }],
+
+  ['shop', '後面的工坊', (m, D) => {
+    const p = panel(0); lobby(p);
+    const seq = RES5, F = factory(p, D, { x0: 700, x1: 1572, top: 120, rx: 762, bx: 830, tx: 770, seq, hidden: 0 }), tr = F.train;
+    /* the wall beside the window goes up like a shop's door: the workshop */
+    const wall = G(p); mk('rect', { x: 684, y: 76, width: 916, height: 624, fill: CL.wall }, wall); mk('rect', { x: 684, y: FLOOR - 190, width: 916, height: 190, fill: CL.wallLo }, wall); mk('rect', { x: 684, y: FLOOR - 198, width: 916, height: 9, fill: CL.rail }, wall); mk('rect', { x: 684, y: 698, width: 916, height: 10, fill: CL.greyDk }, wall);
+    const tO = m('shop', -.35); tw(wall, { y: 8 }, tO - .15, .15); tw(wall, { y: -720 }, tO, 1, q => q * q * (3 - 2 * q));
+    const B = booth(p, D, { x: 480, s: .8, thru: true }); B.rb.to(.6, 'waveL', .3).to(1.4, 'rest', .3); B.rb.walk(tO, 230, 420); tw(B.rb, { o: 0 }, tO + .4, .2);
+    put(F.rb, { o: 0 }); tw(F.rb, { o: 1 }, tO + .55, .2); F.rb.walk(tO + .55, tr.cx(2) + LIFT * .8, 420);
+    const shopL = note(p, '工坊', 1136, 170, RESULT, { size: 34 }); popIn(shopL, tO + .8);
+    /* goal: the work order goes in, and up on the wall */
+    const cl = robot(p, 'client', { x: -100, y: FLOOR, s: .8, pose: 'holdR' }); put(cl.tag, { o: 1, s: 1 }); const here = cl.walk(.1, 186, 260), tG = last(m('goal', .5), here + .1, tO + 1), tIn = last(m('train', -.5), tG + 1), home = [1010, 300]; cl.eyes(.2, .7, -.2);
+    const g1 = paper(p, ['order: 5'], { head: 'goal', size: 28, o: 1 }); carry(g1, D, [[0, held(cl)], [tG, B.shelf(-90), .4, 26], [tIn, home, .6, 40]]); pulse(g1, tIn + .6, 1.08);
+    cl.to(tG - .25, 'giveR', .35).to(tG + .6, 'rest', .4); const gl0 = note(p, 'goal：目標', 330, 370, GOAL, { size: 30, point: 12 }), gl = note(p, '工單', 1010, 232, GOAL, { size: 28, point: 10 }); popIn(gl0, last(m('goal', 1.1), tG + .3)); gone(gl0, tIn - .1); popIn(gl, tIn + .7); gone(shopL, tIn - .2);
+    /* the train: engine, 0 and 1 roll in; then a car, a photo, a car, a photo */
+    const tT = last(m('train', .3), tIn + .3); put(tr, { o: 0 }); tw(tr, { o: 1 }, tT, .15); [0, 1].forEach(i => put(tr.cars[i], { o: 1 })); tr.drive(-1, 480, .5); tr.drive(tT, -480, .95, out2); F.rb.eyes(tT, .5, .5).eyes(tT + .8, -.7, .6);
+    const h1 = last(m('fb', .9), tT + 1.7), h2 = last(m('photo', 1.5), h1 + 1.45), h3 = h2 + 1.4; const go = [840, 440], at = [168, 318];
+    const early = album(p, D, [[show5[0], h1 + .3], [show5[1], h2 + .3], [show5[2], h3 + .3]], [900, 500], at, { d: .55, h: 24 });
+    const tB = last(m('bell', -.1), early[2].land + .1), tC = last(m('cancel'), tB + .7), h4 = last(m('result', .85), tC + 1.2), ph4 = shoot(p, D, show5[3], h4 + .3, [900, 500], at, { d: .55, h: 24 }), tO2 = last(m('deliver'), ph4.land + .15); gone(early[2], ph4.land + .02, .06);
+    [h1, h2, h3, h4].forEach((h, k) => tr.couple(2 + k, h)); work(F.rb, tr, [[2, h1], [3, h2], [4, h3], [5, h4]], { s: .8 });
+    const fl = note(p, 'feedback：進度', 160, 226, FEED, { size: 30, point: 12 }); popIn(fl, early[0].land + .1); early.concat(ph4).forEach((e, k) => { cl.eyes(e.land - .4, .5, -.8); if (k) pulse(fl, e.land, 1.07); }); cl.face(early[0].land, 'happy').hop(early[0].land, 9);
+    /* the bell in her hand: only shown, nobody rings (the last car is still to come), so the plate on the wall stays at 沒有 */
+    const hb = bell(p, D, { x: 0, y: 0, s: .72, hand: true, o: 0 }); tw(hb, { o: 1 }, tB, .2); track(hb, D, [[0, t => { const [x, y] = cl.handAt(t, 'L'); return [x, y - 6]; }]]);
+    cl.to(tB - .1, 'liftBell', .4).eyes(tB + .1, -.7, .1).to(tC, { ...ROBOT_POSE.liftBell, L: [74, 158] }, .25).to(tC + .4, 'liftBell', .3).eyes(h4 - .3, .7, -.1); F.rb.eyes(h3 + .9, -.6, .2).face(h3 + 1, 'smile');
+    const c1 = note(p, '取消鈴', 76, 742, CL.brassDk, { size: 30 }), c2 = note(p, '中途可以取消', 128, 742, CL.brassDk, { size: 30 }); popIn(c1, tB + .25); gone(c1, tC - .1, .12); popIn(c2, tC); gone(c2, h4 - .3); cl.to(h4 - .2, 'ringL', .4);
+    /* nobody cancelled: the whole train comes out */
+    tr.drive(tO2, -300, .6, slowIn); tw(tr, { o: 0 }, tO2 + .35, .2); const ot = train(p, seq, { x: 0, y: 0, s: .74, o: 0 }), tLand = rollOut(ot, D, tO2 + .45, B.hatchAt, [300, 768], { hatch: B.hatch });
+    const rl = note(p, 'result：結果', 0, 742, RESULT, { size: 30, point: 12, side: 'left' }); put(rl, { x: 300 + ot.w(6) + 24 + rl.w / 2 }); popIn(rl, tLand); pulse(rl, tLand + 1, 1.06);
+    S.shop = { tr, ot, hb }; F.rb.face(h4 + .3, 'happy').to(tO2 + .2, 'raiseL', .3).hop(tO2 + .3, 12).to(tO2 + 1.2, 'rest', .4).live(D); cl.eyes(tO2 + .4, .6, .9).face(tLand, 'happy').hop(tLand, 12).live(D);
+  }, { lead: false }],
+
+  ['turtle', '叫烏龜轉方向', (m, D) => {
+    const p = panel(0); plain(p);
+    const ts = G(p, { x: 540 }), W = turtlesimWin(ts, { x: 44, y: 66, size: 470 }), [cx, cy] = W.at(P1.x, P1.y), arc = path(W.g, '', { fill: '#fff', 'fill-opacity': .22, stroke: 'none' }), tu = turtle(W.g, { x: cx, y: cy, s: 2.1 }); W.g.setAttribute('data-ts', '');
+    put(W.g, { y: 26, o: 0 }); tw(W.g, { o: 1 }, .1, .3); tw(W.g, { y: 0 }, .1, .5, back);
+    /* its own window lights up as it is named */
+    const named = put(mk('rect', { x: 28, y: 18, width: 502, height: 534, rx: 14, fill: 'none', stroke: SCREENS.str, 'stroke-width': 6 }, W.g), { o: 0 }); tw(named, { o: 1 }, m('rot', -3.3), .3); tw(named, { o: 0 }, m('rot', -1.1), .4);
+    const mw = miniWindow(ts, { x: 150, y: 668, w: 258, h: 56, name: TS_ACT.replace(/\/(?=[a-z_]+$)/, '/\n'), rows: 2, size: 26 }); put(mw, { o: 0, y: 30 }); tw(mw, { o: 1 }, m('rot', -1), .25); tw(mw, { y: 0 }, m('rot', -1), .45, back); tw(mw.lit, { o: 1 }, m('rot', -.2), .25); tw(mw.lit, { o: 0 }, m('send', -.4), .3);
+    /* the turn it will make, shown before anything is sent */
+    const hint = G(W.g, { o: 0 }); path(hint, `M${cx + 92} ${cy}A92 92 0 0 0 ${cx} ${cy - 92}`, { stroke: '#fff', 'stroke-width': 6, 'stroke-dasharray': '10 11' }); tw(hint, { o: .8 }, m('rot', .3), .4); gone(hint, m('up', -.1));
+    /* the real command and its output, the blank lines left out */
+    const cmd = wrapWords([C.tsGoal[0]], 64), body = C.tsGoal.slice(1).filter(l => l.trim()), i0 = cmd.length + body.findIndex(l => l.startsWith('Goal accepted')) + 1, iR = cmd.length + body.indexOf('Result:'), TX = [...cmd, ...body];
+    const tTy = m('send', -.3), CPS = 85, tSent = tTy + (cmd[0].length + cmd[1].length) / CPS + .15, tUp = last(m('up', -.05), tSent), tFly = last(m('turn', -.75), tSent + .7), t0 = last(m('turn', .1), tFly + .95), t1 = last(m('done', -.1), t0 + 2), tR = last(m('rres', .1), t1 + .5);   /* sent, taken in, turning, there, result */
+    const tp = term(p, TX, { x: 566, y: 26, w: 1010 }, { rows: 10, size: 25, title: '終端機' }); tw(ts, { x: 0 }, tTy - .85, .6, io); fadeIn(tp, tTy - .35);
+    const kAt = t => Math.max(0, Math.min(REMAIN.length - 1, Math.floor((t - t0) / (t1 - t0) * REMAIN.length))), headAt = t => t < t0 ? 0 : THETA - REMAIN[kAt(t)];   /* the heading, read off the captured feedback: goal less remaining */
+    let hk = null; clockRun(t => { const a = headAt(t); if (a === hk) return; hk = a; put(tu, { r: -a * 180 / Math.PI }); tu.setAttribute('data-heading', a.toFixed(4)); arc.setAttribute('d', a < .02 ? '' : `M${cx} ${cy}L${cx + 92} ${cy}A92 92 0 0 0 ${(cx + 92 * Math.cos(a)).toFixed(1)} ${(cy - 92 * Math.sin(a)).toFixed(1)}Z`); }, D, { tail: true });
+    const nAt = t => t < tSent + .35 ? cmd.length + 1 : t < tFly + .75 ? i0 - 1 : t < t0 ? i0 : t < t1 ? i0 + 2 * (kAt(t) + 1) : t < tR ? iR : TX.length;
+    let cur = -1; clockRun(t => { let n = t < tSent ? 0 : nAt(t), k = 0; if (t < tSent) { k = Math.max(0, Math.floor((t - tTy) * CPS)); while (n < cmd.length && k >= cmd[n].length) k -= cmd[n++].length; if (n >= cmd.length) { n = cmd.length; k = 0; } } const key = n * 1000 + k; if (key !== cur) { cur = key; tp.show(n, k); } }, D, { tail: true });
+    const up = G(W.g, { o: 0 }); path(up, `M${cx} ${cy - 78}V${cy - 170}`, { stroke: '#fff', 'stroke-width': 6, 'stroke-dasharray': '12 9' }); path(up, `M${cx - 16} ${cy - 158}L${cx} ${cy - 180}L${cx + 16} ${cy - 158}`, { stroke: '#fff', 'stroke-width': 6 }); T(up, `目標 ${THETA}：正上方`, { x: cx, y: cy - 192, size: 28, weight: 700, fill: '#fff', anchor: 'middle' }); put(up, { y: 24 }); tw(up, { o: 1 }, tUp, .25); tw(up, { y: 0 }, tUp, .45, back);
+    const g1 = paper(p, [`theta: ${THETA}`], { x: 760, y: 560, head: 'goal', size: 28 }); popIn(g1, tSent + .1); carry(g1, D, [[0, [760, 560]], [tFly - .15, [775, 556], .15], [tFly, [279, 694], .55, 60]]); tw(g1, { s: .7 }, tFly, .55); gone(g1, tFly + .55, .12); tw(mw.lit, { o: 1 }, tFly + .5, .15); tw(mw.lit, { o: 0 }, tFly + .9, .4);
+    /* what is left to turn, as a bar and in the capture's own number */
+    const gx = 620, gw = 760, gy = 672, ga = G(p, { o: 0 }); tw(ga, { o: 1 }, last(t0 - .1, tFly + .5), .3);
+    mk('rect', { x: gx, y: gy, width: gw, height: 40, rx: 20, fill: '#fffdf8', stroke: FEED, 'stroke-width': 4 }, ga); const fill = mk('rect', { x: gx + 6, y: gy + 6, width: gw - 12, height: 28, rx: 14, fill: FEED }, ga);
+    T(ga, 'feedback：還剩多少', { x: gx + 6, y: gy - 20, size: 30, weight: 700, fill: ROOMS.ink }); const num = T(ga, '', { x: gx + gw, y: gy - 20, size: 34, weight: 700, fill: FEED, anchor: 'end', font: MONO });
+    let kk = -1; clockRun(t => { const k = kAt(t); if (k === kk) return; kk = k; fill.setAttribute('width', Math.max(28, (gw - 12) * REMAIN[k] / THETA)); num.textContent = REMAIN[k].toFixed(3); }, D, { tail: true });
+    rateBadge(p, [[t0, t1, THETA / (t1 - t0)]]); const lit = outline(p, { x: gx, y: gy, w: gw, h: 40 }, SCREENS.str, 6); lit.setAttribute('rx', 26); tw(lit, { o: 1 }, last(m('remain', -.1), t0), .3); gone(lit, t1 - .3);
+    /* there: the result comes back out of the window */
+    tw(ga, { o: .3 }, tR - .1, .3); const rs = paper(p, [`delta: ${lineWith(C.tsGoal, 'delta:').split(': ')[1].slice(0, 6)}`], { x: 279, y: 690, s: .7, head: 'result', size: 28 }); tw(rs, { o: 1 }, tR - .1, .15); carry(rs, D, [[0, [279, 690]], [tR, [760, 560], .6, 60]]); tw(rs, { s: 1 }, tR, .6); pulse(rs, tR + .65, 1.08); tw(mw.lit, { o: 1 }, tR - .2, .15); tw(mw.lit, { o: 0 }, tR + .5, .4);
+    const rl = note(p, '轉到了，result 才來', 1240, 520, RESULT, { size: 32 }); popIn(rl, tR + .7); barsOf(tp, [7, 8], tR + .1); thump(tu, t1 + .05, 1.1, 2.1);
+    S.turtle = { tu, g1 }; const blink = G(tu); mk('rect', { x: 21, y: -7, width: 9, height: 14, rx: 4, fill: '#b7dc8f' }, blink); clockRun(t => put(blink, { o: t % 3.1 < .13 ? 1 : 0 }), D, { tail: true });
+  }, { lead: false }],
+
+  ['file', 'action 檔', (m, D) => {
+    const p = panel(0); plain(p);
+    const F0 = G(p, { x: 470 }), f = fileForm(F0, { x: 30, y: 30, w: 620, size: 36, title: 'Fibonacci.action' }); put(f, { o: 0, x: -60, r: -2 }); tw(f, { o: 1 }, .15, .25); tw(f, { x: 0, r: 0 }, .15, .55, back); tw(F0, { x: 0 }, m('s1', -.75), .6, io); const nm = outline(F0, { x: 34, y: 34, w: 612, h: 54 }, SCREENS.str, 2); tw(nm, { o: 1 }, m('afile', -.05), .25); gone(nm, m('dash', -.2));
+    f.dashes.forEach((d, i) => { tw(d.box, { o: 1 }, m('dash', .1 + i * .4), .25); gone(d.box, m('s1', -.2)); });
+    /* three parts */
+    f.parts.forEach((q, i) => { const n = G(F0, { x: 648, y: q.cy }); mk('circle', { r: 28, fill: ROOMS.ink, stroke: '#fffdf8', 'stroke-width': 4 }, n); T(n, String(i + 1), { y: 11, size: 32, weight: 800, fill: '#fff', anchor: 'middle' }); popIn(n, m('three', .1 + i * .25)); gone(n, m('s' + (i + 1), -.15), .15); });
+    /* what each part is, in the file's order */
+    const parts = [['goal', GOAL, 's1'], ['result', RESULT, 's2'], ['feedback', FEED, 's3']], X = 690, tOrd = last(m('order', -.1), m('s3', 1.6));
+    const cards = parts.map(([w, c, k], i) => { const y = f.parts[i].cy, g = G(p); tw(f.parts[i].tint, { o: 1 }, m(k, -.1), .3); const tg = stepTag(g, i + 1, w, { x: X + 28, y, color: c, size: 34 }); popIn(tg, m(k, 0)); g.pillW = tg.pill.w; return g; });
+    const say = ['要做多長', '整列火車', '目前接到哪裡'], what = [g => { const e = paper(g, ['order: 5'], { x: 1040, y: f.parts[0].cy, size: 30 }); popIn(e, m('s1', .9)); }, g => { const e = train(g, RES5, { x: 960, y: f.parts[1].cy + 27, s: .62 }); put(e, { o: 0 }); tw(e, { o: 1 }, m('s2', .9), .15); e.drive(-1, 90, .5); e.drive(m('s2', .9), -90, .6, out2); e.live(D); }, g => { const e = shoot(g, D, show5[1], m('s3', 1), [1050, f.parts[2].cy], [1050, f.parts[2].cy], { d: .1, h: 0 }); }];
+    cards.forEach((g, i) => { const w = G(g); what[i](w); const n = note(w, say[i], 1470, f.parts[i].cy, parts[i][1], { size: 30 }); popIn(n, m(parts[i][2], 1.35)); gone(w, tOrd, .3); });
+    /* what happens, from top to bottom: goal, a feedback after every car, and the result last; the lines cross */
+    const OX = 1120, OY = i => 100 + i * 106, rows = [['goal', GOAL], ...show5.map(() => ['feedback', FEED]), ['result', RESULT]], tRe = last(m('real', -.1), tOrd + .8), step = Math.min(.36, Math.max(.15, (D - tRe - 1.65) / 5)), from = [0, 2, 2, 2, 2, 1];
+    const h1 = T(p, '檔案裡的順序', { x: X + 110, y: 42, size: 28, weight: 700, fill: ROOMS.dim, anchor: 'middle', o: 0 }), h2 = T(p, '實際發生的順序', { x: OX + 150, y: 42, size: 28, weight: 700, fill: ROOMS.dim, anchor: 'middle', o: 0 }); tw(h1, { o: 1 }, tOrd + .2, .3); [0, 1, 2].forEach(i => pulse(cards[i].firstElementChild, tOrd + .35 + i * .28, 1.1)); tw(h2, { o: 1 }, tRe - .2, .3);
+    const ax = path(p, `M${OX - 40} ${OY(0) - 20}V${OY(5) + 30}`, { stroke: ROOMS.dim, 'stroke-width': 6 }, { d: 0 }); tw(ax, { d: 1 }, tRe, step * 5.6, lin); const hd = path(p, `M${OX - 54} ${OY(5) + 16}L${OX - 40} ${OY(5) + 36}L${OX - 26} ${OY(5) + 16}`, { stroke: ROOMS.dim, 'stroke-width': 6 }, { o: 0 }); tw(hd, { o: 1 }, tRe + step * 5.6, .15);
+    rows.forEach(([w, c], i) => { const t = tRe + .1 + i * step, a = from[i], y0 = f.parts[a].cy, x0 = X + 28 + 32 + cards[a].pillW + 6, e = pill(p, w, null, { x: 0, y: 0, bg: c, size: 32 }); put(e, { x: OX + e.w / 2, y: OY(i) });
+      draw(path(p, `M${x0} ${y0}C${x0 + 70} ${y0} ${OX - 130} ${OY(i)} ${OX - 56} ${OY(i)}`, { stroke: c, 'stroke-width': a === 2 ? 3.5 : 6, 'stroke-opacity': .75 }, { d: 0 }), t, .3); popIn(e, t + .2, .3);
+      const g = G(p, { o: 0 }); if (!i) put(paper(g, ['order: 5'], { x: OX + 340, y: OY(0), size: 26 }), { o: 1 }); else train(g, i === 5 ? RES5 : show5[i - 1], { x: OX + 222, y: OY(i) + 24, s: .38, blank: true }); tw(g, { o: 1 }, t + .3, .2); if (i === 5) pulse(e, t + .8, 1.12); });
+  }, { lead: false }],
+
+  ['q1', '小測驗', (m, D) => {
+    const p = panel(0); plain(p);
+    /* the same file, its three notes taped over */
+    const f = fileForm(p, { x: 90, y: 60, w: 640, title: 'Fibonacci.action', size: 34, tape: true }); put(f, { o: 0, y: -40 }); tw(f, { o: 1 }, .1, .2); tw(f, { y: 0 }, .1, .45, back);
+    f.parts.forEach((q, i) => { const g = G(p, { x: 58, y: q.cy }); mk('circle', { r: 30, fill: ROOMS.ink, stroke: '#fffdf8', 'stroke-width': 4 }, g); T(g, String(i + 1), { y: 12, size: 34, weight: 800, fill: '#fff', anchor: 'middle' }); popIn(g, m('qz', .2 + i * .35)); });
+    const cl = robot(p, 'client', { x: 1450, y: 768, s: .74 }); put(cl.tag, { o: 1, s: 1 }); cl.eyes(.2, -.9, -.4).to(m('qz', .4), 'tiltL', .5).face(m('qz', 1.6), 'o').to(m('qz', 1.6), { ...ROBOT_POSE.showL, head: 8 }, .5).live(D); mk('ellipse', { cx: 1450, cy: 770, rx: 90, ry: 9, fill: ROBOT.shadow, 'fill-opacity': .1 }, p); p.appendChild(cl);
+    S.q1 = f;
+  }, { lead: false, ask: done => quiz(Q_CARD, [Q1], done) }],
+
+  ['server', '工坊的一圈', (m, D) => {
+    const p = panel(0); inShop(p); const s = .78;
+    const pw = 1076, tO = m('create', .1), tSg = last(m('aname', .1), tO + .7), tC = last(m('loop', -.2), tSg + 1.3);
+    const c0 = codeView(p, OPENING, { x: 24, y: 24, w: 860, size: 30, title: 'fibonacci_server.py', tint: CODE_TINT }); fadeIn(c0, .6); gone(c0, tC, .25);
+    const cp = codeView(p, LOOP, { x: 24, y: 24, w: pw, size: 22, title: 'fibonacci_server.py', tint: CODE_TINT }); put(cp, { o: 0 }); tw(cp, { o: 1 }, tC + .2, .3); const row = (r, a, b) => { tw(cp.row(r).bar, { o: 1 }, a, .12); if (b != null) tw(cp.row(r).bar, { o: 0 }, b, .15); };
+    tw(c0.row(0).bar, { o: 1 }, tO - .1, .3); tw(c0.row(0).bar, { o: 0 }, tSg - .1, .3); tw(c0.row(1).bar, { o: 1 }, tSg - .1, .3); tw(c0.box(1, "'ros_tutorial_action'"), { o: 1 }, tSg, .3); tw(c0.box(1, 'Fibonacci'), { o: 1 }, tSg + .85, .3);
+    const Z = bench(p, 300, 1640, LOW), tr = train(p, RES5, { x: 330, y: Z.rail, s: 1.2, hidden: 2 }); tr.live(D);
+    const rb = robot(p, 'server', { x: 1300, y: LOW - 98, s }); put(rb.tag, { o: 1, s: 1 }); p.insertBefore(rb, Z); const b = bell(p, D, { x: 1370, y: 30, s: 1.35 }); askPlate(p, 1370, 196);
+    /* the window, from the inside: the client outside, the photos go out through it */
+    const wx = 40, wy = 440; mk('rect', { x: wx, y: wy, width: 210, height: 210, rx: 8, fill: CL.wall }, p); const cl = robot(p, 'client', { x: 146, y: 642, s: .5 }), sh = mk('rect', { x: wx, y: wy, width: 210, height: 210, fill: CL.shutter }, p), bar = mk('rect', { x: wx, y: wy + 200, width: 210, height: 12, fill: CL.shutterDk }, p); mk('rect', { x: wx, y: wy, width: 210, height: 210, rx: 8, fill: 'none', stroke: CL.trim, 'stroke-width': 10 }, p); mk('rect', { x: wx - 14, y: wy + 204, width: 238, height: 18, rx: 6, fill: CL.counter }, p);
+    prog(q => { const h = Math.round(210 * (1 - q)); sh.setAttribute('height', h); bar.setAttribute('y', wy + Math.max(0, h - 10)); }, tO + .15, .6, ease2); const dark = mk('rect', { x: -400, y: -100, width: 2400, height: 1100, fill: '#1c1510' }, p); put(dark, { o: .5 }); tw(dark, { o: 0 }, tO, .35); p.insertBefore(dark, c0);
+    rb.eyes(.2, -.7, .2).to(tO - .4, 'raiseR', .3).to(tO + .25, 'rest', .4).hop(tO + .1, 8); const rest = rb.walk(tO + .5, tr.cx(2) + 60 + LIFT * s, 430);   /* 「把工坊開起來」: the light, the shutter */
+    const sg = flagSign(p, ACT, 230, 404, 26, CL.trim), sg2 = flagSign(p, 'Fibonacci', 230, 340, 26, ROOMS.yellowDk); dropIn(sg, tSg + .15, 404); dropIn(sg2, tSg + 1, 340); [sg, sg2].forEach(e => gone(e, tC));
+    /* an order comes in; then the lap: glance at the bell, a car, a photo, one second */
+    const tA = last(m('look', -.05), tC + 1.3), tB = last(m('add', -.1), tA + .8), h = tB + COUPLE + .15, tP = last(m('photo', .05), h + .25), tW = last(m('wait', -.05), tP + .55), tF = tW + 1, LAP = .5, laps = [1, 2, 3].map(k => tF + k * LAP), tS = last(m('ok', -.1), laps[2] + .3), tR = last(m('ret', -.1), tS + .8);
+    const g1 = paper(p, ['order: 5'], { head: 'goal', size: 28 }); tw(g1, { o: 1 }, tC + .1, .2); carry(g1, D, [[0, [146, 560]], [tC + .3, [1480, 480], .7, 60]]); pulse(g1, tC + 1.05, 1.08); gone(g1, tF + .1); cl.to(tC - .1, 'giveR', .3).to(tC + .8, 'rest', .4); rb.eyes(tC + .3, -.2, -.2).eyes(tC + .9, .8, -.1);
+    row(0, tC + .9, tA - .05); row(1, tA, tB - .1); row(3, tB - .05, tP - .1); row(4, tP - .05, tW - .1); row(6, tW - .05, tF);
+    const lap = [['看鈴', CL.brassDk, 1, tA, tB], ['接一節', RESULT, 3, tB, tP], ['送照片', FEED, 4, tP, tW], ['等一秒', ROOMS.dim, 6, tW, tF]], pos = [[1310, 262], [tr.cx(1) - 80, 540], [330, 466], [1090, 540]];
+    lap.forEach(([w, c, r, t, e], i) => { const n = G(p, { x: 62, y: cp.row(r).y - 8 }); mk('circle', { r: 16, fill: c, stroke: '#fff', 'stroke-width': 3 }, n); T(n, String(i + 1), { y: 8, size: 22, weight: 800, fill: '#fff', anchor: 'middle' }); popIn(n, t, .3); const g = stepTag(p, i + 1, w, { x: pos[i][0], y: pos[i][1], color: c, size: 30 }); popIn(g, t + .05, .35); gone(g, e - .08, .12); });
+    rb.to(tA - .1, { ...ROBOT_POSE.rest, head: 13 }, .25).eyes(tA - .1, .9, -1, .2).eyes(tB - .25, -.8, .3, .2); tr.couple(2, h);
+    const shot = shoot(p, D, show5[0], tP, [520, 572], [150, 566], { d: .5, h: 0 }); tw(shot, { s: .6, o: 0 }, last(shot.land + .4, tW + .3), .25); cl.eyes(.1, .6, .2).face(shot.land, 'happy').hop(shot.land, 10);
+    const ck = roomsClock(p, { x: 1010, y: 545, s: 1.15 }); put(ck, { o: 0 }); tw(ck, { o: 1 }, tW - .1, .15); clockRun(t => setClock(ck, t < tW ? 0 : t - tW, t > tF - .12 && t < tF + .12 ? 1 : 0), D, { tail: true }); gone(ck, tF + .15, .15);
+    /* the same lap three times more, faster; then done, and the result goes back */
+    work(rb, tr, [[2, h], ...laps.map((t, k) => [3 + k, t, .5])], { s }); laps.forEach((t, k) => { tr.couple(3 + k, t, .5); const e = photo(p, show5[1 + k]); put(e, { x: 760, y: 560 }); tw(e, { o: 1 }, t + .05, .06); carry(e, D, [[0, [760, 560]], [t + .1, [150, 545], .3, 50]]); gone(e, t + .42, .08); }); row(0, tF + .02, laps[2] + .1); rateBadge(p, [[tF, laps[2] + .3, 1 / LAP]]);
+    row(7, tS, tR - .05); const ok = tickMark(p, 1300, 500, 30), okL = note(p, '成功', 1384, 500, CL.good, { size: 32 }); popIn(ok, tS + .1); popIn(okL, tS + .2); [ok, okL].forEach(e => gone(e, tR, .2)); rb.face(tS + .1, 'happy').to(tS + .1, 'cheer', .3).hop(tS + .15, 12).to(tR - .1, 'reachL', .3).to(tR + .9, 'rest', .4);
+    row(8, tR); tr.drive(tR + .1, -70, .8); const rl = note(p, 'result：交回去', 480, 548, RESULT, { size: 32 }); popIn(rl, tR + .45); cl.to(tR + .6, 'cheer', .3).hop(tR + .8, 12); cl.live(D); rb.live(D); S.server = { cp, tr, sh, rb };   /* what the tests watch */
+  }, { lead: false }],
+
+  ['client', '遞工單', (m, D) => {
+    const p = panel(0); lobby(p, { floor: LOW });
+    const cp = codeView(p, CLIENT, { x: 110, y: 10, w: 1380, size: 22, title: 'fibonacci_client.py', tint: CLIENT_TINT }); put(cp, { o: 0, y: -30 }); tw(cp, { o: 1 }, .15, .3); tw(cp, { y: 0 }, .15, .45, back); const lit = (r, a, b) => { tw(cp.row(r).bar, { o: 1 }, a, .15); if (b != null) tw(cp.row(r).bar, { o: 0 }, b, .15); };
+    const B = booth(p, D, { x: 1240, y: LOW, s: .72, H: 190, awning: false, signSize: 32, shut: 1 }); put(B.rb, { o: 0 });
+    const cl = robot(p, 'client', { x: -90, y: LOW, s: .82, pose: 'holdR' }); put(cl.tag, { o: 1, s: 1 }); const here = cl.walk(.1, 300, 300); cl.eyes(.2, .7, -.2);
+    /* wait for the server, send the goal, hear whether it is taken, then the photos, then the result */
+    const tO = last(m('find', .7), here), tH = last(m('hand', .1), tO + .75), onC = B.shelf(-150), tLay = tH + .65, tAsk = last(m('accept', -.05), tLay + .1), tSt = last(m('stamp', -.05), tAsk + .9), tK = last(m('cb', .2), tSt + .9), gapK = Math.min(1, Math.max(.75, (m('res', -.3) - tK) / 4));
+    B.shutTo(tO, 0, .6); tw(B.rb, { o: 1 }, tO + .1, .2); B.rb.to(tO + .5, 'waveL', .3).to(tO + 1.1, 'rest', .3);
+    const g1 = paper(p, ['order: 5'], { head: 'goal', size: 28, o: 1 }); carry(g1, D, [[0, held(cl)], [tH, [onC[0] - 60, onC[1] - 22], .65, 80], [tSt + .75, [1200, 590], .3, 20]]); cl.to(tH - .25, { ...ROBOT_POSE.holdR, R: [20, 160] }, .2).to(tH - .02, 'giveR', .15).to(tH + .6, 'rest', .4);
+    B.rb.eyes(tLay, -.6, .6).to(tAsk, { ...ROBOT_POSE.tiltL }, .3).face(tAsk, 'o').to(tSt - .4, 'raiseL', .25).to(tSt - .1, 'giveL', .12).face(tSt + .1, 'happy').to(tSt + .6, 'rest', .3);
+    const st1 = G(p, { x: onC[0] - 60, y: onC[1] - 60, r: -14, o: 0, s: 1.7 }); mk('rect', { x: -58, y: -28, width: 116, height: 56, rx: 8, fill: '#fffdf8', 'fill-opacity': .85, stroke: CL.good, 'stroke-width': 6 }, st1); T(st1, '收下', { y: 13, size: 38, weight: 800, fill: CL.good, anchor: 'middle' }); tw(st1, { o: 1 }, tSt - .14, .06); tw(st1, { s: 1, y: onC[1] - 16 }, tSt - .14, .14, slowIn); tw(st1, { s: 1.08 }, tSt, .06, out); tw(st1, { s: 1 }, tSt + .06, .1); [g1, st1].forEach(e => gone(e, tSt + .75, .2)); cl.hop(tSt + .1, 12).face(tSt + .1, 'happy');
+    const ph = album(p, D, show5.map((q, k) => [q, tK + k * gapK]), [1110, 592], [570, 640], { d: .45, h: 0 }), tR = last(m('res', .1), ph[3].land + .5); gone(ph[3], tR + .25);
+    const says = [['① 等開門', m('find', .05), tH - .1, ROOMS.dim], ['② 送出 goal', tH, tAsk - .1, GOAL], ['③ 收不收？', tAsk, tSt - .15, ROOMS.dim], ['收下了，開始做', tSt + .1, tK - .1, CL.good], ['④ 等 result', tR, null, RESULT]];
+    says.forEach(([w, a, b, c]) => { const n = note(p, w, 700, 500, c, { size: 34 }); popIn(n, a); if (b) gone(n, b, .12); });
+    lit(0, m('find', -.05), tH - .15); lit(3, tH - .1, tAsk - .1); lit(4, tAsk - .05, tSt + .1); lit(5, tSt, tK - .1); lit(7, tR - .1); lit(8, tR - .1); lit(9, tR + .3);
+    /* every photo that arrives calls the function she gave: on_feedback */
+    const fn = pill(p, 'on_feedback(msg)', null, { x: 600, y: 508, bg: FEED, size: 32, font: MONO, point: 14 }); popIn(fn, ph[0].land, .3); ph.forEach((e, k) => { if (k) pulse(fn, e.land, 1.12); [1, 2].forEach(r => { tw(cp.row(r).bar, { o: 1 }, e.land - .02, .08); if (k < 3) tw(cp.row(r).bar, { o: .25 }, e.land + .3, .3); }); cl.eyes(e.land - .35, .6, .3).hop(e.land, 6); }); [1, 2].forEach(r => tw(cp.row(r).bar, { o: 0 }, tR - .15, .1)); gone(fn, tR - .15, .12);
+    const nn = note(p, '來一次，呼叫一次', 950, 508, FEED, { size: 28 }); popIn(nn, ph[1].land + .2); gone(nn, tR - .15, .12); fidget(B.rb, tK, ph[3].land, ['busy', { L: [70, 30], R: [20, -10], head: -5 }], gapK / 2).to(ph[3].land + .1, 'rest', .3);
+    const ot = train(p, RES5, { x: 0, y: 0, s: .72, o: 0 }), tL = rollOut(ot, D, tR + .3, B.hatchAt, [440, 754], { s: .72, d: .8, hatch: B.hatch }); cl.eyes(tR + .4, .8, .7).to(tL - .1, 'cheer', .3).hop(tL, 14).live(D);
+  }, { lead: false }],
+
+  ['run', '跑跑看', (m, D) => {
+    const p = panel(0); lobby(p, { floor: LOW }); const s = .74;
+    const Z = bench(p, 372, 1640, LOW), tr = train(p, RES5, { x: 400, y: Z.rail, s: 1.16, hidden: 0 }); tr.live(D); const rb = robot(p, 'server', { x: tr.cx(0) + LIFT * s + 60, y: LOW - 98, s }); put(rb.tag, { o: 1, s: 1 }); p.insertBefore(rb, Z);
+    const cl = robot(p, 'client', { x: 150, y: LOW, s: .74 }); put(cl.tag, { o: 1, s: 1 });
+    const a = term(p, C5, { x: 8, y: 16, w: 788 }, { rows: 7, size: 22, title: 'client 的終端機' }), b = term(p, S5, { x: 804, y: 16, w: 788 }, { rows: 7, size: 22, title: 'server 的終端機' }); fadeIn(a, .1); fadeIn(b, .1);
+    /* the order typed and sent; 0 and 1 set down; then a car every captured second, stretched evenly to reach the result's word */
+    const tSend = last(m('five', .35), typedAt(.1, C5[0])), b0 = last(m('base', .7), tSend + 1), b1 = b0 + .75, h0 = last(m('f1', .75), b1 + 1.1), gap = Math.max(1, (m('r1', 0) - h0) / 4), h = [0, 1, 2, 3].map(k => h0 + k * gap), ph = album(p, D, show5.map((q, k) => [q, h[k] + .22]), [455, 474], [170, 400], { d: .4, h: 30 }), tN = last(m('f4', .1), ph[3].land + .1), tR = last(m('r1'), h0 + 4 * gap, tN + .6);
+    termAt(a, C5, [[.1, 0, true], [tSend + .1, 2], ...ph.map((e, k) => [e.land, 3 + k]), [tR + .1, 7]], D, { cps: 40 }); termAt(b, S5, [[0, 2], [tSend + .75, 3], ...h.map((t, k) => [t + .15, 4 + k])], D); rateBadge(p, [[h0, tR + .1, 1 / gap]]);
+    tw(termBox(a, 0, C5[0], 'fibonacci_client 5'), { o: 1 }, last(m('five'), typedAt(.1, C5[0])), .3);
+    const g1 = paper(p, ['order: 5'], { head: 'goal', size: 28 }); tw(g1, { o: 1 }, tSend, .12); carry(g1, D, [[0, [220, 520]], [tSend + .15, [1460, 440], .6, 70]]); pulse(g1, tSend + .8, 1.08); cl.to(tSend - .1, 'giveR', .2).to(tSend + .5, 'rest', .3); rb.eyes(.2, -.7, .1).eyes(tSend + .4, .7, -.1);
+    [b0, b1].forEach((t, i) => tr.couple(i, t)); h.forEach((t, k) => tr.couple(2 + k, t)); work(rb, tr, [[0, b0], [1, b1], ...h.map((t, k) => [2 + k, t])], { s });
+    /* 0 and 1 first, then order - 1 more */
+    const by = Z.rail - 108, hw = 40 * 1.16, bk = (i, j, c) => path(p, `M${tr.cx(i) - hw} ${by + 12}V${by}H${tr.cx(j) + hw}V${by + 12}`, { stroke: c, 'stroke-width': 5 }, { d: 0 }), k0 = bk(0, 1, CL.baseDk), n0 = note(p, '0 和 1 先放好', (tr.cx(0) + tr.cx(1)) / 2, by - 32, CL.baseDk, { size: 28 }); tw(k0, { d: 1 }, b1 + .15, .3); popIn(n0, b1 + .25);
+    const o1 = orderOf(C.client5), k1 = bk(2, 5, RESULT), n1 = note(p, `再接 ${o1} − 1 = ${show5.length} 節`, (tr.cx(2) + tr.cx(5)) / 2, by - 32, RESULT, { size: 28 }); tw(k1, { d: 1 }, tN + .3, .35); popIn(n1, tN + .45);
+    h.forEach((t, k) => { const i = 2 + k, e = pill(p, `${RES5[i - 2]} + ${RES5[i - 1]} = ${RES5[i]}`, null, { x: tr.cx(i) - 74, y: by - 100, bg: RESULT, size: 30, font: MONO, point: 74, px: 72 }); popIn(e, t + .02, .3); gone(e, k < 3 ? h[k + 1] - .32 : tN + .2, .15); [i - 2, i - 1].forEach(j => pulse(tr.cars[j], t - .3, 1.08)); });
+    const cn = pill(p, 'feedback', `${show5.length} 次`, { x: 170, y: 316, bg: FEED, size: 28 }); popIn(cn, tN); barsOf(a, [2, 3, 4, 5], tN); barsOf(a, [2, 3, 4, 5], tR, 0); cl.eyes(ph[0].land - .3, 0, -.9).face(ph[0].land, 'happy'); ph.forEach(e => cl.hop(e.land, 6));
+    /* the same numbers; but only the result says it is done */
+    const rs = pill(p, 'result', '1 次', { x: 566, y: by - 98, bg: RESULT, size: 32 }), tM = last(m('same', .1), tR + .8), tY = last(m('sure', .3), tM + 1); popIn(rs, tR + .25); tw(a.bar(6), { o: 1 }, tR + .15, .3); tw(a.bar(5), { o: 1 }, tM, .3); pulse(rs, tY - .1, 1.12);
+    const same = note(p, '內容一樣', 430, 400, ROOMS.ink, { size: 28, point: 14, side: 'left' }); put(same, { x: 312 + same.w / 2 + 14 }); popIn(same, tM + .2); pulse(ph[3], tM + .1, 1.08); tw(a.bar(5), { o: 0 }, tY, .3); const dn = note(p, '收到 result，才算做完', 850, by - 98, CL.good, { size: 32 }); popIn(dn, last(m('fin', -.3), tY + .3));
+    rb.face(tR + .1, 'happy').to(tR + .2, 'cheer', .3).hop(tR + .2, 12).to(tR + 1.2, 'rest', .4); cl.to(last(m('fin'), tY + .4), 'cheer', .3).hop(last(m('fin'), tY + .4), 14); cl.live(D); rb.live(D); S.run = { tr };
+  }, { lead: false }],
+
+  ['two', '兩個 client', (m, D) => {
+    const p = panel(0); lobby(p, { floor: LOW }); const A = C.twoA.map(shortTs), B = C.twoB.map(shortTs), top = G(p), main = G(p), old = G(p, { o: 0 });
+    /* both runs on the captures' own clock: the second order came 1.2 s after the first */
+    const stamps = [C.twoA, C.twoB].map(L => L.slice(2).map(tsOf)), T0 = stamps[0][0], END = stamps[1].at(-1) - T0, s0 = last(m('both', -.4), 2.05), rate = Math.max(1, END / Math.max(1, m('ros1', -.6) - s0)), on = ts => s0 + (ts - T0) / rate, fb = stamps.map(S0 => S0.slice(0, 3).map(on)), res = stamps.map(S0 => on(S0[3])); rateBadge(p, [[s0, res[1] + .1, rate]]);
+    [A, B].forEach((L, i) => { const e = term(top, L, { x: i ? 804 : 8, y: 16, w: 788 }, { rows: 6, size: 22, title: `client ${i + 1} 的終端機` }); fadeIn(e, .1 + i * .1); termAt(e, L, [[.15 + i * .3, 0, true], [last(typedAt(.15 + i * .3, L[0]), .1), 2], ...fb[i].map((t, k) => [t, 3 + k]), [res[i], 6]], D, { cps: 50 }); });
+    const ben = [[176, 684], [926, 1416]].map(([x0, x1]) => bench(main, x0, x1, LOW)), tr = [196, 948].map((x, i) => train(main, RES4, { x, y: ben[i].rail, s: .88, hidden: 2, lift: i ? 58 : 96, push: i ? 26 : 48 })), sv = robot(main, 'server', { x: 800, y: LOW, s: .86 }), cs = [robot(main, 'client', { x: -70, y: LOW, s: .74, name: 'client 1', pose: 'holdR' }), robot(main, 'client2', { x: 1670, y: LOW, s: .74, name: 'client 2', pose: 'holdL' })]; [sv, ...cs].forEach(r => put(r.tag, { o: 1, s: 1 })); tr.forEach(t => t.live(D)); cs[0].walk(.05, 94, 420); cs[1].walk(.2, 1506, 330);
+    cs.forEach((r, i) => { const g = paper(main, ['order: 4'], { head: 'goal', size: 26, o: 1 }), t = last(fb[i][0] - 1.45, .55 + i * .5); carry(g, D, [[0, held(r, i ? 'L' : 'R')], [t, [i ? 860 : 740, 520], .4, 60]]); gone(g, t + .42, .12); r.to(t - .1, i ? 'giveL' : 'giveR', .2).to(t + .5, 'rest', .3).eyes(.3, i ? -.6 : .6, 0); });
+    [0, 1].forEach(i => { fb[i].forEach((t, k) => { tr[i].couple(2 + k, t - .5 / rate, .8 / rate); }); const es = album(main, D, TWO.map((q, k) => [q, fb[i][k] - .45 / rate]), [i ? 1170 : 430, 520], [i ? 1450 : 150, 392], { d: .2 / rate, h: 40 }); es.forEach(e => cs[i].eyes(e.land - .2, 0, -.9).hop(e.land, 6)); cs[i].face(res[i] + .1, 'happy').hop(res[i] + .1, 12); });
+    const steps = [0, 1].flatMap(i => fb[i].map(t => [t - .9 / rate, i])).sort((x, y) => x[0] - y[0]); steps.forEach(([t, i]) => sv.eyes(t, i ? .8 : -.8, .5, .15).to(t, i ? { L: [45, 78], R: [62, 112], head: 5 } : { L: [62, 112], R: [45, 78], head: -5 }, .2).to(t + .45 / rate, { L: [45, 78], R: [45, 78], head: 0 }, .2)); sv.to(res[1] + .1, 'rest', .4);
+    const nb = note(main, '兩件一起做', 800, 352, RESULT, { size: 34 }); popIn(nb, last(m('both', .3), fb[1][0] - .4)); [420, 1180].forEach((x, i) => { const n = note(main, '各自回報、各自交件', i ? 1170 : 430, 588, i ? ROBOT.client2.dark : GOAL, { size: 26 }); popIn(n, last(m('each', .1 + i * .3), fb[1][0])); });
+    /* ROS 1's usual way, set apart: an old drawing, in greys, in a dashed frame; the new order pushes the old one off the bench */
+    const tI = last(m('ros1', -.1), res[1] + .35), tN = last(m('preempt', -.1), tI + .9), tHit = tN + .75, tBack = last(m('decide', -.2), tHit + 1.3); gone(top, tI - .1, .25); tw(main, { o: .28 }, tI - .1, .3); tw(old, { o: 1 }, tI, .3); put(old, { y: -30 }); tw(old, { y: 0 }, tI, .4, back);
+    mk('rect', { x: 292, y: 18, width: 1016, height: 400, rx: 20, fill: '#efe4cb', stroke: CL.old, 'stroke-width': 5, 'stroke-dasharray': '18 12' }, old); put(pill(old, 'ROS 1 常用的寫法', null, { x: 490, y: 60, bg: CL.old, size: 30 }), { o: 1 }); bench(old, 330, 1270, 400, 80);
+    const o1 = train(old, RES4.slice(0, 3), { x: 560, y: 338, s: .9 }), o2 = train(old, RES4.slice(0, 2), { x: 960, y: 338, s: .9, o: 0 }); tw(o1, { y: 336 }, tI + .5, .2); tw(o1, { y: 338 }, tI + .7, .2); tw(o2, { o: 1 }, tN, .15); put(o2, { x: 1040 }); tw(o2, { x: 900 }, tN + .1, tHit - tN - .1, slowIn); tw(o2, { x: 800 }, tHit, .35, out); tw(o1, { x: 380 }, tHit, .4, out); tw(o1, { x: 356, y: 362, r: -10, o: .5 }, tHit + .4, .35, slowIn);
+    const s1 = paper(old, ['舊的工單'], { x: 640, y: 180, size: 28, o: 1 }), s2 = paper(old, ['新的工單'], { x: 1130, y: 180, size: 28 }); [s1, s2].forEach(e => e.texts[0].setAttribute('font-family', UI)); tw(s2, { o: 1 }, tN - .1, .2); tw(s2, { x: 960 }, tN + .1, tHit - tN - .1, slowIn); tw(s1, { x: 560, r: -8 }, tHit, .35, out); tw(s1, { o: .5 }, tHit + .3, .3); popIn(cross(old, 660, 140, 24), tHit + .5); const pe = note(old, '新的把舊的擠掉', 1070, 60, CL.old, { size: 30 }); popIn(pe, tHit + .3);
+    gone(old, tBack, .3); tw(main, { o: 1 }, tBack + .1, .3); gone(nb, tI - .1, .2); tw(top, { o: 1 }, tBack + .1, .3); const tD = last(m('decide', 1.1), tBack + .5), dn = note(p, '要怎麼排，由 server 的程式決定', 800, 352, RESULT, { size: 34, point: 14 }); popIn(dn, tD); pulse(dn, tD + 1.6, 1.05);
+    sv.eyes(tBack, 0, 0).face(tD, 'happy').to(tD, 'tagR', .35).hop(tD + .1, 10).to(tD + 1.4, 'rest', .4).live(D); cs.forEach((r, i) => r.eyes(tBack + .3, i ? -.8 : .8, -.1).live(D));
+  }, { lead: false }],
+
+  ['cancel', '按下取消', (m, D) => {
+    const p = panel(0); lobby(p, { floor: LOW }); const one = G(p), two = G(p, { o: 0 }), CX = C.ctrlcClient.map(shortTs), SX = C.ctrlcServer.map(shortTs), n = CTRL_LAST.length;
+    /* the run, a car a second; Ctrl-C while the server waits its second; she leaves; at the next look the server stops */
+    const h0 = last(m('twenty', -1), 1.75), h = [h0, h0 + 1, h0 + 2], tKey = last(m('ctrlc', .45), h[2] + .85), tRing = last(m('ring', -.1), tKey + .5), tPl = tRing + .55, tQ = last(m('quit', .1), tPl + .45), tSee = last(m('see', .1), tQ + .8), tStop = last(m('stop'), tSee + .7), tH = last(m('half', -.3), tStop + 1.1);
+    const a = term(one, CX, { x: 8, y: 16, w: 814 }, { rows: 7, size: 22, title: 'client 的終端機' }), b = term(one, SX, { x: 830, y: 16, w: 762 }, { rows: 7, size: 22, title: 'server 的終端機' }); fadeIn(a, .1); fadeIn(b, .1);
+    termAt(a, CX, [[.1, 0, true], [h0 - .75, 2], ...h.map((t, k) => [t + .2, 3 + k]), [tRing, 6], [tQ, 7]], D, { cps: 60, until: tQ }); termAt(b, SX, [[0, 2], [h0 - .75, 3], ...h.map((t, k) => [t + .15, 4 + k]), [tStop + .1, 7]], D);
+    tw(termBox(a, 0, CX[0], 'fibonacci_client 20'), { o: 1 }, last(m('twenty'), typedAt(.1, CX[0], 60)), .3); tw(a.bar(5), { o: 1 }, tRing + .1, .3); tw(b.bar(6), { o: 1 }, tStop + .15, .3);
+    const F = factory(one, D, { x0: 700, x1: 1580, top: 330, floor: LOW, rx: 1000, bx: 1480, tx: 740, ts: .92, seq: CTRL_LAST, rs: .74, roof: false, bellS: .86, plate: tPl }), tr = F.train; h.forEach((t, k) => tr.couple(2 + k, t)); work(F.rb, tr, h.map((t, k) => [2 + k, t]), { s: .74 }); F.bell.ring(tPl - .1, tStop + .9);
+    const B = booth(one, D, { x: 520, y: LOW, s: .72, H: 190, awning: false, signSize: 32, who: null, thru: true }), g1 = paper(one, ['order: 20'], { x: 806, y: 414, head: 'goal', size: 26, o: 1 });
+    const cl = robot(one, 'client', { x: 204, y: LOW, s: .8, pose: 'bellLow' }); put(cl.tag, { o: 1, s: 1 }); const hb = bell(one, D, { x: 0, y: 0, s: .72, hand: true }); track(hb, D, [[0, t => { const [x, y] = cl.handAt(t, 'L'); return [x, y - 6]; }]]);
+    const key = G(one, { x: 222, y: 400 }); [['Ctrl', -52, 92], ['C', 48, 60]].forEach(([w, x, kw], k) => { const e = G(key, { x }); mk('rect', { x: -kw / 2, y: -24, width: kw, height: 56, rx: 10, fill: '#c9c0ae' }, e); const cap = G(e); mk('rect', { x: -kw / 2, y: -30, width: kw, height: 56, rx: 10, fill: '#fffdf8', stroke: ROOMS.ink, 'stroke-width': 4 }, cap); T(cap, w, { y: 8, size: 28, weight: 700, fill: ROOMS.ink, anchor: 'middle' }); tw(cap, { y: 7 }, tKey + k * .1, .08); tw(cap, { y: 0 }, tKey + .4, .1); }); popIn(key, tKey - .4, .3); gone(key, tQ - .2);
+    cl.eyes(.2, .6, .1).to(tKey - .3, 'ringL', .3).face(tKey - .2, 'flat').hop(tRing, 6); hb.ring(tRing, tQ - .1); hail(one, D, tRing + .1, [110, 560], [1480, 380], .42); const n1 = note(one, '先送出取消', 520, 366, CL.brassDk, { size: 28 }); popIn(n1, tRing + .15); gone(n1, tQ + .1);
+    cl.eyes(tQ - .1, -.8, .1, .2).to(tQ - .05, 'rest', .25).walk(tQ, -150, 420); const gh = G(one, { o: 0 }); mk('rect', { x: 126, y: 480, width: 156, height: 276, rx: 26, fill: 'none', stroke: CL.greyDk, 'stroke-width': 4, 'stroke-dasharray': '10 9' }, gh); T(gh, '結束了', { x: 204, y: 628, size: 30, weight: 700, fill: CL.greyDk, anchor: 'middle' }); tw(gh, { o: 1 }, tQ + .9, .35);
+    /* its one second of waiting, stretched while we look at the client; the clock runs out, and only then it looks up */
+    const ck = roomsClock(one, { x: 1500, y: 545, s: .95 }), w0 = h[2] + .2; put(ck, { o: 0 }); tw(ck, { o: 1 }, w0, .2); clockRun(t => setClock(ck, clamp01((t - w0) / (tSee - w0)), t > tSee - .1 && t < tSee + .15 ? 1 : 0), D, { tail: true }); gone(ck, tSee + .25, .2); rateBadge(one, [[w0 + .2, tSee, 1 / (tSee - w0)]]); const wl = note(one, '等一秒', 1500, 632, ROOMS.dim, { size: 26 }); popIn(wl, w0 + .1); gone(wl, tSee + .2, .15);
+    F.rb.eyes(h[2] + .4, .4, .4).eyes(tSee, .9, -.9, .15).to(tSee, { ...ROBOT_POSE.rest, head: 11 }, .25).face(tSee + .25, 'o').to(tStop, 'shrug', .3).face(tStop, 'smile').eyes(tStop + .1, -.6, .4).to(tStop + .9, 'rest', .4).live(D); cl.live(D);
+    const gc = G(one, { x: tr.cx(n), y: F.rail, s: .92, o: 0 }); mk('rect', { x: -37, y: -82, width: 74, height: 72, rx: 8, fill: 'none', stroke: '#fff', 'stroke-width': 4, 'stroke-dasharray': '9 8' }, gc); tw(gc, { o: 1 }, tStop + .1, .25); const sl = note(one, '不接下一節了', 1020, 530, RESULT, { size: 30 }); popIn(sl, tStop + .25);
+    /* another client, whose order was cancelled from a third terminal: it still waits, and gets the half train */
+    gone(one, tH, .25); tw(one, { x: -260 }, tH, .3, slowIn); put(two, { x: 260 }); tw(two, { o: 1 }, tH + .2, .25); tw(two, { x: 0 }, tH + .2, .45, out2); const WX = wrapWords(C.cancelClient20.slice(0, 6).map(shortTs), 57), KX = [...wrapWords([C.cancelCall20[0]], 54), '…', lineWith(C.cancelCall20, 'return_code').split(', goals')[0] + ', …'];
+    const tK = tH + .75, tOut = tK + .55, h2 = pill(two, '另一個例子', '這個 client 沒有離開，還在等', { x: 800, y: 40, bg: ROBOT.client2.dark, size: 32 }); put(h2, { o: 1 }); pulse(h2, tH + .6, 1.05);
+    const kx = term(two, KX, { x: 8, y: 84, w: 788 }, { rows: KX.length, size: 22, title: '別的終端機：呼叫取消的 service', o: 1 }), wx = term(two, WX, { x: 804, y: 84, w: 788 }, { rows: 7, size: 22, title: '還在等的 client', o: 1 }), B2 = booth(two, D, { x: 1200, y: LOW, s: .72, H: 190, awning: false, signSize: 32 }), ot = train(two, HALF20, { x: 0, y: 0, s: .92, o: 0 }), tL = rollOut(ot, D, tOut, B2.hatchAt, [390, 752], { s: .92, d: .8, hatch: B2.hatch });
+    termAt(kx, KX, [[0, KX.length - 2], [tK, KX.length]], D); tw(termBox(kx, KX.length - 1, KX.at(-1), REPLY(KX.at(-1)), { stroke: CL.brass }), { o: 1 }, tK + .15, .25); termAt(wx, WX, [[0, 5], [tL, 7]], D); barsOf(wx, [5, 6], tL + .1);
+    const c2 = robot(two, 'client2', { x: 200, y: LOW, s: .84 }); put(c2.tag, { o: 1, s: 1 }); c2.eyes(.1, .7, 0).face(tH, 'flat').eyes(tOut, .8, .6).face(tL, 'o').to(tL - .2, 'giveR', .3).hop(tL, 8).live(D); B2.rb.eyes(tK, -.4, -.8).to(tK + .1, 'shrug', .3).to(tOut, 'giveL', .3); const hl = note(two, '做到一半的火車', 640, 610, ROBOT.client2.dark, { size: 32, point: 14 }); popIn(hl, tL + .15); S.cancel = { tr, cl, rb: F.rb, ot };
+  }, { lead: false }],
+
+  ['check', '要自己檢查', (m, D) => {
+    const p = panel(0); plain(p); const W = 780, X = [10, 810], rs = .56;
+    /* left, the course's server: a look before each car. Right, the changed copy. Both cancelled at one moment, after [0, 1, 1, 2] */
+    const l1 = last(m('self', .15), 1.2), a1 = l1 + 1.6, l2 = a1 + .5, a2 = l2 + 1.55, tN = last(m('never', -.2), a2 + .3), b2 = last(m('never', 1.35), tN + 1.2), tRing = last(m('yes', -.5), b2 + .35), tAns = last(m('yes', .55), tRing + .55), tLook = tAns + .75, tStop = tLook + .5, g1 = last(m('goon', .6), tStop + 1.2), g2 = g1 + 1.05, tEnd = last(m('full', .1), g2 + .45), tMo = last(m('moral', .5), tEnd + .9);
+    const rem = REMOVED.map(l => l.replace(/\s+#.*$/, '')), rows = [LOOP[0], rem[0], rem[1], gap(16), gap(12), codeLine('fibonacci_server', 'goal_handle.publish_feedback(')];
+    const heads = ['課程的 server：每一圈都檢查', '改過的一份：拿掉檢查的四行'], cols = [CL.good, CL.bad], LX = [C.cancelClient5, C.neverClient5].map(L => L.map(shortTs));
+    const S2 = [0, 1].map(i => { const g = G(p, { o: 0, y: 24 }), x = X[i], t0 = i ? tN : .15; tw(g, { o: 1 }, t0, .3); tw(g, { y: 0 }, t0, .45, back);
+      put(pill(g, heads[i], null, { x: x + W / 2, y: 34, bg: cols[i], size: 30 }), { o: 1 }); const cp = codeView(g, rows, { x: x + 6, y: 60, w: W - 12, size: 22, title: i ? 'no_check_server.py' : 'fibonacci_server.py', tint: i ? '#f2a79b' : CODE_TINT });
+      if (i) { tw(cp.row(3).text, { o: .5 }, tN + .8, .2); [1, 2].forEach(r => { tw(cp.row(r).text, { o: .55 }, tN + .45 + r * .2, .2); const k = cp.strike(r), rw = +k.getAttribute('width'); put(k, { o: 1 }); k.setAttribute('width', 0); prog(q => k.setAttribute('width', rw * q), tN + .3 + r * .2, .25); }); }
+      const F = factory(g, D, { x0: x + 10, x1: x + W - 10, top: 332, floor: 654, rx: x + 34 + .76 * (ELEN + 6 + PITCH * 2.5) + LIFT * rs, bx: x + 686, tx: x + 34, ts: .76, seq: RES5, rs, roof: false, bellS: .72, plate: tRing + .1, trim: i ? '#8a5a52' : CL.trim }); F.bell.ring(tRing, i ? D : tStop + .5);
+      const last2 = LX[i].findIndex(l => l.includes('result:')), LQ = i ? LX[i].slice(last2 - 1, last2 + 1) : wrapWords([LX[i][last2]], 56), tp = term(g, LQ, { x: x + 3, y: 660, w: W - 6 }, { rows: 2, size: 22, title: 'client 的終端機', o: 0 }); return { g, F, cp, tp, x }; });
+    const [a, b] = S2, A = a.F.rb, R = b.F.rb, up = (t, k = .3) => A.to(t, { ...ROBOT_POSE.rest, head: 13 }, .2).eyes(t, .9, -.9, .15);
+    [[2, a1], [3, a2]].forEach(([i, t]) => a.F.train.couple(i, t)); work(A, a.F.train, [[2, a1], [3, a2]], { s: rs }); const seen = note(a.g, '抬頭看一眼', a.x + 190, 372, CL.brassDk, { size: 26 }); [[l1, a1 - .62], [l2, a2 - .62], [tLook, null]].forEach(([t, e]) => { up(t); tw(a.cp.row(1).bar, { o: 1 }, t, .12); tw(seen, { o: 1, s: 1 }, t, .25, back); if (e) { tw(a.cp.row(1).bar, { o: .3 }, e, .2); tw(seen, { o: 0, s: .8 }, e, .15); } }); put(seen, { o: 0, s: .8 });
+    /* 「取消是請求，不是開關」: the other half, until the copy comes */
+    const sw = G(p, { o: 0 }); tw(sw, { o: 1 }, .2, .35); gone(sw, tN - .25, .2); const rq = bell(sw, D, { x: 1020, y: 220, s: 2.1 }); rq.ring(.5, 1.6); const r1 = pill(sw, '是請求', null, { x: 1020, y: 460, bg: CL.brassDk, size: 38 }); popIn(r1, .5);
+    const kn = G(sw, { x: 1370, y: 310 }); mk('rect', { x: -62, y: -92, width: 124, height: 184, rx: 18, fill: '#fffdf8', stroke: CL.greyDk, 'stroke-width': 6 }, kn); mk('rect', { x: -28, y: -52, width: 56, height: 104, rx: 10, fill: '#ddd6c8' }, kn); mk('rect', { x: -28, y: 0, width: 56, height: 52, rx: 10, fill: CL.greyDk }, kn); popIn(kn, last(m('not', -.3), .8)); [['M-84 -96L84 96', 0], ['M84 -96L-84 96', .15]].forEach(([d, k]) => draw(path(kn, d, { stroke: CL.bad, 'stroke-width': 12 }, { d: 0 }), last(m('not', .15), 1.1) + k, .15)); const nk = pill(sw, '不是開關', null, { x: 1370, y: 460, bg: CL.bad, size: 38 }); popIn(nk, last(m('not', .2), 1.2)); const sn = note(sw, '工坊看到了，才會停', 1195, 570, RESULT, { size: 34 }); popIn(sn, last(m('self', 1), l1 + .5)); pulse(sn, l2, 1.05);
+    /* the right one: its head stays down; it answers yes, and goes on */
+    const low = { ...ROBOT_POSE.rest, head: -14 }; R.face(0, 'flat').eyes(0, -.8, .9).to(0, low, .01); b.F.train.couple(2, .02); [[3, b2], [4, g1], [5, g2]].forEach(([i, t]) => b.F.train.couple(i, t)); [[3, b2], [4, g1], [5, g2]].forEach(([i, t], k, L) => { const t0 = t - COUPLE - .06; R.walk(Math.max(k ? L[k - 1][1] + .15 : 0, t0 - .4), b.F.train.cx(i) + LIFT * rs, 520); R.to(t0 - .1, { L: [66, 118], R: [10, -4], head: -14 }, .2).to(t0 + .1, { ...ROBOT_POSE.coupleL, head: -15 }, .3).to(t + .12, low, .3); });
+    const rp = pill(b.g, '回答：接受取消', OK5, { x: b.x + 194, y: 370, bg: '#fffdf8', ink: ROOMS.ink, line: CL.brass, size: 24 }); popIn(rp, tAns); const go = note(b.g, '照樣做到完', b.x + 170, 434, CL.bad, { size: 30 }); popIn(go, g1 - .5);
+    /* the left one looks up, stops, and hands over the half; the right one hands over all of it */
+    const st = note(a.g, '停手', a.x + 430, 572, CL.good, { size: 30 }); popIn(st, tStop); A.to(tStop, 'shrug', .3).eyes(tStop + .1, -.6, .3).to(tStop + .9, 'rest', .4); a.tp.show(2); b.tp.show(2); tw(a.tp, { o: 1 }, tStop + .4, .25); barsOf(a.tp, [0, 1], tStop + .6); tw(b.tp, { o: 1 }, tEnd, .25); tw(b.tp.bar(1), { o: 1 }, tEnd + .2, .3); b.F.train.drive(tEnd, -16, .5);
+    if (tStop < tMo) tw(a.cp.row(1).bar, { o: .3 }, tStop + .4, .3); tw(a.cp.row(1).bar, { o: 1 }, tMo - .4, .3); tw(a.cp.box(1, 'is_cancel_requested'), { o: 1 }, tMo - .3, .3); const mo = pill(p, '每一圈都要檢查', null, { x: a.x + 200, y: 436, bg: CL.good, size: 34 }); popIn(mo, tMo); pulse(mo, tMo + 1.4, 1.06); A.face(tMo, 'happy').hop(tMo, 9).live(D); R.live(D); rateBadge(p, []); const sb = pill(p, '放慢', null, { x: 0, y: 852, bg: '#3d3833', ink: '#fff', size: 24 }); put(sb, { x: 1584 - sb.w / 2 }); tw(sb, { o: .92 }, b2 + .2, .3); tw(sb, { o: 0 }, g1 - .1, .3); S.check = { L: a.F, R: b.F };
+  }, { lead: false }],
+
+  ['parts', '拆開看', (m, D) => {
+    const p0 = panel(0); plain(p0); const tL = last(m('list', -.7), m('hidden', 1.6)), p = G(p0, { y: 104 }); tw(p, { y: 0 }, tL, .5, io);
+    /* the workshop's wall goes transparent: three windows and two tubes, each with its whole name */
+    const tW = m('win', -.6), gl = G(p); mk('rect', { x: 262, y: 26, width: 1320, height: 534, rx: 18, fill: '#e4eef5', 'fill-opacity': .75, stroke: CL.trim, 'stroke-width': 5, 'stroke-dasharray': '16 11' }, gl);
+    const cl = robot(p, 'client', { x: 116, y: 560, s: .74 }), sv = robot(p, 'server', { x: 1490, y: 552, s: .62 }); [cl, sv].forEach(r => { put(r.tag, { o: 1, s: 1 }); r.eyes(.1, r === cl ? .7 : -.7, 0); });
+    const order = ['send_goal', 'get_result', 'cancel_goal'], say = ['送工單', '拿結果', '取消'], col = [GOAL, RESULT, CL.brassDk], split = nm => { const k = nm.indexOf('/_action') + 1; return [nm.slice(0, k), nm.slice(k)]; }, tP = []; [0, 1, 2].forEach(i => tP.push(last(m('p' + (i + 1), -.1), i ? tP[i - 1] + .6 : tW + 1))); const tT = last(m('tube', -.1), tP[2] + .9);
+    order.forEach((o, i) => { const nm = HIDDEN_S.find(q => q.endsWith(o)), cx = 296 + i * 430 + 183, e = miniWindow(p, { x: cx - 183, y: 152, w: 366, h: 84, name: split(nm).join('\n'), rows: 2, size: 27 }); put(e, { y: 16, o: 0 }); tw(e, { o: 1 }, tW + .3 + i * .15, .25); tw(e, { y: 0 }, tW + .3 + i * .15, .4, back);
+      const t = tP[i], icon = i === 1 ? train(p, RES5, { x: 0, y: 0, s: .3, blank: true }) : i ? bell(p, D, { x: 0, y: 0, s: .6, hand: true }) : paper(p, ['order: 5'], { size: 24 }), out0 = [cx - 40, 340], in0 = [cx - (i === 1 ? 90 : 0), 200]; put(icon, { o: 0 }); tw(icon, { o: 1 }, t - .1, .12); carry(icon, D, i === 1 ? [[0, in0], [t + .05, out0, .5, 0]] : [[0, out0], [t + .05, in0, .4, 20]]); gone(icon, i === 1 ? t + .75 : t + .4, .15);
+      const n = note(p, say[i], cx, 196, col[i], { size: 32 }); popIn(n, i === 1 ? t + .3 : t + .5, .3); tw(e.lit, { o: 1 }, t, .15); tw(e.lit, { o: 0 }, i < 2 ? tP[i + 1] - .05 : tT - .1, .2); });
+    const t1 = [last(m('t1', -.05), tT + .8)]; t1.push(last(m('t2', -.05), t1[0] + .6)); const tKn = last(m('known', 0), t1[1] + .8);
+    const tubes = ['feedback', 'status'].map((o, i) => { const nm = HIDDEN_T.find(q => q.endsWith(o)), y = 382 + i * 116, g = G(p, { o: 0 }); tw(g, { o: .22 }, tW + .5, .4); tw(g, { o: 1 }, tT + i * .3, .3); link(g, D, { a: [1400, y + 36], b: [210, y + 36], plate: false, t0: t1[i], v: 330, max: 9, s: .4, type: '' });
+      const sg = pill(g, nm, null, { x: 720, y: y - 6, bg: ROOMS.violet, size: 27, font: MONO, line: ROOMS.violetDk }); put(sg, { o: 1 }); sg.querySelector('text').setAttribute('data-sign', nm); pulse(sg, t1[i], 1.05); const n = note(p, ['進度', '狀態'][i], 1140, y - 6, FEED, { size: 30 }); popIn(n, t1[i]); return { sg, y, nm }; });
+    popIn(note(p, '和第八章的窗口一樣', 910, 286, ROOMS.dim, { size: 26 }), tKn); popIn(note(p, '和第四章的管子一樣', 1220, 324, ROOMS.dim, { size: 26 }), tKn + .5); slowBadge(p0, [[t1[0], null]]); cl.face(tKn, 'happy').hop(tKn, 10); sv.hop(tKn + .5, 8);
+    /* _action in every name */
+    const tHi = last(m('hidden', .5), tKn + .9), aw = screensWidth('_action', 27); let nk = 0; const mark = (x, y, w, hh) => { const e = put(mk('rect', { x, y, width: w, height: hh, rx: 7, fill: 'none', stroke: '#e8a400', 'stroke-width': 4 }, p), { o: 0 }); tw(e, { o: 1 }, tHi + nk++ * .14, .15); };
+    order.forEach((o, i) => { const nm = '_action/' + o, x = 296 + i * 430 + 183 - screensWidth(nm, 27) / 2; mark(x - 4, 109, aw + 8, 32); }); tubes.forEach(({ sg, y, nm }) => { const x = 720 - sg.w / 2 + 27 * .55 + screensWidth(nm.slice(0, nm.indexOf('/_action') + 1), 27); mark(x - 4, y - 24, aw + 8, 36); });
+    /* the plain list leaves them out (real) */
+    const PL = C.topicList, HL = C.hiddenTopics, a = term(p0, PL, { x: 14, y: 592, w: 520 }, { rows: 3, size: 24, title: '平常：不會列出來' }), b = term(p0, HL, { x: 546, y: 592, w: 1040 }, { rows: 3, size: 24, title: '加上參數，才列得出來' }), ta = tL + .4, ra = typedAt(ta, PL[0], 50) + .1, tb = ra + .15, rb = typedAt(tb, HL[0], 90) + .1; fadeIn(a, ta - .1, .25); fadeIn(b, tb - .1, .25); termAt(a, PL, [[ta, 0, true], [ra, 3]], D, { cps: 50, until: tb }); termAt(b, HL, [[tb, 0, true], [rb, 3]], D, { cps: 90 }); cl.eyes(ta, .3, .9);
+    /* first the wall itself, with the window we know */
+    const wall = G(p); mk('rect', { x: 262, y: 26, width: 1320, height: 534, rx: 18, fill: CL.booth, stroke: CL.trim, 'stroke-width': 8 }, wall); let br = ''; for (let y = 84, k = 0; y < 550; y += 52, k++) { br += `M270 ${y}H1574`; for (let x = 330 + (k % 2) * 60; x < 1570; x += 120) br += `M${x} ${y}v52`; } path(wall, br, { stroke: CL.boothDk, 'stroke-width': 3 }); const ws = flagSign(wall, ACT, 922, 130, 40, CL.trim), dr = mk('rect', { x: 762, y: 210, width: 320, height: 220, rx: 10, fill: CL.inside, stroke: CL.trim, 'stroke-width': 12 }, wall); mk('rect', { x: 730, y: 426, width: 384, height: 20, rx: 6, fill: CL.counter }, wall); tw(wall, { o: 0 }, tW, .7); cl.to(.4, 'pointR', .4).to(tW + .2, 'rest', .4); cl.face(tW + .3, 'o').live(D); sv.to(tW + .4, 'waveL', .3).to(tW + 1.3, 'rest', .4).live(D); p.appendChild(cl);
+  }, { lead: false }],
+
+  ['wait', '一直在等', (m, D) => {
+    const p = panel(0); lobby(p); const B = booth(p, D, { x: 1240, s: .86, shut: 1, who: null }), spot = 890, cl = robot(p, 'client', { x: 700, y: FLOOR, s: .78, pose: 'holdR' }); put(cl.tag, { o: 1, s: 1 }); const here = cl.walk(.1, spot, 260);
+    const g1 = paper(p, ['order: 3'], { head: 'goal', size: 26, o: 1 }); track(g1, D, [[0, t => { const [x, y] = cl.handAt(t, 'R'); return [x + 46, y - 14]; }]]); cl.eyes(0, .6, -.3).face(here, 'flat'); const knock = t => [0, .32].forEach(k => cl.to(t + k, { ...ROBOT_POSE.holdR, R: [44, 130] }, .1).to(t + k + .12, 'holdR', .14)); knock(here + .2);
+    const W1 = C.waitOnly.map(shortTs), a = term(p, W1, { x: 10, y: 24, w: 786 }, { rows: 2, size: 24, title: 'client 的終端機' }), t1 = typedAt(.1, W1[0], 70) + .1; fadeIn(a, .05); termAt(a, W1, [[.1, 0, true], [t1, 2]], D, { cps: 70, until: m('trap', -.1) }); tw(a.bar(1), { o: 1 }, t1 + .2, .3); gone(a.bar(1), m('why', 0));
+    const tT = last(m('trap', 0), m('nomsg', 1.2)), LW = C.waitList, rL = typedAt(tT + .1, LW[0]) + .15, tReg = last(m('reg', .1), rL + .8), IW = C.waitInfo, tI = last(m('info', -.1), tReg + 1.2), rI = typedAt(tI + .1, IW[0], 50) + .15, tZ = last(m('zero', .1), rI + .4);
+    const puffT = []; for (let t = t1 + .3; t < tReg - 1.8; t += 1.2) puffT.push(t); for (let t = tI + .4; t < tZ + 6; t += 1.2) puffT.push(t); puffs(p, D, { at: () => [spot + 10, FLOOR - 400 * .78], times: puffT, word: '……', size: 26 });
+    const r1 = note(p, '工坊沒開', 1240, 440, CL.bad, { size: 34 }), r2 = note(p, '或是名字打錯', 1240, 508, CL.bad, { size: 34 }), tr1 = m('why', .3), tr2 = last(m('typo', .1), tr1 + .5); popIn(r1, tr1); popIn(r2, tr2); [r1, r2].forEach(e => gone(e, tT - .1)); cl.to(tr2, { ...ROBOT_POSE.holdR, head: 12 }, .4).to(tT, 'holdR', .4);
+    const ne = note(p, '沒有錯誤訊息', 415, 24 + a.h + 34, CL.greyDk, { size: 28, point: 12, side: 'up' }); popIn(ne, last(m('nomsg', .2), t1 + 1)); gone(ne, tT - .1); cl.eyes(m('nomsg'), -.8, -.6); knock(last(m('nomsg', 1.3), tr2 + 1));
+    /* the trap: the list shows the name all the same; the client registered it */
+    const l = term(p, LW, { x: 10, y: 160, w: 786 }, { rows: 2, size: 26, title: 'ros2 action list' }); termAt(l, LW, [[tT + .1, 0, true], [rL, 2]], D, { until: tI }); fadeIn(l, tT - .05); tw(termBox(l, 1, LW[1], LW[1]), { o: 1 }, last(rL + .2, m('trap', 1.9)), .3); cl.eyes(tT + .3, -.9, -.5).face(rL + .3, 'o');
+    const cd = G(p, { x: spot + 40, y: 470 }), cg = flagSign(cd, ACT, 0, 0, 26, GOAL); put(cd, { o: 0, s: .5 }); tw(cd, { o: 1 }, tReg, .12); tw(cd, { y: 340, x: spot - 24, s: 1 }, tReg, .45, back); gone(cd, tI - .1); cl.to(tReg - .1, { ...ROBOT_POSE.holdR, L: [165, 172] }, .35).face(tReg + .3, 'smile').to(tI - .1, 'holdR', .4).face(tI, 'flat'); const rg = note(p, 'client 也登記了這個名字', 415, 160 + l.h + 36, GOAL, { size: 28, point: 12, side: 'up' }); popIn(rg, tReg + .4); gone(rg, tI - .1);
+    /* action info tells */
+    const i = term(p, IW, { x: 10, y: 392, w: 786 }, { rows: 5, size: 28, title: 'ros2 action info' }); termAt(i, IW, [[tI + .1, 0, true], [rI, 5]], D, { cps: 50 }); fadeIn(i, tI - .05); cl.eyes(tI + .2, -.9, .3);
+    tw(termBox(i, 4, IW[4], IW[4], { stroke: CL.bad }), { o: 1 }, tZ, .3); const z = note(p, '0：這個名字沒有工坊', 1240, 470, CL.bad, { size: 36 }); popIn(z, last(m('zero', .9), tZ + .5)); pulse(z, last(m('zero', 2.3), tZ + 1.8), 1.07); cl.eyes(tZ + .6, .8, -.2).to(tZ + .7, { ...ROBOT_POSE.holdR, head: 10 }, .4).live(D);
+  }, { lead: false }],
+
+  ['q2', '小測驗', (m, D) => {
+    const p = panel(0); plain(p);
+    const h0 = last(m('qz', .7), 1.4), h = last(m('just', .3), h0 + 1.2), tB = last(m('press', .1), h + .5), F = factory(p, D, { x0: 24, x1: 846, top: 90, floor: 640, rx: 560, bx: 170, tx: 60, ts: 1.06, seq: RES5, hidden: 2, rs: .86, bellS: 1.2, plate: tB }), tr = F.train; tr.couple(2, h0); tr.couple(3, h); work(F.rb, tr, [[2, h0], [3, h]], { s: .86 }); F.bell.ring(tB, D);
+    const n1 = note(p, '剛接好一節', tr.cx(3) - 50, 446, RESULT, { size: 28, point: 16, px: 50 }); popIn(n1, h + .15); const n2 = note(p, '這時按了取消', 370, 160, CL.brassDk, { size: 30, point: 14, side: 'left' }); popIn(n2, tB + .2);
+    const q = put(T(p, '?', { x: tr.cx(4), y: F.rail - 22, size: 70, weight: 800, fill: '#fff', anchor: 'middle' }), { o: 0, s: .5 }), tQ = last(m('then'), tB + .6); tw(q, { o: 1, s: 1 }, tQ, .4, back); pulse(q, tQ + 1, 1.15); F.rb.face(tQ, 'o').eyes(h + .4, .1, .3).live(D);
+    const ans = photoFree(p, RES5.slice(0, 4)); S.q2 = { ans, q, rb: F.rb, F };
+  }, { lead: false, ask: done => quiz(Q_CARD, [Q2], done) }],
+
+  ['when', '該用哪一種', (m, D) => {
+    const p = panel(0); plain(p); const tNav = last(m('nav', -.1), m('maybe', 1.6)), q = G(p, { y: 180 }); tw(q, { y: 0 }, tNav - .7, .6, io);
+    const cw = 508, xs = [18, 546, 1074], cc = [ROOMS.violet, RESULT, CL.brassDk], tt = ['topic', 'service', 'action'], sub = ['一直在變的資料', '馬上有答案的', '要做一段時間的'], lit = tt.map(k => m(k, -.1)), cards = xs.map((x, i) => { const g = G(q, { o: 0, y: 30 }); mk('rect', { x, y: 20, width: cw, height: 372, rx: 20, fill: '#fffdf8', stroke: cc[i], 'stroke-width': 5 }, g); put(pill(g, tt[i], null, { x: x + cw / 2, y: 62, bg: cc[i], size: 36 }), { o: 1 }); T(g, sub[i], { x: x + cw / 2, y: 128, size: 30, weight: 700, fill: ROOMS.ink, anchor: 'middle' }); tw(g, { o: .35 }, .2 + i * .35, .25); tw(g, { y: 0 }, .2 + i * .35, .45, back); tw(g, { o: 1 }, lit[i], .3); return g; }), done2 = [lit[1], lit[2], tNav]; cards.forEach((g, i) => { if (i < 2) tw(g, { o: .55 }, done2[i], .3); tw(g, { o: 1 }, tNav - .3, .3); });
+    { const x = xs[0], g = cards[0], a = robot(g, 'talker', { x: x + 82, y: 372, s: .56 }), b = robot(g, 'listener', { x: x + cw - 82, y: 372, s: .56 }); [a, b].forEach((r, k) => { put(r.tag, { o: 1, s: 1 }); r.eyes(0, k ? -.7 : .7, .1); }); link(g, D, { a: [x + 140, 290], b: [x + cw - 140, 290], plate: false, t0: lit[0] + .2, v: 160, s: .44, type: '' }); a.to(lit[0], 'reachR', .3).live(D); b.face(lit[0] + 1.6, 'happy').live(D); }
+    { const x = xs[1], g = cards[1], c = robot(g, 'client', { x: x + 90, y: 372, s: .56 }), B = booth(g, D, { x: x + 356, y: 380, s: .5, H: 220, awning: false, name: null }), t = lit[1] + .6, s1 = paper(g, ['a: 2', 'b: 3'], { size: 22 }), s2 = paper(g, ['result: 5'], { size: 22 }); put(c.tag, { o: 1, s: 1 }); tw(s1, { o: 1 }, t - .3, .12); carry(s1, D, [[0, [x + 206, 270]], [t, [x + 300, 262], .3, 20]]); gone(s1, t + .35, .1); tw(s2, { o: 1 }, t + .55, .1); carry(s2, D, [[0, [x + 300, 262]], [t + .6, [x + 232, 262], .25, 16]]); pulse(s2, t + .9, 1.12); c.eyes(0, .7, 0).to(t - .3, 'giveR', .25).face(t + .9, 'happy').hop(t + .9, 10).live(D); g.appendChild(s1); g.appendChild(s2); }
+    { const x = xs[2], g = cards[2], rb = robot(g, 'server', { x: x + 400, y: 338, s: .5 }), Z = bench(g, x + 16, x + cw - 16, 380, 92), tr = train(g, RES5, { x: x + 24, y: Z.rail, s: .585, hidden: 3 }), h = [lit[2] + .9, last(m('prog', -.5), lit[2] + 1.8), last(m('maybe', .9), lit[2] + 3.6)], sh = shoot(g, D, show5[1], h[1] + .25, [x + 200, 250], [x + 112, 214], { d: .3, h: 20 }), hb = bell(g, D, { x: x + 270, y: 166, s: .72, o: 0 }), tM = last(m('maybe', -.05), sh.land + .1); put(rb.tag, { o: 1, s: 1 }); h.forEach((t, k) => tr.couple(3 + k, t)); tr.live(D); work(rb, tr, h.map((t, k) => [3 + k, t]), { s: .4 }); tw(hb, { o: 1 }, tM, .15); hb.ring(tM + .15, tM + .9); rb.eyes(tM + .3, -.5, -.9).live(D); }
+    /* week 14's navigation, a sketch: a goal point, how far is left, and it can be cancelled */
+    const nav = G(p, { o: 0, y: 40 }); tw(nav, { o: 1 }, tNav, .3); tw(nav, { y: 0 }, tNav, .45, back); mk('rect', { x: 18, y: 410, width: 1564, height: 364, rx: 20, fill: '#eee7d6', stroke: CL.brassDk, 'stroke-width': 5 }, nav); let grid = ''; for (let x = 78; x < 1580; x += 60) grid += `M${x} 414V770`; for (let y = 470; y < 770; y += 60) grid += `M22 ${y}H1578`; path(nav, grid, { stroke: '#e0d7c2', 'stroke-width': 2 });
+    [[430, 414, 26, 150], [820, 610, 26, 160], [1130, 414, 26, 130]].forEach(([x, y, w, h]) => mk('rect', { x, y, width: w, height: h, fill: '#8b8375' }, nav)); put(pill(nav, '第十四週：導航', '示意圖', { x: 206, y: 450, bg: CL.brassDk, size: 28 }), { o: 1 });
+    const P0 = `M130 690C330 690 400 700 540 660S700 545 850 545S1050 570 1130 620S1330 660 1440 640`, tG = last(m('point', .1), tNav + .5), t0 = tG + .9, way = path(nav, P0, { stroke: GOAL, 'stroke-width': 5, 'stroke-dasharray': '4 16' }, { o: 0 }); tw(way, { o: 1 }, tG + .35, .3); const len = way.getTotalLength(), span = Math.max(3, D + .6 - t0) + 2.6, qAt = t => { const u = clamp01((t - t0) / span); return u < .15 ? u * u / .3 * 1.08 : (u - .075) * 1.08; };
+    const fl = G(nav, { x: 1450, y: 640 }); path(fl, 'M0 0V-112', { stroke: ROOMS.ink, 'stroke-width': 7 }); const fg0 = path(fl, 'M2 -112L70 -88L2 -62Z', { fill: GOAL, stroke: 'none' }); mk('ellipse', { cx: 0, cy: 2, rx: 24, ry: 8, fill: GOAL }, fl); dropIn(fl, tG, 640, { h: 90 }); clockRun(t => fg0.setAttribute('d', `M2 -112L${(70 + 4 * Math.sin(t * 5)).toFixed(1)} ${(-88 + 3 * Math.sin(t * 5 + 1)).toFixed(1)}L2 -62Z`), D, { tail: true }); popIn(note(nav, 'goal：目標點', 1420, 712, GOAL, { size: 28 }), tG + .4);
+    const fg = G(nav, { o: 0 }), car = navBot(nav); T(fg, 'feedback：還剩多遠', { x: 540, y: 456, size: 28, weight: 700, fill: FEED }); mk('rect', { x: 836, y: 432, width: 272, height: 30, rx: 15, fill: '#fffdf8', stroke: FEED, 'stroke-width': 4 }, fg); const left = mk('rect', { x: 842, y: 438, width: 260, height: 18, rx: 9, fill: FEED }, fg); tw(fg, { o: 1 }, last(m('dist', -.1), t0 + .3), .3);
+    const scan = mk('circle', { cx: -6, cy: 0, r: 20, fill: 'none', stroke: CL.brass, 'stroke-width': 4 }, car); put(scan, { o: 0 }); clockRun(t => { const u = (t % 1.3) / 1.3; scan.setAttribute('r', (18 + 52 * u).toFixed(1)); put(scan, { o: Math.round(.7 * (1 - u) * 50) / 50 }); }, D, { tail: true });
+    let kq = -1; clockRun(t => { const u = Math.round(qAt(t) * 1000) / 1000; if (u === kq) return; kq = u; const a = way.getPointAtLength(len * u), b = way.getPointAtLength(len * Math.min(1, u + .01)); put(car, { x: a.x, y: a.y, r: Math.atan2(b.y - a.y, b.x - a.x) * 180 / Math.PI }); left.setAttribute('width', 18 + 242 * (1 - u)); }, D, { tail: true });
+    const tC = last(m('nc', -.1), t0 + 1), nb = bell(nav, D, { x: 1240, y: 424, s: .8, o: 0 }); tw(nb, { o: 1 }, tC, .15); nb.ring(tC + .15, D); popIn(note(nav, '隨時可以取消', 1420, 470, CL.brassDk, { size: 28 }), tC + .25);
+  }, { lead: false }],
+
+  ['wrap', '整理', (m, D) => {
+    const p = panel(0); plain(p);
+    const cells = [[24, 26], [812, 26], [24, 402], [812, 402]], CW = 764, CH = 360, ks = ['w1', 'w2', 'w3', 'w4'];
+    const gs = cells.map(([x, y]) => { const g = G(p, { o: 0 }); mk('rect', { x, y, width: CW, height: CH, rx: 18, fill: '#fffdf8', stroke: '#e0d8c6', 'stroke-width': 3 }, g); return g; });
+    const head = G(p, { x: 800, y: 420 }); T(head, 'action：會回報進度、可以取消', { y: 0, size: 60, weight: 800, fill: ROOMS.ink, anchor: 'middle' }); put(head, { o: 0, s: .8 }); tw(head, { o: 1, s: 1 }, .1, .5, back); gone(head, m('w1', -.35), .3);
+    /* 1: the three parts, as they are named */
+    { const [x, y] = cells[0], g = gs[0], ts = [last(m('w1g', -.05), m('w1', .5))]; ['w1r', 'w1f'].forEach((k, i) => ts.push(last(m(k, -.05), ts[i] + .35))); [['goal', '工單', GOAL], ['result', '整列火車', RESULT], ['feedback', '進度照片', FEED]].forEach(([w, c, col], i) => { const cx = x + 132 + i * 250; popIn(pill(g, w, null, { x: cx, y: y + 126, bg: col, size: 34 }), ts[i], .35); const t = T(g, c, { x: cx, y: y + 188, size: 28, weight: 700, fill: ROOMS.ink, anchor: 'middle', o: 0 }); tw(t, { o: 1 }, ts[i] + .15, .25); });
+      popIn(paper(g, ['order: 5'], { x: x + 132, y: y + 266, size: 28 }), ts[0] + .2); const t5 = train(g, RES5, { x: x + 270, y: y + 290, s: .38, blank: true, o: 0 }); tw(t5, { o: 1 }, ts[1] + .2, .15); t5.drive(-1, 60, .5); t5.drive(ts[1] + .2, -60, .55, out2); t5.live(D); shoot(g, D, show5[1], ts[2] + .2, [x + 632, y + 268], [x + 632, y + 268], { d: .1, h: 0 }); }
+    /* 2: every lap: the check, then the report */
+    { const [x, y] = cells[1], rows = [LOOP[0], LOOP[1], gap(16), gap(12), LOOP[4]], cp = codeView(gs[1], rows, { x: x + 24, y: y + 86, w: CW - 48, size: 26, title: 'fibonacci_server.py', tint: CODE_TINT }), tc = last(m('w2c'), m('w2', .9)), tr = last(m('w2r', .1), tc + .8); tw(cp.row(0).bar, { o: 1 }, m('w2', .8), .25); tw(cp.row(0).bar, { o: 0 }, tc - .1, .2); [[1, 'is_cancel_requested', tc], [4, 'publish_feedback', tr]].forEach(([r, s, t]) => { tw(cp.row(r).bar, { o: 1 }, t, .2); tw(cp.box(r, s), { o: 1 }, t + .1, .25); }); }
+    /* 3: accepted first, the result later */
+    { const [x, y] = cells[2], g = gs[2], c = robot(g, 'client', { x: x + 96, y: y + CH - 14, s: .66 }), ta = last(m('w3a', -.1), m('w3', .5)), tb = ta + .7, tr = last(m('w3r'), tb + .6), at3 = [ta, tb, tr]; put(c.tag, { o: 1, s: 1 }); [['送出 goal', GOAL], ['收下了', CL.good], ['等 result', RESULT]].forEach(([w, col], i) => { const cx = x + 280 + i * 192, e = pill(g, w, null, { x: cx, y: y + 176, bg: col, size: 28 }); popIn(e, at3[i], .35); if (i) { const ar = arrowTo(g, [cx - 112, y + 176], [cx - 80, y + 176], ROOMS.dim, { w: 5 }); tw(ar, { o: 1 }, at3[i] - .2, .2); } });
+      const t5 = train(g, RES5, { x: x + 300, y: y + 316, s: .68, o: 0 }); tw(t5, { o: 1 }, tr + .3, .15); t5.drive(-1, 50, .5); t5.drive(tr + .3, -50, .6, out2); t5.live(D); c.eyes(0, .7, -.1).to(ta - .1, 'giveR', .3).to(tb, 'rest', .3).face(tr + .8, 'happy').hop(tr + .8, 10).live(D); }
+    /* 4: nobody home? action info */
+    { const [x, y] = cells[3], IW = C.waitInfo, tp = term(gs[3], IW, { x: x + 24, y: y + 86, w: CW - 48 }, { rows: 5, size: 28, title: '終端機', o: 1 }), t4 = last(m('w4', .8), m('w4i', -1.1)), r4 = typedAt(t4, IW[0], 45) + .15; termAt(tp, IW, [[0, 0], [t4, 0, true], [r4, 5]], D, { cps: 45 }); tw(termBox(tp, 4, IW[4], IW[4], { stroke: CL.bad }), { o: 1 }, last(r4 + .3, m('w4i', .9)), .3); }
+    const words = [['action 檔有三段', GOAL], ['server：每一圈都檢查取消，再回報', RESULT], ['client：先問收不收，再等結果', ROBOT.client.dark], ['一直等不到：看 action info', CL.bad]];
+    ks.forEach((k, i) => { const [x, y] = cells[i]; put(gs[i], { y: 14 }); tw(gs[i], { o: 1 }, m(k, -.1), .3); tw(gs[i], { y: 0 }, m(k, -.1), .45, back); popIn(stepTag(p, i + 1, words[i][0], { x: x + 48, y: y + 46, color: words[i][1], size: 28 }), m(k, .1)); });
+  }, { lead: false }],
+
+  ['final1', '本章練習', () => { panel(0); }, { ask: done => quiz(SCREEN, PRACTICE, done, bi('本章練習', 'Chapter practice')) }],
+  ['finish', '完成', () => { panel(0); }, { ask: finishCard }],
+].map(([id, title, run, extra]) => ({ id, title, run, ...extra }));
+
+/* ---------- questions: every option and every explanation from the captures ---------- */
+/* Card texts are bi(Chinese, English); the English is a draft for the user to review. */
+const nowrap = str => { const e = h('span', '', [str]); e.style.whiteSpace = 'nowrap'; return e; };   /* a phrase kept on one line */
+const seqStr = seqText, times = n => bi(`${n} 次`, `${n} time${n === 1 ? '' : 's'}`);
+const Q1 = { id: 'c-feedback-part', prompt: [bi(['這個 action 檔分成三段（說明先貼住了）。', nowrap('哪一段是 feedback？')], ['This action file has three parts (its notes are taped over). Which part is the feedback?'])],
+  build: choice([[bi('第一段', 'The first part')], [bi('第二段', 'The second part')], [bi('第三段', 'The third part')]], 2,
+    bi('第三段。檔案裡的順序是 goal、result、feedback：feedback 寫在最後面，雖然它比 result 先發生。', 'The third part. The file goes goal, result, feedback: feedback is written last, although it happens before the result.'),
+    [bi('第一段是 goal：int32 order，要做多長。', 'The first part is the goal: int32 order, how long to make it.'), bi('第二段是 result。它和 feedback 的欄位一樣，都是 sequence，所以要看位置。', 'The second part is the result. It has the same field as the feedback, sequence, so the position tells them apart.'), null],
+    () => { S.q1.tapes.forEach((e, i) => fx(e, { o: 0 }, .1 + i * .15, .3)); fx(S.q1.parts[2].tint, { o: 1 }, .5, .3); }) };
+const HALFQ = seqStr(HALF5), FULLQ = seqStr(RES5);
+const Q2 = { id: 'c-cancel-when', prompt: [bi(['工坊（課程的 server）每秒接一節。剛接好一節，你就按了取消。', nowrap('接下來會怎樣？')], ["The workshop (the course's server) couples one car a second. It has just coupled one when you cancel. What happens next?"])],
+  build: choice([[bi('看到取消就停手，交出做到一半的火車', 'It sees the request, stops, and hands over the half-built train')], [bi('火車馬上消失，什麼都拿不到', 'The train vanishes at once, and nothing is handed over')], [bi('先不理會，把整列做完才停', 'It pays no attention and stops only after the whole train')]], 0,
+    bi(`接下一節之前會檢查，所以停在那裡。還在等的 client 會收到做到一半的 ${HALFQ}。`, `It stops at the next lap's check. A client that is still waiting receives the half-built ${HALFQ}.`),
+    [null, bi(`取消也有 result：goal canceled, partial result: ${HALFQ}。`, `A cancelled goal still has a result: goal canceled, partial result: ${HALFQ}.`), bi('沒有寫檢查的 server 才會做到完。課程的 server 每一圈都檢查。', "Only a server without the check goes on to the end. The course's server checks on every lap.")],
+    () => { fx(S.q2.q, { o: 0 }, 0, .2); fx(S.q2.ans, { o: 1 }, .2, .3); }) };
+
+/* ---------- chapter practice (full screen) ---------- */
+const O3 = orderOf(C.client3), T3 = seqs(C.client3, 'feedback:')[0], both = (n, s) => bi(`${n} 次 feedback，result 是 ${s}`, `${n} feedback messages; the result is ${s}`);
+const PRACTICE = [
+  { id: 'p-order-three', prompt: [bi(['執行 ', nowrap(cmdOf(C.client3)), '。', nowrap('會收到幾次 feedback？result 是什麼？')], ['You run ', nowrap(cmdOf(C.client3)), '. How many feedback messages arrive, and what is the result?'])],
+    build: choice([[both(O3, seqStr(T3))], [both(N3, seqStr(RES3))], [both(RES3.length, seqStr(RES3))]], 1,
+      bi(`0 和 1 先放好，再接 ${O3} − 1 = ${N3} 節，每接一節回報一次；最後的 result 是 ${RES3.length} 個數字。`, `0 and 1 are there from the start; then ${O3} − 1 = ${N3} more are added, with one feedback each. The result has ${RES3.length} numbers.`),
+      [bi(`order 不是數字的個數。${seqStr(T3)} 是第一次 feedback，還會再接一節。`, `order is not how many numbers there are. ${seqStr(T3)} is the first feedback; one more is still to come.`), null, bi('開頭的 0 和 1 是先放好的，不會回報。', 'The 0 and 1 at the start are already there; they are not reported.')]) },
+  { id: 'p-no-check', prompt: [bi(['有一個 server 的程式沒有寫「檢查取消」。送出 order: 5，做到一半取消，client 繼續等。', nowrap('最後拿到什麼？')], ['A server\'s program has no check for cancelling. You send order: 5, cancel it halfway, and the client keeps waiting. What does it get in the end?'])],
+    build: choice([[bi(['做到一半的 ', nowrap(HALFQ)], ['The half-built ', nowrap(HALFQ)])], [bi('什麼都沒有：一取消，工作就不見了', 'Nothing: once cancelled, the job is gone')], [bi(['完整的 ', nowrap(FULLQ)], ['The complete ', nowrap(FULLQ)])]], 2,
+      bi(`取消被接受（${OK5}），但是沒有人去看，所以照樣做到完。`, `The request is accepted (${OK5}), but nobody looks at it, so the job runs to the end.`),
+      [bi('那是每一圈都有檢查的 server 才會這樣。', 'That is what a server that checks on every lap does.'), bi(`取消雖然被接受（${OK5}），工作並沒有停，result 照常送回來。`, `The request is accepted (${OK5}), but the job does not stop, and the result comes back as usual.`), null]) },
+  { id: 'p-which-one', prompt: [bi('每一件事，用哪一種通訊方式最合適？', 'Which kind of communication suits each job best?')],
+    build: grid([
+      { parts: [bi('每秒報一次電量', 'Report the battery level every second')], ans: ['topic'], why: bi('一直在變的資料，誰想聽就聽：topic。', 'Data that keeps changing, for whoever wants it: a topic.') },
+      { parts: [bi('把 turtlesim 的畫面清掉', 'Clear the turtlesim screen')], ans: ['service'], why: bi('馬上就做完，回一次就好：service（turtlesim 的 /clear）。', 'Done at once, one answer is enough: a service (/clear in turtlesim).') },
+      { parts: [bi('開到門口，想知道還剩多遠', 'Drive to the door, reporting how far is left')], ans: ['action'], why: bi('要做一段時間、要回報進度、可能要取消：action。', 'It takes a while, reports its progress and may be cancelled: an action.') },
+    ], [['topic', 'topic', ROOMS.violet], ['service', 'service', ROBOT.server.dark], ['action', 'action', CL.brassDk]], { multi: false, text: true }) },
+];
+boot();
+</script>
+</body>
+</html>
