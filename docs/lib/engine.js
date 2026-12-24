@@ -1636,9 +1636,10 @@ function bgmWire(m) {
 const VOICE = [new Audio(), new Audio()], SAY = new Audio(), CHIME = new Audio();
 for (const a of VOICE) {
   a.preload = 'auto';
-  // When a tab is shown again, Safari on iOS sometimes starts the element that was playing when the tab was hidden. If the
-  // beat has changed since, that element holds the next beat's clip, and two narrations would sound at once. So one that
-  // starts out of its turn is stopped and loaded again, to wait at its start (bless() plays it muted; load(): see there).
+  // Safari on iOS sometimes starts again, by itself, an element that was playing in a hidden tab when another tab began to
+  // sound: at the hidden tab's next beat, or when it is shown again. By then the element holds a later beat's clip, and
+  // two narrations would sound at once. So one that starts out of its turn is stopped and loaded again, to wait at its
+  // start (bless() plays it muted; load(): see there).
   a.addEventListener('play', () => { if (a !== P.audio && !a.muted && !a.paused) { a.pause(); a.load(); } });
 }
 // a tenth of a second of silence, for an element with nothing loaded yet (an MP3: iOS cannot decode a tiny WAV)
@@ -1907,6 +1908,7 @@ function beatClip(i, take) {
   if (!a) {   // a stale preload in that element is abandoned
     a = VOICE.find(x => x !== P.audio);
     a.src = a._src = src;
+    a.currentTime = 0;   // a place clicked to in the clip before, still loading then, would else be kept for this one
   }
   P.nextClip = take ? null : a;
   return a;
