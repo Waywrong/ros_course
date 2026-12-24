@@ -1634,7 +1634,13 @@ function bgmWire(m) {
 // click: the narration through VOICE (the clip playing and the next one loading, in turn), findWords' lines through
 // SAY and its chime through CHIME, the music through its own track's element. A new Audio() played later is refused.
 const VOICE = [new Audio(), new Audio()], SAY = new Audio(), CHIME = new Audio();
-for (const a of VOICE) a.preload = 'auto';
+for (const a of VOICE) {
+  a.preload = 'auto';
+  // When a tab is shown again, Safari on iOS sometimes starts the element that was playing when the tab was hidden. If the
+  // beat has changed since, that element holds the next beat's clip, and two narrations would sound at once. So one that
+  // starts out of its turn is stopped and loaded again, to wait at its start (bless() plays it muted; load(): see there).
+  a.addEventListener('play', () => { if (a !== P.audio && !a.muted && !a.paused) { a.pause(); a.load(); } });
+}
 // a tenth of a second of silence, for an element with nothing loaded yet (an MP3: iOS cannot decode a tiny WAV)
 const SILENT = 'data:audio/mpeg;base64,//NAxAAAAANIAAAAAExBTUU0LjBVVVVVVVVVVVVVVVVMQU1FNC4wVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVX/80LEWwAAA0gAAAAAVVVVVVVVVVVVVVVVVVVVVVVVVVVMQU1FNC4wVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVX/80DEpAAAA0gAAAAAVVVVVVVVVVVVVVVVVVVVVVVVVUxBTUU0LjBVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVf/zQsSjAAADSAAAAABVVVVVVVVVVVVVVVVVVVVVVVVVVUxBTUU0LjBVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVf/zQMSkAAADSAAAAABVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//NCxKMAAANIAAAAAFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV';
 // play a muted, then pause it, unless keep() says it is wanted playing by then; refused or cut short, the next click
