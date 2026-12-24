@@ -36,5 +36,8 @@
       [0, 1, 1, 2].map((n, i) => P(`M${360 + i * 46} 100h38v26h-38Z`) + Tx(379 + i * 46, 120, n, 18, '', 'middle') + C(370 + i * 46, 131, 4) + C(388 + i * 46, 131, 4)).join('') +
       P('M544 100h38v26h-38Z', 'a faint') + Tx(563, 120, '?', 18, 'a', 'middle') +
       P('M560 78H332M342 72L332 78L342 84', 'a') + Tx(446, 68, 'feedback', 18, '', 'middle')),
+    // W09 launch: one list on a clipboard, and the three nodes on it come out together.
+    reset(P('M236 66h112v78h-112Z') + P('M274 60h36v12h-36Z', 'a') + [88, 106, 124].map(y => P(`M250 ${y}h8`, 'a') + P(`M268 ${y}h64`)).join('') +
+      [['talker', 74], ['listener', 102], ['my_node04', 130]].map(([n, y]) => P(`M356 ${y === 102 ? 102 : 104}L${440} ${y}M431 ${y - 5}L440 ${y}L431 ${y + 5}`, 'a') + P(`M448 ${y - 12}h136v24h-136Z`) + Tx(516, y + 6, n, 17, '', 'middle')).join('')),
   ];
 })();

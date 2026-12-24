@@ -1,0 +1,900 @@
+<!doctype html>
+<html lang="zh-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>launch：一次開好幾個 node</title>
+<link rel="stylesheet" href="../lib/engine.css">
+<link rel="expect" href="#bar" blocking="render"><!-- hold the first frame until the player exists, so the page transition can run -->
+</head>
+<body>
+<script src="../lib/engine.js"></script>
+<script src="../lib/rooms.js"></script>
+<script src="../lib/robots.js"></script>
+<script src="../lib/screens.js"></script>
+<script src="../lib/workshop.js"></script>
+<script src="captured.js"></script>
+<script src="audio/zh-TW/timings.js"></script>
+<script src="captions.en.js"></script>
+<script>
+'use strict';
+/* Chapter 11, tier 2: launch, several nodes with one command. Chapter 5's grey helper robot, who fetched one program for
+   ros2 run, now holds a cast list (the launch file: pale blue paper on a clipboard) and brings a whole group of robots on
+   stage. One entry on the list is one Node(...): package and executable, and optionally a name plate (name=) and the value
+   on the settings board (parameters=, chapter 9's board). The lists are read from the course's files, so the list on stage
+   and the code agree. A launch argument is a blank box on the list with its default in pencil; it reaches the node only
+   when the list copies it onto the node's board. A condition is a tick box, an include a second list clipped inside.
+   Two stop scenes and the twins are kept apart: the second stop is another run, in which talker is killed on purpose, and
+   the twins come from a trial list, not the course's file; both say so on stage. Every terminal line is real output. */
+const CHAPTER = { number: 11, title: 'launch：一次開好幾個 node', minutes: 7, language: 'zh-TW', languages: ['en'] };   // English: captions.en.js and the cards (bi)
+
+/* ---------- the real terminal output and the course's files (captured.js, generated from the real captures) ---------- */
+const C = CAPTURED;
+const shortTs = line => line.replace(/\[\d+\.\d+\]/, '[…]');   // the page shortens the timestamp to […] where time is not the point
+const tsOf = line => +line.match(/\[(\d+\.\d+)\]/)[1];
+// a long line wrapped at most `cols` characters wide, broken after a space (dropped) or a slash, where it can be
+const wrapCols = (lines, cols) => lines.flatMap(l => {
+  const o = []; let s = l;
+  while (s.length > cols) { const sp = s.lastIndexOf(' ', cols), sl = s.lastIndexOf('/', cols - 1) + 1, k = Math.max(sp, sl); const cut = k >= cols / 2 ? k : cols; o.push(s.slice(0, cut).trimEnd()); s = s.slice(cut === sp ? cut + 1 : cut); }
+  o.push(s); return o;
+});
+// a line of a course file as in the file, its trailing comment left out unless asked for; only the code after the docstring is searched
+const codeBody = file => { const L = CODE[file], a = L.findIndex(l => l.trim().startsWith('"""')), b = L.findIndex((l, i) => i > a && l.includes('"""')); return L.slice(b + 1); };
+const codeLine = (file, needle, comment = false) => {
+  const line = codeBody(file).find(l => l.includes(needle));
+  if (!line) throw new Error(`codeLine: no line with "${needle}" in ${file}.py`);
+  return comment ? line : line.replace(/\s+#.*$/, '');
+};
+const pick = (file, keys) => keys.map(k => k?.trim?.() === '⋮' || k === '' ? k : Array.isArray(k) ? codeLine(file, k[0], true) : codeLine(file, k));
+// the same, broken only after a space: a command's words stay whole
+const wrapWords = (lines, cols) => lines.flatMap(l => { const o = []; let s = l; while (s.length > cols) { const k = s.lastIndexOf(' ', cols); if (k <= 0) break; o.push(s.slice(0, k)); s = s.slice(k + 1); } o.push(s); return o; });
+const cmdOf = lines => lines[0].replace(/^\$ /, '');
+const lineWith = (lines, s) => { const l = lines.find(x => x.includes(s)); if (!l) throw new Error(`ch10: no line with ${s}`); return l; };
+const T_ = n => C[n].map(shortTs), after = (lines, s, n = 1) => { const i = lines.findIndex(l => l.includes(s)); if (i < 0) throw new Error(`ch11: no line with ${s}`); return lines.slice(i, i + n); };
+const CMD = C.talk[0], LAUNCH = cmdOf(C.talk), HALF_CMD = C.talkHalf[0], TYPO_CMD = C.talkTypo[0];
+const RUN1 = C.runTalker[0], [, , PKG1, EXE1] = cmdOf(C.runTalker).split(' ');                      /* w04_pubsub talker */
+const FILE1 = LAUNCH.split(' ').at(-1), FILE2 = cmdOf(C.inc).split(' ').at(-1), NEWFILE = cmdOf(C.notFound).split(' ').at(-1);   /* talk, include_demo, my_talk .launch.py */
+const PKG_L = LAUNCH.split(' ')[2];                                                                /* w09_launch */
+const ASSIGN = cmdOf(C.talkHalf).split(' ').at(-1), [ARG, HALF] = ASSIGN.split(':=');              /* period:=0.5 */
+const BADARG = cmdOf(C.talkTypo).split(' ').at(-1), [BADNAME] = BADARG.split(':=');                /* perod:=0.5 */
+const started = lines => lines.filter(l => l.includes('process started with pid')), perOf = (lines, node) => { const s = new Set(lines.filter(l => l.includes(`[${node}]: my_node04: hi`)).map(l => l.match(/@([\d.]+) sec/)[1])); if (s.size !== 1) throw new Error(`ch11: ${node} has ${s.size} periods`); return [...s][0]; };
+/* the entries of a launch file, read from its Node(...) lines: package, executable, name=, the period it is given, a condition */
+const nodesOf = L => [...L.join('\n').matchAll(/Node\(package='(\w+)', executable='(\w+)'(?:, name='(\w+)')?[^\n]*(?:\n\s+parameters=\[\{'period': ([\w.]+)\}\](?:, condition=IfCondition\((\w+)\))?)?/g)].map(([, pkg, exe, name, val, cond]) => ({ pkg, exe, name, val, cond }));
+const LIST1 = nodesOf(codeBody('talk')), LIST2 = nodesOf(codeBody('include_demo')), SAME = nodesOf(CODE.same);
+const defaultOf = (file, arg) => codeLine(file, `DeclareLaunchArgument('${arg}'`).match(/default_value='([^']+)'/)[1];
+const DEF = defaultOf('talk', ARG), DEF2 = defaultOf('include_demo', ARG);                          /* 2.0, 0.5 */
+const BAD = WRONG_LINE.match(/executable='(\w+)'/)[1];                                             /* listner */
+const FILE_SAME = cmdOf(C.twins).split(' ').at(-1);
+const GETS = C.twinsGet.filter(l => l.startsWith('Double')).map(l => l.split(': ')[1]);             /* 3.0, 1.0: in the order they came */
+const heard = lines => lines.filter(l => l.includes('I heard')).map(l => +l.match(/hello world (\d+)/)[1]);
+const W12 = started(C.avoid).map(l => l.match(/\[(\w+-\d+)\]/)[1]);
+/* the captures this chapter's claims rest on: checked here, so a recapture that changes them stops the page */
+{
+  const died = C.die.findIndex(l => l.includes('process has died')), later = C.die.slice(died + 1), h2 = heard(C.again);
+  const ok = LIST1.map(n => n.exe).join() === 'talker,listener,my_node04' && LIST1[0].name === 'talk01' && LIST1[2].val === ARG && LIST2.length === 1 && LIST2[0].cond === 'start_node' && SAME.map(n => n.val).join() === '1.0,3.0' && SAME.every(n => !n.name)
+    && LIST1[0].pkg === PKG1 && LIST1[0].exe === EXE1 && [C.runTalker, C.runListener, C.runNode04].every(l => l.at(-1) === '^C')
+    && perOf(C.talk, 'my_node04') === '2.00' && perOf(C.talkHalf, 'my_node04') === '0.50' && perOf(C.talkTypo, 'my_node04') === '2.00' && perOf(C.runNode04, 'my_node04') === '3.00' && perOf(C.nocopy, 'my_node04') === '3.00'
+    && !C.talkTypo.some(l => /ERROR|perod/.test(l) && !l.startsWith('$')) && C.showArgs.some(l => l.includes("'period'")) && C.showArgs.at(-1).includes(`'${DEF}'`)
+    && C.nodeList.slice(1).join() === '/listener01,/my_node04,/talk01' && C.topicList.includes('/chatter') && C.topicInfo.includes('Node name: talk01') && C.topicInfo.includes('Node name: listener01') && heard(C.talk).length > 20
+    && died > 0 && !later.some(l => l.includes('I heard')) && later.filter(l => l.includes('hi :')).length >= 2 && !later.some(l => l.includes('talker-1'))
+    && started(C.inc).length === 1 && started(C.incNobody).length === 0 && started(C.incTalk).length === 4 && started(C.incOnlyTalk).length === 3 && perOf(C.incTalk, 'my_node04') === '0.50' && perOf(C.incTalk, 'node04_if') === '1.00' && perOf(C.incTalk1, 'my_node04') === '1.00' && C.incNodeList.length === 5
+    && C.twinsList.filter(l => l === '/my_node04').length === 2 && C.twinsList[1].startsWith('WARNING') && GETS.includes('3.0') && GETS.includes('1.0')
+    && C.notFound[1].includes('was not found in the share directory') && !C.shelfBefore.includes(NEWFILE) && C.shelfAfter.includes(NEWFILE) && started(C.found).length === 3
+    && C.wrong.at(-1).includes(`executable '${BAD}' not found`) && started(C.wrong).length === 0 && C.wrongList.slice(1).join() === '/talk01' && C.wrongEcho[1].startsWith('data: hello world')
+    && C.againList.filter(l => l === '/talk01').length === 2 && h2.some((v, i) => i && v < h2[i - 1]) && C.afterList.filter(l => l === '/talk01').length === 1 && h2.slice(-8).every((v, i, a) => !i || v === a[i - 1] + 1) && W12.length === 6;
+  if (!ok) throw new Error('ch11: the captures changed');
+}
+
+/* ---------- the cast: talker (orange), listener (teal), my_node04 (brown, with its board), the grey helper ---------- */
+ROBOT.param = { body: '#a8734e', dark: '#6b442a', light: '#dfc4a9', name: 'my_node04' };
+ROBOT_POSE.wear = { L: [98, 16], R: [98, 16], head: 0 };          /* both hands at the board's edges */
+ROBOT_POSE.wearBig = { L: [82, 72], R: [82, 72], head: 0 };
+ROBOT_POSE.read = { L: [38, 118], R: [10, -4], head: -6 };        /* L hand up with the list, reading it */
+ROBOT_POSE.fallen = { L: [30, 40], R: [24, 30], head: 16 };
+const TINT = ROBOT.param, CODE_TINT = '#a9c4e4';
+const WHO = { talker: 'talker', listener: 'listener', my_node04: 'param', [BAD]: 'listener' }, colOf = exe => ROBOT[WHO[exe]];
+
+/* ---------- layout ---------- */
+const MONO = ROOMS.mono, FLOOR = 700, LOW = 750, RATE = 2.5;       /* LOW: the floor where terminals or code fill the top */
+const CL = { wall: '#f3ebdd', wallLo: '#ece1cf', rail: '#dccdb4', floor: '#d9c19c', floorLt: '#e6d2b0',
+  bad: '#e0503f', good: '#3f8a4d', grey: '#b3ada3', greyDk: '#8d877d',
+  paper: '#e9f1f9', paperDk: '#b9c9da', clip: '#3f5268', clipLt: '#6d8299', board: '#8a6a4a', pencil: '#8b95a1', launch: '#4a5f78' };   /* the list: pale blue paper, slate head */
+const Q_CARD = { x: 870, y: 24, w: 700, cls: 'side', maxH: 840 };
+
+/* ---------- small helpers (as in ch04-ch09) ---------- */
+const clamp01 = q => Math.max(0, Math.min(1, q));
+const ease2 = q => q < .5 ? 2 * q * q : 1 - 2 * (1 - q) * (1 - q);
+const popIn = (e, t, d = .45) => { put(e, { o: 0, s: .6 }); tw(e, { o: 1, s: 1 }, t, d, back); return e; };
+const fadeIn = (e, t, d = .4) => { put(e, { o: 0 }); tw(e, { o: 1 }, t, d); return e; };
+function pill(p, main, sub, { x, y, bg, ink = '#fff', size = 28, point = 0, side = 'down', px = 0, line, font = UI } = {}) {
+  const g = G(p, { x, y, o: 0 });
+  ctx2d.font = `700 ${size}px ${font}`; const w1 = ctx2d.measureText(main).width;
+  ctx2d.font = `500 ${size * .82}px ${font}`; const w2 = sub ? ctx2d.measureText(' ' + sub).width : 0;
+  const w = w1 + w2 + size * 1.1, h = size * 1.55, k = side === 'up' ? -1 : 1, attrs = { fill: bg, stroke: line || 'none', 'stroke-width': 3 };
+  const sx = side === 'right' ? -1 : 1;
+  if (point) path(g, side === 'left' || side === 'right' ? `M${sx * (-w / 2 + 4)} ${px - 12}L${sx * (-w / 2 - point)} ${px}L${sx * (-w / 2 + 4)} ${px + 12}Z`
+    : `M${px - 13} ${k * (h / 2 - 2)}L${px} ${k * (h / 2 + point)}L${px + 13} ${k * (h / 2 - 2)}Z`, attrs);
+  mk('rect', { x: -w / 2, y: -h / 2, width: w, height: h, rx: h / 2, ...attrs }, g);
+  if (point && line) path(g, side === 'left' || side === 'right' ? `M${sx * (-w / 2 + 5.5)} ${px - 10}V${px + 10}` : `M${px - 11} ${k * (h / 2 - 1.5)}H${px + 11}`, { stroke: bg, 'stroke-width': 4 });
+  const t = put(mk('text', { 'font-size': size, 'font-weight': 700, 'font-family': font, fill: ink }, g), { x: -w / 2 + size * .55, y: size * .36 });
+  t.textContent = main; t.style.whiteSpace = 'pre';
+  if (sub) { const ts = mk('tspan', { 'font-size': size * .82, 'font-weight': 500 }, t); ts.textContent = ' ' + sub; }
+  return Object.assign(g, { w, h });
+}
+const note = (p, words, x, y, color = ROOMS.ink, o = {}) => pill(p, words, null, { x, y, bg: '#fffdf8', ink: ROOMS.ink, line: color, size: 26, ...o });
+function stepTag(p, k, words, { x, y, color = ROOMS.ink, size = 32, side = 'right', o = 0 }) {
+  const g = G(p, { x, y, o }), r = size * .95;
+  const pl = pill(g, words, null, { x: 0, y: 0, bg: '#fffdf8', ink: ROOMS.ink, line: color, size });
+  put(pl, { o: 1, x: (side === 'left' ? -1 : 1) * (pl.w / 2 + r * .7) });
+  mk('circle', { r, fill: color, stroke: '#fffdf8', 'stroke-width': 4 }, g);
+  T(g, String(k), { y: size * .36, size: size * 1.05, weight: 800, fill: '#fff', anchor: 'middle' });
+  return Object.assign(g, { pill: pl });
+}
+// 「放慢」: a small badge, bottom right (clear of the captions, centred and at most 1180 wide), while the picture runs
+// slower than real time
+function slowBadge(p, spans, { xr = 1584, y = 852 } = {}) {
+  spans.forEach(([t0, t1, k]) => {
+    const b = pill(p, '放慢', k ? `${Math.round(k)} 倍` : null, { x: 0, y, bg: '#3d3833', ink: '#fff', size: 24 });
+    put(b, { x: xr - b.w / 2 }); tw(b, { o: .92 }, t0, .3); if (t1 != null) tw(b, { o: 0 }, t1, .3);
+  });
+}
+// a terminal's lines from the beat clock: steps [t0, n, typing] (from t0 the first n lines; with typing, line n is typed);
+// its cursor blinks after what is typed, or on the next row, until `until` (another terminal takes over)
+function termAt(term, lines, steps, D, { cps = 26, until = Infinity } = {}) {
+  const cur = put(mk('rect', { x: 0, y: -term.size * .82, width: term.size * .56, height: term.size * 1.06, fill: '#ece6da' }, term), { o: 0 });
+  clockRun(t => {
+    let n = 0, k = 0, ty = false;
+    for (const [t0, nn, typing] of steps) if (t >= t0) { n = nn; ty = !!typing; k = typing ? Math.min(lines[nn].length, 2 + Math.max(0, Math.floor((t - t0 - .35) * cps))) : 0; }
+    term.show(n, k);
+    const all = n + (k ? 1 : 0), used = Math.min(all, term.rows), end = ty || used >= term.rows, str = !all ? '' : ty ? lines[n].slice(0, k) : end ? lines[all - 1] : '';
+    const busy = ty && k > 2 && k < lines[n].length;
+    put(cur, { x: Math.round(term.x + 14 + (str ? screensWidth(str, term.size) + 3 : 0)), y: Math.round(term.y + 44 + ((end ? Math.max(1, used) - 1 : used) + .7) * term.lineH), o: t < until && (busy || t % 1 < .55) && (!str || screensWidth(str, term.size) < term.w - 26 - term.size * .56) ? .85 : 0 });   // none where the row is full
+  }, D, { tail: true });
+  return term;
+}
+const outline = (p, e, color, pad = 4) => put(mk('rect', { x: e.x - pad, y: e.y - pad, width: e.w + 2 * pad, height: e.h + 2 * pad, rx: 13, fill: 'none', stroke: color, 'stroke-width': 6 }, p), { o: 0 });
+// a box round a piece of mono text on baseline y: its lower edge clears the underscores (they reach .24 em under the
+// baseline), so a name such as background_r keeps them in sight
+const tokenBox = (p, x, y, w, size, stroke) => { const top = y - .78 * size - 4, bot = y + .24 * size + 6; return put(mk('rect', { x: x - 4, y: top, width: w + 8, height: bot - top, rx: 6, fill: 'none', stroke, 'stroke-width': 3 }, p), { o: 0 }); };
+// screens.js's code panel with a larger file name and boxes that clear the underscores
+function codeView(p, lines, o) {
+  const cp = codePanel(p, lines, o); if (o.title) cp.querySelector('text').setAttribute('font-size', 24);
+  lines.forEach((l, i) => { if (l.trim() === '⋮') put(cp.row(i).text, { x: cp.x + 18 + screensWidth(' '.repeat(Math.max(0, l.search(/\S/) - Math.min(...lines.filter(q => q.trim() && q.trim() !== '⋮').map(q => q.search(/\S/))))), cp.size) }); });   /* the elision mark stands at the depth of the lines it leaves out */
+  cp.box = (i, str, { stroke = SCREENS.str } = {}) => { const r = cp.row(i); return tokenBox(cp, cp.x + 18 + screensWidth(r.line.slice(0, r.line.indexOf(str)), cp.size), r.y, screensWidth(str, cp.size), cp.size, stroke); };
+  return cp;
+}
+// a box around `str` in a terminal's screen row `row` that shows `line` (o 0)
+function termBox(tp, row, line, str, { stroke = SCREENS.str, nth = 0 } = {}) {
+  let k = -1; for (let i = 0; i <= nth; i++) k = line.indexOf(str, k + 1);
+  return tokenBox(tp, tp.x + 14 + screensWidth(line.slice(0, k), tp.size), tp.y + 34 + 10 + (row + .7) * tp.lineH, screensWidth(str, tp.size), tp.size, stroke);
+}
+// the middle of `str` in a terminal row, on the stage (where a slip leaves from)
+const termAtStr = (tp, row, line, str) => [tp.x + 14 + screensWidth(line.slice(0, line.indexOf(str)) + str.slice(0, str.length / 2), tp.size), tp.y + 34 + 10 + (row + .5) * tp.lineH];
+const dim = (list, t0, o = .35, d = .4) => list.forEach(e => e && tw(e, { o }, t0, d));
+const term = (p, lines, at, { rows = 4, size = 22, title, o = 0, y } = {}) => termPanel(p, lines, { ...at, ...(y != null ? { y } : {}), rows, size, title, titleSize: 22, o });
+// something carried: keys [[t0, pos, dur]]: from t0 it moves to pos over dur (pos [x, y], or t => [x, y], which it then
+// follows: a hand). Pure: drawn from t, so seeking and playing agree
+function track(e, D, keys) {
+  const at = (k, t) => { const v = keys[k][1]; return typeof v === 'function' ? v(t) : v; };
+  const posAt = t => {
+    let k = -1; for (let i = 0; i < keys.length; i++) if (t >= keys[i][0]) k = i;
+    if (k < 0) return at(0, keys[0][0]);
+    const [t0, , d = 0] = keys[k], to = at(k, t);
+    if (!d || k === 0 || t >= t0 + d) return to;
+    const from = posAt(t0 - 1e-6), q = ease2((t - t0) / d);
+    return [from[0] + (to[0] - from[0]) * q, from[1] + (to[1] - from[1]) * q];
+  };
+  clockRun(t => { const [x, y] = posAt(t); put(e, { x: Math.round(x * 2) / 2, y: Math.round(y * 2) / 2 }); }, D, { tail: true });
+  return e;
+}
+const above = (f, dy = -34) => t => { const [x, y] = f(t); return [x, y + dy]; };
+
+// something carried in an arc: keys [[t0, pos, dur, height, ease]]; pos a point, or t => a point. Pure, as track
+function carry(e, D, keys) {
+  const at = (k, t) => { const v = keys[k][1]; return typeof v === 'function' ? v(t) : v; };
+  const posAt = t => {
+    let k = -1; for (let i = 0; i < keys.length; i++) if (t >= keys[i][0]) k = i;
+    if (k < 0) return at(0, keys[0][0]);
+    const [t0, , d = 0, h = 0, es = ease2] = keys[k], to = at(k, t);
+    if (!d || k === 0 || t >= t0 + d) return to;
+    const from = posAt(t0 - 1e-6), u = (t - t0) / d, q = es(u);
+    return [from[0] + (to[0] - from[0]) * q, from[1] + (to[1] - from[1]) * q - h * 4 * u * (1 - u)];
+  };
+  clockRun(t => { const [x, y] = posAt(t); put(e, { x: Math.round(x * 2) / 2, y: Math.round(y * 2) / 2 }); }, D, { tail: true });
+  return e;
+}
+const fast = q => 1 - (1 - q) * (1 - q), slowIn = q => q * q;      // out of a hand; into a landing
+const gone = (e, t, d = .3) => tw(e, { o: 0 }, t, d);
+const note2 = (p, words, x, y, color, o = {}) => { const e = note(p, words, 0, y, color, o); put(e, { x: x + e.w / 2 }); return e; };   // placed by its left edge
+// a small badge like 放慢's, for the strips of paper: the seconds run faster than real ones
+function fastBadge(p, spans, k, { xr = 1584, y = 852 } = {}) {
+  spans.forEach(([t0, t1]) => { const b = pill(p, '快轉', `${k} 倍`, { x: 0, y, bg: '#3d3833', ink: '#fff', size: 24 }); put(b, { x: xr - b.w / 2 }); tw(b, { o: .92 }, t0, .3); if (t1 != null) tw(b, { o: 0 }, t1, .3); });
+}
+
+/* ---------- the room the window stands in ---------- */
+function lobby(p, { floor = FLOOR } = {}) {
+  const g = G(p);
+  mk('rect', { x: -400, y: -100, width: 2400, height: 1100, fill: CL.wall }, g);
+  mk('rect', { x: -400, y: floor - 190, width: 2400, height: 190, fill: CL.wallLo }, g);
+  mk('rect', { x: -400, y: floor - 198, width: 2400, height: 9, fill: CL.rail }, g);
+  mk('rect', { x: -400, y: floor, width: 2400, height: 1000, fill: CL.floor }, g);
+  mk('rect', { x: -400, y: floor, width: 2400, height: 6, fill: CL.floorLt }, g);
+  return g;
+}
+const plain = p => mk('rect', { x: -400, y: -100, width: 2400, height: 1100, fill: CL.wall }, p);
+
+const arrowTo = (p, [ax, ay], [bx, by], color, { w = 6, dash, o = 0 } = {}) => {
+  const a = Math.atan2(by - ay, bx - ax), h = 8 + w * 1.6, g = G(p, { o });
+  path(g, `M${ax} ${ay}L${bx} ${by}`, { stroke: color, 'stroke-width': w, ...(dash ? { 'stroke-dasharray': dash } : {}) });
+  path(g, `M${bx - h * Math.cos(a - .5)} ${by - h * Math.sin(a - .5)}L${bx} ${by}L${bx - h * Math.cos(a + .5)} ${by - h * Math.sin(a + .5)}`, { stroke: color, 'stroke-width': w }); return g;
+};
+const cross = (p, x, y, r = 16, o = 0) => { const g = G(p, { x, y, o }); mk('circle', { r, fill: CL.bad, stroke: '#fffdf8', 'stroke-width': 4 }, g); path(g, `M${-r * .4} ${-r * .4}L${r * .4} ${r * .4}M${r * .4} ${-r * .4}L${-r * .4} ${r * .4}`, { stroke: '#fff', 'stroke-width': 4.5 }); return g; };
+const tickMark = (p, x, y, r = 16, o = 0) => { const g = G(p, { x, y, o }); mk('circle', { r, fill: CL.good, stroke: '#fffdf8', 'stroke-width': 4 }, g); path(g, `M${-r * .45} 0L${-r * .1} ${r * .38}L${r * .48} ${-r * .34}`, { stroke: '#fff', 'stroke-width': 4.5 }); return g; };
+const typedAt = (t0, str, cps = 40) => t0 + .4 + str.length / cps;                                  /* when a command typed from t0 (termAt) is complete */
+const last = (...ts) => Math.max(...ts);                                                             /* the latest of these times: a mark, and the end of what must come first */
+// a topic's tube from a to b (as in ch07): violet glass, its name on a plate, messages travelling it at RATE from t0
+function link(p, D, { a, b, name = '/chatter', plate = true, t0 = Infinity, v = 380, k1 = 120, max = 10, size = 26, s = .34, type = 'String' }) {
+  const g = G(p), [ax, ay] = a, [bx, by] = b, len = Math.hypot(bx - ax, by - ay), d = `M${ax} ${ay}L${bx} ${by}`;
+  const outer = path(g, d, { stroke: ROOMS.violet, 'stroke-width': 22 }), inner = path(g, d, { stroke: ROOMS.glass, 'stroke-width': 11 });
+  const slips = [...Array(max)].map(() => roomsSlip(g, { o: 0, s, type }));
+  const pl = plate ? pill(g, name, null, { x: (ax + bx) / 2, y: (ay + by) / 2 - 46, bg: ROOMS.violet, ink: '#fff', size, font: MONO, point: 12, line: ROOMS.violetDk }) : null;
+  if (pl) put(pl, { o: 1 });
+  clockRun(t => {
+    const on = new Set();
+    for (let k = 0; k <= k1; k++) {
+      const q = (t - (t0 + k / RATE)) * v / len; if (q < 0) break; if (q > 1) continue;
+      const j = k % max; on.add(j); put(slips[j], { o: Math.min(1, q * 8, (1 - q) * 8), x: ax + (bx - ax) * q, y: ay + (by - ay) * q });
+    }
+    slips.forEach((e, j) => { if (!on.has(j)) put(e, { o: 0, x: ax, y: ay }); });   // a hidden slip waits at the start (the same after a seek)
+  }, D, { tail: true });
+  return Object.assign(g, { plate: pl });
+}
+
+/* ---------- the settings board ---------- */
+// One row per parameter: its name, its value in a white window, a little dial. Drawn around the middle of its top edge
+// (0, 0), w wide. rows: [{ name, val, swatch, more }] (more: a dim last row, words instead of a parameter).
+// b.val(i, t, v): row i shows v from t on (a jump that lands with a bump; '' an empty window), pure: drawn from the beat
+// clock. b.named(i, t): row i's name is written at t (before that the row is blank). b.lit[i] a frame round row i,
+// b.cell(i) the middle of its value window, b.nameAt(i) of its name, on the board's parent
+const TURN = .4;
+const dialOf = v => { const n = parseFloat(v); return Number.isFinite(n) ? n : 0; };
+function settingsBoard(p, D, { x = 0, y = 0, w = 350, size = 24, title, rows, tint = TINT.dark, s = 1, o = 1, max = 3, dial = true } = {}) {
+  const g = G(p, { x, y, s, o }), hh = size * 1.5, rh = size * 1.8, h = hh + rows.length * rh + size * .3;
+  mk('rect', { x: -w / 2, y: 0, width: w, height: h, rx: size * .45, fill: '#fff8e8', stroke: tint, 'stroke-width': 5 }, g);
+  path(g, `M${-w / 2} ${hh}V${size * .45}Q${-w / 2} 0 ${-w / 2 + size * .45} 0H${w / 2 - size * .45}Q${w / 2} 0 ${w / 2} ${size * .45}V${hh}Z`, { fill: tint, stroke: 'none' });
+  T(g, title, { x: 0, y: hh * .72, size: size * .92, weight: 700, fill: '#fff', anchor: 'middle', font: MONO });
+  const pad = size * .5, dr = size * .56, vw = Math.max(size * 2.6, ...rows.map(r => r.more ? 0 : screensWidth(String(r.wide || r.val || ''), size) + size * .9));
+  const vx = w / 2 - pad - (dial ? 2 * dr + size * .35 : 0) - vw;   // the value window's left edge
+  const out = rows.map((r, i) => {
+    const cy = hh + size * .15 + (i + .5) * rh;
+    if (i) path(g, `M${-w / 2 + 8} ${cy - rh / 2}H${w / 2 - 8}`, { stroke: '#e5d8bd', 'stroke-width': 2 });
+    if (r.more) { T(g, r.more, { x: 0, y: cy + size * .33, size: size * .84, weight: 500, fill: ROOMS.dim, anchor: 'middle' }); return { cy }; }
+    let nx = -w / 2 + pad;
+    if (r.swatch) { mk('circle', { cx: nx + size * .3, cy, r: size * .3, fill: r.swatch }, g); nx += size * .85; }
+    const nm = put(T(g, r.name, { x: nx, y: cy + size * .34, size, weight: 700, fill: ROOMS.ink, font: MONO }), { o: 1 });
+    const cell = put(mk('rect', { x: vx, y: cy - size * .68, width: vw, height: size * 1.36, rx: size * .28, fill: '#fff', stroke: tint, 'stroke-width': 3 }, g), { o: 1 });
+    const vg = mk('g', {}, G(g, { x: vx + vw / 2, y: cy })), vt = T(vg, '', { y: size * .36, size: size * 1.08, weight: 800, fill: tint, anchor: 'middle', font: MONO });
+    let ptr = null;
+    if (dial) { const dx = w / 2 - pad - dr; mk('circle', { cx: dx, cy, r: dr, fill: '#d8c7a6', stroke: tint, 'stroke-width': 3 }, g); ptr = path(G(g, { x: dx, y: cy }), `M0 0V${-dr * .72}`, { stroke: tint, 'stroke-width': 4 }); }
+    const lit = put(mk('rect', { x: -w / 2 + 5, y: cy - rh / 2 + 2, width: w - 10, height: rh - 4, rx: 8, fill: 'none', stroke: SCREENS.str, 'stroke-width': 5 }, g), { o: 0 });
+    return { cy, nm, cell, vt, vg, vbox: [vx, cy - size * .68, vw, size * 1.36], nbox: [nx - size * .25, cy - size * .68, screensWidth(r.name, size) + size * .5, size * 1.36], ptr, lit, keys: [[-1, String(r.val ?? '')]], nx, nw: screensWidth(r.name, size) };
+  });
+  // a value turns over (the old one shuts, the new one opens) while its dial swings to it, past it a little and back:
+  // both within TURN seconds of t
+  const angle = v => -130 + 260 * clamp01(dialOf(v) / max), nudges = [];
+  clockRun(t => {
+    out.forEach(r => {
+      if (!r.keys) return;
+      let i = 0; r.keys.forEach((q, k) => { if (t >= q[0]) i = k; });
+      const now = r.keys[i][1], was = i ? r.keys[i - 1][1] : now, u = i ? clamp01((t - r.keys[i][0]) / TURN) : 1;
+      const str = u < .5 ? was : now, sy = u >= 1 ? 1 : Math.max(.05, Math.abs(Math.cos(Math.PI * u))), pop = 1 + .22 * Math.sin(Math.PI * u);
+      if (r.vt.textContent !== str) r.vt.textContent = str;
+      const tf = u >= 1 ? '' : `scale(${pop.toFixed(3)} ${(pop * sy).toFixed(3)})`; if (r.tf !== tf) { r.tf = tf; r.vg.setAttribute('transform', tf); }
+      if (r.ptr) { const q = back(u); put(r.ptr.parentNode, { r: Math.round((angle(was) + (angle(now) - angle(was)) * q) * 2) / 2 }); }
+    });
+    if (nudges.length) { let dx = 0; for (const [t0, a] of nudges) if (t >= t0 && t < t0 + .5) dx = a * Math.sin((t - t0) * 38) * (1 - (t - t0) / .5); put(g, { x: x + Math.round(dx * 2) / 2 }); }
+  }, D, { tail: true });
+  const local = ([lx, ly]) => { const S0 = st(g); return [S0.x + S0.s * lx, S0.y + S0.s * ly]; };
+  return Object.assign(g, { w, h, rows: out, lit: out.map(r => r.lit),
+    val(i, t, v) { out[i].keys.push([t, String(v)]); out[i].keys.sort((a, b) => a[0] - b[0]); return g; },
+    nudge(t, a = 7) { nudges.push([t, a]); return g; },
+    named(i, t) { put(out[i].nm, { o: 0 }); tw(out[i].nm, { o: 1 }, t, .35); return g; },
+    cell: i => local([vx + vw / 2, out[i].cy]), nameAt: i => local([out[i].nx + out[i].nw / 2, out[i].cy]), edge: (i, k = 1) => local([k * w / 2, out[i].cy]) });
+}
+// my_node04 wearing its board: the board hangs in front of its chest (it moves with the body), its hands at the edges
+function wearer(p, D, { x, y = FLOOR, s = 1.1, name = '/my_node04', val = V_DEF, board = true, big = false, pose = big ? 'wearBig' : 'wear' } = {}) {   // big: a larger board, for a robot drawn small
+  const rb = robot(p, 'param', { x, y, s, pose }), body = rb.tag.parentNode;
+  const b = settingsBoard(body, D, { x: 0, y: -176, w: big ? 330 : 262, size: big ? 34 : 27, title: name, rows: [{ name: 'period', val, wide: '0.5' }], o: board ? 1 : 0 });
+  body.insertBefore(b, body.lastChild.previousSibling);   // behind the hands
+  const local = ([lx, ly]) => [st(rb).x + s * lx, y + s * ly], y0 = st(b).y;
+  // hang(t): the board comes down over its head and settles in its hands; takeOff(t): it is lifted away again
+  let worn = board;
+  const hang = t => { if (!worn) put(b, { o: 0, y: y0 - 90 }); worn = true; tw(b, { o: 1 }, t, .2); tw(b, { y: y0 }, t, .55, back); rb.to(t, 'wear', .45).hop(t + .3, 5, .3); return rb; };
+  const takeOff = t => { tw(b, { o: 0, y: y0 - 60 }, t, .35); return rb; };
+  return Object.assign(rb, { board: b, hang, takeOff, cell: () => local(b.cell(0)), nameXY: () => local(b.nameAt(0)), side: k => local(b.edge(0, k)) });
+}
+// a value on its way: a small white tile (name over value); refused: a red frame and a cross
+function tile(p, str, { x = 0, y = 0, size = 28, head, color = TINT.dark, o = 0, s = 1 } = {}) {
+  const g = G(p, { x, y, o, s }), w = Math.max(screensWidth(str, size), head ? screensWidth(head, size * .72) : 0) + size * 1.1, h = size * (head ? 2.3 : 1.6);
+  const box = mk('rect', { x: -w / 2, y: -h / 2, width: w, height: h, rx: 9, fill: '#fff', stroke: color, 'stroke-width': 4 }, g);
+  if (head) T(g, head, { y: -h / 2 + size * .82, size: size * .72, weight: 700, fill: ROOMS.dim, anchor: 'middle', font: MONO });
+  T(g, str, { y: head ? h / 2 - size * .42 : size * .36, size, weight: 800, fill: color, anchor: 'middle', font: MONO });
+  const no = G(g, { x: w / 2, y: -h / 2, o: 0 });
+  mk('circle', { r: size * .6, fill: CL.bad, stroke: '#fff', 'stroke-width': 3 }, no);
+  const k = size * .24; path(no, `M${-k} ${-k}L${k} ${k}M${k} ${-k}L${-k} ${k}`, { stroke: '#fff', 'stroke-width': 5 });
+  const red = put(mk('rect', { x: -w / 2, y: -h / 2, width: w, height: h, rx: 9, fill: 'none', stroke: CL.bad, 'stroke-width': 5 }, g), { o: 0 });
+  return Object.assign(g, { w, h, box, refuse(t) { tw(red, { o: 1 }, t, .15); popIn(no, t + .05, .4); return g; } });
+}
+
+// the timer: ch04's alarm clock on a small table; per keys [[t0, period]]: from t0 the clock runs with that period
+// (the bells ring and the clock shakes for a moment each time a period is up); stop: it stops there (taken away)
+function ring(ck, t, keys) {
+  let k = keys[0]; for (const q of keys) if (t >= q[0]) k = q;
+  const u = Math.max(0, t - k[0]) / k[1], since = (u % 1) * k[1], on = u >= 1 && since < .22;
+  ck.time(Math.round((u % 1) * 200) / 200, on ? 1 : 0, on ? 5 * Math.sin(since * 60) : 0);   /* in whole steps: the clock skips tiny changes, so a stopped one would show the last drawn value */
+}
+function timerClock(p, D, { x, y = FLOOR, s = 1.35, keys, stop = Infinity, o = 1 }) {
+  const g = G(p, { o });
+  mk('rect', { x: x - 74, y: y - 96, width: 148, height: 14, rx: 4, fill: ROOMS.wood }, g);
+  [-56, 44].forEach(k => mk('rect', { x: x + k, y: y - 82, width: 12, height: 82, fill: ROOMS.woodDk }, g));
+  const ck = roomsClock(g, { x, y: y - 96 - 48 * s, s });
+  if (keys) clockRun(t => ring(ck, Math.min(t, stop), keys), D, { tail: true });
+  return Object.assign(g, { ck });
+}
+// the command card the helper carries: 'ros2 run' on a dark strip, then the package and the executable it looks for
+function cmdCard(p, line, { o = 0 } = {}) {
+  const [, run, pkg, exe] = line.match(/^\$ (ros2 run) (\S+) (\S+)$/), g = G(p, { o }), fs = 23;
+  const w = Math.max(shopTextW(pkg, fs, 700), shopTextW(exe, fs, 700)) + 34, h = 112;
+  mk('rect', { x: -w / 2, y: -h / 2, width: w, height: h, rx: 10, fill: SHOP.paper, stroke: SHOP.ink, 'stroke-width': 3 }, g);
+  path(g, `M${-w / 2 + 1.5} ${-h / 2 + 34}V${-h / 2 + 10}Q${-w / 2 + 1.5} ${-h / 2 + 1.5} ${-w / 2 + 10} ${-h / 2 + 1.5}H${w / 2 - 10}Q${w / 2 - 1.5} ${-h / 2 + 1.5} ${w / 2 - 1.5} ${-h / 2 + 10}V${-h / 2 + 34}Z`, { fill: SCREENS.term, stroke: 'none' });
+  shopText(g, run, { x: 0, y: -h / 2 + 24, size: 18, weight: 700, fill: '#9fe3a0', anchor: 'middle' });
+  // not found (step 1 or step 2): the line turns red behind its text, a red mark sits on the card's edge beside it
+  const miss = y => {
+    const m = G(g, { o: 0 });
+    mk('rect', { x: -w / 2 + 8, y: y - fs * .92, width: w - 16, height: fs * 1.3, rx: 6, fill: '#e0503f', 'fill-opacity': .3 }, m);
+    const b = G(m, { x: w / 2, y: y - fs * .3 });
+    mk('circle', { r: 17, fill: '#e0503f', stroke: '#fffdf8', 'stroke-width': 3 }, b);
+    path(b, 'M-7 -7L7 7M7 -7L-7 7', { stroke: '#fff', 'stroke-width': 4.5 });
+    return m;
+  };
+  const row = (str, y, col) => {
+    const hi = put(mk('rect', { x: -w / 2 + 8, y: y - fs * .92, width: w - 16, height: fs * 1.3, rx: 6, fill: col, 'fill-opacity': .28 }, g), { o: 0 });
+    const ms = miss(y);
+    shopText(g, str, { x: 0, y, size: fs, weight: 700, anchor: 'middle' });
+    return [hi, ms];
+  };
+  const [hiPkg, missPkg] = row(pkg, -h / 2 + 62, ROOMS.violet), [hiExe, missExe] = row(exe, -h / 2 + 96, ROBOT.talker.body);
+  return Object.assign(g, { hiPkg, hiExe, missPkg, missExe, pkg, exe, w, h });
+}
+// a card that follows a robot's hand at every beat time (pure: from the hand's position at t)
+function holdCard(rb, card, D, hand = 'R') {
+  clockRun(t => { const [hx, hy] = rb.handAt(t, hand); put(card, { x: hx + (hand === 'R' ? 1 : -1) * (card.w / 2 - 18), y: hy - card.h / 2 + 12 }); }, D, { tail: true });
+}
+
+/* 放慢 / 快轉 with its rate to one decimal; none where the picture runs at real speed */
+function rateBadge(p, spans) { spans.forEach(([t0, t1, rate]) => { if (Math.abs(rate - 1) < .08) return; const slow = rate < 1, k = slow ? 1 / rate : rate, b = pill(p, slow ? '放慢' : '快轉', `${+k.toFixed(1)} 倍`, { x: 0, y: 852, bg: '#3d3833', ink: '#fff', size: 24 }); put(b, { x: 1584 - b.w / 2 }); tw(b, { o: .92 }, t0, .3); if (t1 != null) tw(b, { o: 0 }, t1, .3); }); }
+
+/* ---------- the cast list (the launch file): pale blue paper on a clipboard ---------- */
+/* Drawn round the middle of its top edge. rows: { exe, pkg, name, val, chk, bad } one Node(...); { inc: file } an included
+   list; args: [{ name, val }] the blank boxes (launch arguments), val in pencil. Parts, all on the list's parent through
+   at(): l.rows[i] { hi, exeT, badge, tick, box }, l.args[i] { cell, val(t, v, ink) } */
+function castList(p, D, { x = 0, y = 0, w = 470, title, rows = [], args = [], s = 1, o = 1, size = 27, r = 0 } = {}) {
+  const g = G(p, { x, y, s, o, r }), hh = size * 1.8, ah = size * 2.1, rh = Math.max(61, size * 2.3), RH = n => rh * (n.dots ? .55 : 1), h = hh + args.length * ah + rows.reduce((q, n) => q + RH(n), 0) + size * .45, X0 = -w / 2;
+  mk('rect', { x: X0 - 12, y: -16, width: w + 24, height: h + 30, rx: 16, fill: CL.board }, g);
+  mk('rect', { x: X0, y: 0, width: w, height: h, rx: 6, fill: CL.paper }, g);
+  mk('rect', { x: X0, y: 0, width: w, height: hh, rx: 6, fill: CL.clip }, g);
+  mk('rect', { x: -58, y: -28, width: 116, height: 26, rx: 9, fill: '#aab4bf', stroke: '#7f8b98', 'stroke-width': 3 }, g);
+  T(g, title, { y: hh * .7, size: Math.min(size, size * (w - 30) / screensWidth(title, size)), weight: 700, fill: '#fff', anchor: 'middle', font: MONO });
+  const at = ([lx, ly]) => { const q = st(g); return [q.x + q.s * lx, q.y + q.s * ly]; };
+  const A = args.map((a, i) => {
+    const cy = hh + (i + .5) * ah, nw = screensWidth(a.name, size), bw = size * 3.4, bx = X0 + size * .7 + nw + size * .7;
+    mk('rect', { x: X0, y: cy - ah / 2, width: w, height: ah, fill: '#d9e5f1' }, g);
+    const hi = put(mk('rect', { x: X0 + 4, y: cy - ah / 2 + 3, width: w - 8, height: ah - 6, rx: 8, fill: 'none', stroke: '#e3a92f', 'stroke-width': 5 }, g), { o: 0 });
+    T(g, a.name, { x: X0 + size * .7, y: cy + size * .34, size, weight: 700, fill: CL.clip, font: MONO });
+    mk('rect', { x: bx, y: cy - size * .8, width: bw, height: size * 1.6, rx: 6, fill: '#fff', stroke: CL.clip, 'stroke-width': 3, 'stroke-dasharray': '9 6' }, g);
+    const mkv = (v, ink) => { const t = T(g, v, { x: bx + bw / 2, y: cy + size * .36, size: size * 1.08, weight: ink ? 800 : 500, fill: ink ? CL.bad : CL.pencil, anchor: 'middle', font: MONO, o: 0 }); if (!ink) t.style.fontStyle = 'italic'; return t; };
+    let cur = a.val != null ? put(mkv(a.val, a.ink), { o: 1 }) : null;
+    return { hi, cell: () => at([bx + bw / 2, cy]), edge: () => at([bx + bw + 6, cy]), left: () => at([X0, cy]), val(t, v, ink = true) { const n = mkv(v, ink); if (cur) tw(cur, { o: 0 }, t, .15); tw(n, { o: 1 }, t + .1, .2); cur = n; return n; } };
+  });
+  const R = rows.map((n, i) => {
+    const cy = hh + args.length * ah + rows.slice(0, i).reduce((q, k) => q + RH(k), 0) + RH(n) / 2, rg = G(g); let nx = X0 + size * .55;
+    if (i) path(g, `M${X0 + 12} ${cy - RH(n) / 2}H${-X0 - 12}`, { stroke: CL.paperDk, 'stroke-width': 2 });
+    const hi = put(mk('rect', { x: X0 + 5, y: cy - rh / 2 + 3, width: w - 10, height: rh - 6, rx: 8, fill: '#ffe08a', 'fill-opacity': .6 }, rg), { o: 0 });
+    let tick = null, box = null;
+    if (n.chk != null) { const q = size * .62; box = [nx + q, cy]; mk('rect', { x: nx, y: cy - q, width: 2 * q, height: 2 * q, rx: 5, fill: '#fff', stroke: CL.clip, 'stroke-width': 3.5 }, rg); tick = put(path(rg, `M${nx + q * .4} ${cy}L${nx + q * .85} ${cy + q * .55}L${nx + q * 1.75} ${cy - q * .7}`, { stroke: CL.good, 'stroke-width': 6 }), { o: n.chk ? 1 : 0 }); nx += 2 * q + size * .4; }
+    if (n.inc) { const k = size * .5; mk('rect', { x: nx, y: cy - k * 1.3, width: k * 2, height: k * 2.6, rx: 3, fill: '#fff', stroke: CL.clip, 'stroke-width': 3 }, rg); mk('rect', { x: nx, y: cy - k * 1.3, width: k * 2, height: k * .7, fill: CL.clip }, rg); T(rg, n.inc, { x: nx + k * 2 + size * .5, y: cy + size * .3, size: Math.max(22, size * .9), weight: 700, fill: CL.clip, font: MONO }); return { g: rg, hi, tick, box: box && (() => at(box)), cy }; }
+    if (n.dots) { T(rg, '⋮', { y: cy + size * .2, size: size * 1.1, weight: 700, fill: CL.clipLt, anchor: 'middle' }); return { g: rg, hi, cy }; }
+    if (n.add) { mk('rect', { x: X0 + 10, y: cy - rh / 2 + 6, width: w - 20, height: rh - 12, rx: 8, fill: 'none', stroke: CL.clipLt, 'stroke-width': 3, 'stroke-dasharray': '10 8' }, rg); T(rg, n.add, { y: cy + size * .34, size, weight: 700, fill: CL.clip, anchor: 'middle' }); return { g: rg, hi, cy }; }
+    const c = colOf(n.exe), k = size * .62;
+    mk('rect', { x: nx, y: cy - k * .8, width: k * 2, height: k * 1.6, rx: k * .45, fill: c.body }, rg); mk('rect', { x: nx + k * .28, y: cy - k * .46, width: k * 1.44, height: k * .92, rx: k * .25, fill: ROBOT.screen }, rg); [-.3, .3].forEach(q => mk('rect', { x: nx + k + q * k - k * .12, y: cy - k * .22, width: k * .24, height: k * .42, rx: 2, fill: ROBOT.eye }, rg));
+    nx += 2 * k + size * .45;
+    const exeT = T(rg, n.exe, { x: nx, y: cy - 3, size, weight: 700, fill: n.bad ? CL.bad : ROOMS.ink, font: MONO }), pkgT = T(rg, n.pkg, { x: nx, y: cy + Math.max(22, size * .8) * 1.08, size: Math.max(22, size * .8), weight: 500, fill: ROOMS.dim, font: MONO });
+    let badge = null, bx = null;
+    if (n.name || n.val != null) {
+      const str = n.name || `${ARG} ${n.val}`, fs = Math.max(22, size * .85), bw = screensWidth(str, fs) + 22; bx = -X0 - size * .5 - bw / 2;
+      badge = G(rg, { x: bx, y: cy }); mk('rect', { x: -bw / 2, y: -fs * .85, width: bw, height: fs * 1.7, rx: n.name ? fs * .5 : 5, fill: n.name ? ROBOT.tag : '#fff8e8', stroke: c.dark, 'stroke-width': 3.5 }, badge); T(badge, str, { y: fs * .35, size: fs, weight: 700, fill: c.dark, anchor: 'middle', font: MONO });
+    }
+    return { g: rg, hi, exeT, pkgT, badge, tick, cy, badgeAt: () => at([bx ?? 0, cy]), left: () => at([X0, cy]), right: () => at([-X0, cy]), box: box && (() => at(box)) };
+  });
+  return Object.assign(g, { w, h, args: A, rows: R, at });
+}
+const LIST_ROWS = LIST1.map(n => ({ exe: n.exe, pkg: n.pkg })), LIST_FULL = LIST1.map(n => ({ exe: n.exe, pkg: n.pkg, name: n.name, val: n.val ? DEF : null }));
+/* the list small, in the helper's hand */
+function handList(p, { x = 0, y = 0, s = 1, o = 1, dots = ['talker', 'listener', 'param'] } = {}) {
+  const g = G(p, { x, y, s, o });
+  mk('rect', { x: -44, y: -58, width: 88, height: 112, rx: 9, fill: CL.board }, g); mk('rect', { x: -37, y: -50, width: 74, height: 97, rx: 3, fill: CL.paper }, g); mk('rect', { x: -37, y: -50, width: 74, height: 18, fill: CL.clip }, g); mk('rect', { x: -17, y: -65, width: 34, height: 14, rx: 5, fill: '#aab4bf' }, g);
+  dots.forEach((d, i) => { mk('rect', { x: -29, y: -24 + i * 23, width: 17, height: 15, rx: 4, fill: ROBOT[d].body }, g); mk('rect', { x: -5, y: -19 + i * 23, width: 34, height: 6, rx: 3, fill: CL.clipLt }, g); });
+  return g;
+}
+const holdList = (rb, l, D, k = 'L') => { clockRun(t => { const [hx, hy] = rb.handAt(t, k); put(l, { x: Math.round(hx + (k === 'L' ? -26 : 26) * st(l).s), y: Math.round(hy - 34 * st(l).s) }); }, D, { tail: true }); return l; };
+/* the warehouse's doorway: the robots come on stage from it */
+function door(p, { x, y = FLOOR, s = 1, o = 1 }) {
+  const g = G(p, { x, y, s, o });
+  mk('rect', { x: -128, y: -352, width: 256, height: 352, rx: 8, fill: SHOP.steelDk }, g); mk('rect', { x: -108, y: -332, width: 216, height: 332, fill: '#39424c' }, g);
+  [-250, -160, -70].forEach(sy => { mk('rect', { x: -108, y: sy, width: 216, height: 10, fill: SHOP.steel }, g); [-84, -28, 32].forEach((bx, k) => mk('rect', { x: bx, y: sy - 40 + (k % 2) * 8, width: 46, height: 40 - (k % 2) * 8, rx: 4, fill: '#58636f' }, g)); });
+  mk('rect', { x: -112, y: -398, width: 224, height: 44, rx: 8, fill: SHOP.sign }, g); T(g, '倉庫 install/', { y: -367, size: 28, weight: 700, fill: SHOP.hi, anchor: 'middle' });
+  return g;
+}
+/* a name plate as a robot wears it: 22 px or more on stage, wider than the chest if it must be. plate(rb, str) hangs one on a
+   robot over (or instead of) the one it was made with; plateG alone draws one to be carried */
+function plateG(parent, str, who, s, o = 1) {
+  const c = ROBOT[who], g = G(parent, { y: 0, o }), tw0 = (ctx2d.font = `700 37px ${UI}`, ctx2d.measureText(str).width), fs = Math.max(Math.min(37, 37 * 130 / tw0), 22.5 / s), w = tw0 * fs / 37 + 18;
+  mk('rect', { x: -w / 2, y: -23, width: w, height: 46, rx: 10, fill: ROBOT.tag, stroke: c.dark, 'stroke-width': 3 }, g); T(g, str, { y: fs * .36, size: fs, weight: 700, fill: c.dark, anchor: 'middle' });
+  return g;
+}
+const plate = (rb, str, o = 1) => put(plateG(rb.tag.parentNode, str, rb.who, st(rb).s, o), { y: -90 });
+const named = (p, exe, str, o) => { const rb = robot(p, WHO[exe], o); if (str) rb.plate = plate(rb, str); return rb; };
+/* the three of talk.launch.py with their plates, on one floor */
+const trio = (p, xs, { y = FLOOR, s = .85, plates = true } = {}) => LIST1.map((n, i) => named(p, n.exe, plates ? n.name || n.exe : null, { x: xs[i], y, s }));
+/* Ctrl and C pressed at t */
+function ctrlC(p, t, x, y, s = 1) {
+  const g = G(p, { x, y, s });
+  [['Ctrl', -52, 92], ['C', 48, 60]].forEach(([w, kx, kw], k) => { const e = G(g, { x: kx }); mk('rect', { x: -kw / 2, y: -24, width: kw, height: 56, rx: 10, fill: '#c9c0ae' }, e); const cap = G(e); mk('rect', { x: -kw / 2, y: -30, width: kw, height: 56, rx: 10, fill: '#fffdf8', stroke: ROOMS.ink, 'stroke-width': 4 }, cap); T(cap, w, { y: 8, size: 28, weight: 700, fill: ROOMS.ink, anchor: 'middle' }); tw(cap, { y: 7 }, t + k * .08, .08); tw(cap, { y: 0 }, t + .35, .1); });
+  return popIn2(g, t - .35, s, .3);
+}
+const popIn2 = (e, t, s, d = .45) => { put(e, { o: 0, s: s * .6 }); tw(e, { o: 1, s }, t, d, back); return e; };
+/* a terminal whose rows are tinted by the robot that printed them; keys [[t, n]]: from t the first n lines. red(line, i): an
+   error's rows; mark(line, i): { str, color }, a frame round that piece of the row, which scrolls with it */
+const inkOf = l => /talk01|talker/.test(l) ? ROBOT.talker.body : /listener/.test(l) ? ROBOT.listener.body : /my_node04|node04_if/.test(l) ? '#c98f66' : null;
+function tinted(tp, lines, keys, D, { red = () => false, mark } = {}) {
+  const src = lines.map(inkOf), ms = mark ? [...Array(tp.rows)].map((_, r) => put(mk('rect', { x: 0, y: tp.y + 44 + r * tp.lineH - 1, width: 10, height: tp.lineH - 2, rx: 6, fill: 'none', stroke: '#fff', 'stroke-width': 3 }, tp), { o: 0 })) : []; let was = -1;
+  clockRun(t => {
+    let n = 0; for (const [t0, k] of keys) if (t >= t0) n = k;
+    if (n === was) return; was = n; tp.show(n); const first = Math.max(0, n - tp.rows);
+    for (let r = 0; r < tp.rows; r++) {
+      const i = first + r, on = i < n, c = on ? (red(lines[i], i) ? '#ff5a48' : lines[i].startsWith('$') ? null : src[i]) : null, b = tp.bar(r); put(b, { o: c ? 1 : 0 }); b.setAttribute('fill', c || SCREENS.str); b.setAttribute('fill-opacity', c && red(lines[i], i) ? .5 : .32);
+      if (mark) { const q = on ? mark(lines[i], i) : null; put(ms[r], { o: q ? 1 : 0 }); ms[r].setAttribute('x', q ? (tp.x + 10 + screensWidth(lines[i].slice(0, lines[i].indexOf(q.str)), tp.size)).toFixed(1) : 0); ms[r].setAttribute('width', q ? (screensWidth(q.str, tp.size) + 8).toFixed(1) : 10); ms[r].setAttribute('stroke', q ? q.color : '#fff'); }
+    }
+  }, D, { tail: true });
+  return tp;
+}
+/* lines printed one after another from t0 at `rate` a second: keys for tinted */
+const flow = (from, to, t0, rate) => [...Array(Math.max(0, to - from + 1))].map((_, i) => [t0 + i / rate, from + i]);
+const tokAt = (cp, i, str) => { const r = cp.row(i), k = r.line.indexOf(str); return [cp.x + 18 + screensWidth(r.line.slice(0, k) + str.slice(0, str.length / 2), cp.size), r.top, r.top + cp.lineH]; };
+/* a robot's place, empty: it never came on, or it has left */
+function ghost(p, words, { x, y = FLOOR, s = .8, o = 0, color = CL.greyDk }) {
+  const g = G(p, { x, y, o }); mk('rect', { x: -100 * s, y: -330 * s, width: 200 * s, height: 330 * s, rx: 26, fill: '#fffdf8', 'fill-opacity': .4, stroke: color, 'stroke-width': 4, 'stroke-dasharray': '12 9' }, g);
+  [].concat(words).forEach((w, i, L) => T(g, w, { y: -165 * s + (i - (L.length - 1) / 2) * 34 + 9, size: 24, weight: 700, fill: color, anchor: 'middle' })); return g;
+}
+/* the workshop table (src) and the warehouse shelves (install), seen through a view that puts the floor at y 730 */
+const DOC = (p, name, { x, y, s = 1, o = 1, size = 24, side = true } = {}) => {   /* a launch file as a thing: a small list, its name beside or under it; drawn round the middle of its foot */
+  const g = G(p, { x, y, s, o }); mk('rect', { x: -26, y: -66, width: 52, height: 66, rx: 6, fill: CL.board }, g); mk('rect', { x: -21, y: -60, width: 42, height: 56, rx: 2, fill: CL.paper }, g); mk('rect', { x: -21, y: -60, width: 42, height: 12, fill: CL.clip }, g); mk('rect', { x: -10, y: -71, width: 20, height: 10, rx: 4, fill: '#aab4bf' }, g); path(g, 'M-13 -38H13M-13 -28H13M-13 -18H6', { stroke: CL.clipLt, 'stroke-width': 4 });
+  if (name) shopText(g, name, side ? { x: 38, y: -22, size, weight: 700 } : { x: 0, y: -84, size, weight: 700, anchor: 'middle' });
+  return g;
+};
+function depot(p, D, { bench = [40, 430], mach = null, shelf = [1060, 500], doc = 1 } = {}) {
+  const cam = camera(p, D, { x: 800, y: 510, z: 1 }), w = cam.world; shopHall(w, { x0: -200, x1: 1800, zones: [[shelf[0] - 60, 1800, SHOP.wallCool]] });
+  const F = ROOMS.floor, top = F - 200; shopBench(w, { x: bench[0], w: bench[1], top }); shopMat(w, { x: bench[0] + 14, w: bench[1] - 28, y: top, label: `src/${PKG_L}/launch/`, size: 23 });
+  const machine = mach ? shopMachine(w, { x: mach[0], w: mach[1], h: 300, label: 'colcon build', size: 26 }) : null; if (machine) machine.run(0, 0);
+  const lv = [F - 312, F - 201, F - 90], sh = shopShelves(w, { x: shelf[0], w: shelf[1], top: F - 408, levels: lv.map(y => ({ y })), sign: `install/${PKG_L}`, signSize: 28 });
+  const files = C.shelfAfter.slice(1).filter(f => f !== NEWFILE), docs = files.map((f, i) => DOC(w, f, { x: shelf[0] + 62, y: lv[i] })), slot = [shelf[0] + 62, lv[2]];
+  const table = [bench[0] + bench[1] / 2, top - 4], fresh = DOC(w, NEWFILE, { x: table[0], y: table[1], s: 1.35, size: 22, side: false, o: doc });
+  return { w, cam, sh, docs, slot, table, fresh, machine, lv, F, onStage: ([x, y]) => [x, y - 60] };
+}
+
+
+/* ---------- motion: everything below is drawn from the beat clock ---------- */
+const thump = (e, t, k, s) => { tw(e, { s: s * k }, t, .12, out); tw(e, { s }, t + .12, .3); };                /* a pulse for something drawn at scale s */
+/* something set down: it drops from h above, dips and settles; returns when it lies still */
+const setDown = (e, t, { h = 60, d = .34 } = {}) => { const y = st(e).y || 0; put(e, { o: 0, y: y - h }); tw(e, { o: 1 }, t, .14); tw(e, { y: y + 6 }, t, d, slowIn); tw(e, { y: y - 2 }, t + d, .1, out); tw(e, { y }, t + d + .1, .12); return t + d + .22; };
+const slideIn = (e, t, { dx = 0, dy = 0, d = .42 } = {}) => { const { x = 0, y = 0 } = st(e); put(e, { o: 0, x: (x || 0) + dx, y: (y || 0) + dy }); tw(e, { o: 1 }, t, .15); tw(e, { x: x || 0, y: y || 0 }, t, d, back); return t + d; };
+/* a robot comes on: from where it stands (a doorway, the wings) to x1; returns when it is there */
+function comeOn(rb, t, x1, speed = 640, hop = 10) { put(rb, { o: 0 }); tw(rb, { o: 1 }, t, .16); const t9 = rb.walk(t, x1, speed); if (hop) rb.hop(t9 + .02, hop, .34); return t9; }
+/* a terminal from the beat clock: plan [[t, n, k0, k1, cps]]: from t the first n lines, and with k1 line n typed from its
+   k0-th to its k1-th character; its cursor blinks after what is typed, else on the next row. Returns the times typing ends */
+function runTerm(tp, lines, plan, D, { until = Infinity } = {}) {
+  const cur = put(mk('rect', { x: 0, y: -tp.size * .82, width: tp.size * .56, height: tp.size * 1.06, fill: '#ece6da' }, tp), { o: 0 });
+  clockRun(t => {
+    let q = null; for (const s of plan) if (t >= s[0]) q = s;
+    if (!q) { tp.show(0); return put(cur, { o: 0, x: tp.x, y: tp.y }); }
+    const [t0, n, k0, k1, cps = 40] = q, ty = k1 != null, k = ty ? Math.min(k1, k0 + Math.max(0, Math.floor((t - t0) * cps))) : 0; tp.show(n, k);
+    const all = n + (k ? 1 : 0), used = Math.min(all, tp.rows), end = ty || used >= tp.rows, str = !all ? '' : ty ? lines[n].slice(0, k) : end ? lines[all - 1] : '', w = str ? screensWidth(str, tp.size) : 0, busy = ty && k > k0 && k < k1;
+    put(cur, { x: Math.round(tp.x + 14 + (str ? w + 3 : 0)), y: Math.round(tp.y + 44 + ((end ? Math.max(1, used) - 1 : used) + .7) * tp.lineH), o: t < until && (busy || t % 1 < .55) && w < tp.w - 26 - tp.size * .56 ? .85 : 0 });
+  }, D, { tail: true });
+  return tp;
+}
+const typeLen = (k0, k1, cps = 40) => (k1 - k0) / cps + .05;
+/* one command typed from t: [plan step, when it is complete] */
+const typing = (t, n, line, cps = 40) => [[t, n, 2, line.length, cps], t + typeLen(2, line.length, cps)];
+/* the tube a topic is (wider than ch10's: the slips in it carry their number) */
+function pipe(p, { a, b, name = '/chatter', o = 1 }) {
+  const g = G(p, { o }), d = `M${a[0]} ${a[1]}L${b[0]} ${b[1]}`; path(g, d, { stroke: ROOMS.violet, 'stroke-width': 50 }); path(g, d, { stroke: ROOMS.glass, 'stroke-width': 39 });
+  const inside = G(g); if (name) put(pill(g, name, null, { x: (a[0] + b[0]) / 2, y: a[1] - 60, bg: ROOMS.violet, ink: '#fff', size: 26, font: MONO, point: 12, line: ROOMS.violetDk }), { o: 1 });
+  return Object.assign(g, { inside });
+}
+/* messages with their number on them: list [{ n, t0, t1, from, to, h, line }] each flies from t0 to t1 */
+function slipsOf(p, D, list) {
+  const es = list.map(q => { const g = G(p, { o: 0, x: q.from[0], y: q.from[1] }), str = String(q.n), w = screensWidth(str, 22) + 18; mk('rect', { x: -w / 2, y: -16, width: w, height: 32, rx: 5, fill: q.fill || ROOMS.yellow, stroke: q.line || ROOMS.yellowDk, 'stroke-width': q.line ? 4 : 2.5 }, g); T(g, str, { y: 8, size: 22, weight: 700, fill: ROOMS.ink, anchor: 'middle', font: MONO }); return g; });
+  clockRun(t => list.forEach((q, i) => {
+    const u = (t - q.t0) / (q.t1 - q.t0); if (u < 0 || u > 1) return put(es[i], { o: 0, x: q.from[0], y: q.from[1] });
+    const e = ease2(u); put(es[i], { o: Math.round(Math.min(1, u * 6, (1 - u) * 6 + .15) * 20) / 20, x: Math.round(q.from[0] + (q.to[0] - q.from[0]) * e), y: Math.round(q.from[1] + (q.to[1] - q.from[1]) * e - (q.h || 0) * 4 * u * (1 - u)) });
+  }), D, { tail: true });
+  return es;
+}
+/* the captured lines a..b of a run, printed one message every dt from t0: talker's line as the message leaves, listener's as
+   it arrives, my_node04's as its alarm rings. keys for tinted, msgs for slipsOf, rings; a message whose number is not the
+   talker's own last one came from another talker (other: true). The capture sends one every 0.1 s: rate dt / .1 */
+function chat(L, a, b, t0, dt) {
+  const keys = [], msgs = [], rings = []; let k = -1, own = null, t = t0;
+  for (let i = a; i < b; i++) {
+    const s = L[i].match(/^\[talker-\d+\].*hello world (\d+)$/), h = L[i].match(/I heard: \[hello world (\d+)\]$/);
+    if (s) { k++; own = +s[1]; t = t0 + k * dt; msgs.push({ n: own, t0: t, t1: t + dt * .55, i }); }
+    else if (h) { const mine = +h[1] === own; t = t0 + Math.max(0, k) * dt + (mine || own === null ? .55 : .84) * dt; if (!mine && own !== null) msgs.push({ n: +h[1], t0: t - Math.max(.4, dt * .8), t1: t, other: true, i }); }
+    else { t = t + dt * .12; rings.push(t); }
+    keys.push([t, i + 1]);
+  }
+  return { keys, msgs, rings, end: t };
+}
+/* where n messages before line b begin */
+const backBy = (L, b, n) => { let i = b; while (n && i > 0) { i--; if (/^\[talker-\d+\].*hello world/.test(L[i])) n--; } return i; };
+function stopBadge(p, t0, t1, words = '停格') { const b = pill(p, words, null, { x: 0, y: 852, bg: '#3d3833', ink: '#fff', size: 24 }); put(b, { x: 1584 - b.w / 2 }); tw(b, { o: .92 }, t0, .25); if (t1 != null) tw(b, { o: 0 }, t1, .25); return b; }
+/* a pencil whose point is at its origin */
+function pencil(p, o = 0) { const g = G(p, { o }), e = mk('g', { transform: 'rotate(38)' }, g); path(e, 'M0 0L-9 -24H9Z', { fill: '#f0d5a8', stroke: '#8a6a3c', 'stroke-width': 2 }); path(e, 'M0 0L-3 -9H3Z', { fill: '#4a4541' }); mk('rect', { x: -9, y: -92, width: 18, height: 68, fill: '#e3a92f' }, e); mk('rect', { x: -9, y: -104, width: 18, height: 14, rx: 4, fill: '#d98a7d' }, e); return g; }
+/* the pencil comes to [x, y], writes for d seconds, and leaves */
+function scribble(p, D, t, [x, y], d = .55) { const e = pencil(p); put(e, { x: x + 90, y: y - 70 }); tw(e, { o: 1 }, t - .35, .12); clockRun(q => { const u = clamp01((q - t) / d), a = ease2(clamp01((q - t + .35) / .33)), z = ease2(clamp01((q - t - d - .05) / .35)); put(e, { x: Math.round(x - 26 + 90 * (1 - a) + 52 * u + 90 * z + (u > 0 && u < 1 ? 3 * Math.sin(q * 46) : 0)), y: Math.round(y + 8 - 70 * (1 - a) - 70 * z + (u > 0 && u < 1 ? 7 * Math.sin(q * 31) : 0)) }); }, D, { tail: true }); tw(e, { o: 0 }, t + d + .25, .15); return t + d; }
+const tickAt = (row, t) => { put(row.tick, { o: 1, d: 0 }); draw(row.tick, t, .28); return t + .28; };
+/* a red ring of shakes: something that does not fit */
+const shakeAt = (e, t, x, a = 9) => { [a, -a, a * .6, -a * .4, 0].forEach((dx, i) => tw(e, { x: x + dx }, t + i * .06, .06)); return t + .3; };
+/* a robot falls on its side; it stays there */
+function fallOver(rb, t, dir = -1) { rb.face(t, 'o').sleep(t + .3); tw(rb, { r: dir * -4 }, t, .14, out); tw(rb, { r: dir * 82 }, t + .14, .42, slowIn); tw(rb, { r: dir * 74 }, t + .56, .1, out); tw(rb, { r: dir * 80 }, t + .66, .12); const s = st(rb).s; tw(rb, { y: st(rb).y - 62 * s }, t + .14, .42, slowIn); tw(put(rb.firstChild, { o: 1 }), { o: 0 }, t + .1, .2); return t + .8; }
+/* ---------- the terminals' lines, as captured ---------- */
+const SKIP = '⋮', TALK = T_('talk'), DIE = T_('die'), AGAIN = T_('again');
+const nodeLine = (name, node, k = 0) => T_(name).filter(l => l.includes(`[${node}]: my_node04: hi`))[k];
+/* the list's code, as in the files: the entries, and what a line belongs to */
+const ENTRY = ['return LaunchDescription([', '        ⋮', "executable='talker'", "executable='listener'", "executable='my_node04'", "parameters=[{'period'"];
+const endOf = file => codeBody(file).filter(l => l.trim()).at(-1);                                      /* the closing ]) */
+
+/* ---------- beats: [id, title, run(m, D), extra]. S.<beat> holds what the tests read ---------- */
+const BEATS = [
+  ['open', '一個一個開', (m, D) => {
+    const p = panel(0); lobby(p); const one = G(p), many = G(p, { o: 0 }), xs = [270, 800, 1330], src = [C.runTalker, C.runListener, C.runNode04], T0 = [], ts = [], cps = 75;
+    /* three windows, three commands */
+    src.forEach((raw, i) => T0.push(last(m('type', -.1 + i * .3), .15 + i * .7 + .45, i ? T0[i - 1] + .25 : 0)));
+    const typed = i => typedAt(T0[i], src[i][0], cps), tf = last(m('type', 1.5), typed(2) + .1); [0, 1, 2].forEach(i => ts.push(last(m('stop3', .1 + i * .75), i ? ts[i - 1] + .5 : tf + .5)));
+    src.forEach((raw, i) => {
+      const L = wrapWords(raw.map(shortTs), 37), x = xs[i], tp = term(one, L, { x: x - 258, y: 16, w: 516 }, { rows: 5, size: 22, title: `終端機 ${i + 1}`, o: 1 }), n = L.length - 2, t9 = ts[i];
+      slideIn(tp, .15 + i * .7, { dy: -70 }); termAt(tp, L, [[0, 0], [T0[i], 0, true], [typed(i), 1], ...flow(2, n + 1, tf, (n + 1) / Math.max(.4, t9 - tf - .1)), [t9, L.length]], D, { cps });
+      const rb = named(one, LIST1[i].exe, LIST1[i].exe, { x, y: FLOOR, s: .85, o: 0 }), go = typed(i) + .05; put(rb, { s: .5 }); tw(rb, { o: 1 }, go, .12); tw(rb, { s: .85 }, go, .4, back); rb.hop(go + .1, 20).face(go + .2, 'happy').face(tf, 'smile'); for (let k = 0; tf + k * .4 < t9 - .3; k++) rb.flash(tf + k * .4 + i * .1);
+      rb.sleep(t9 + .15).live(D); ctrlC(one, t9, x, 356, .9); popIn(note(one, `關 ${i + 1} 次`, x, 742, CL.bad, { size: 28 }), t9 + .25);
+    });
+    /* ten of them: ten windows, ten commands, again and again */
+    const t10 = last(m('ten', -.1), ts[2] + .7), tE = last(m('every'), t10 + 1.7), tq = last(m('one', -.1), tE + 1); tw(one, { o: 0 }, t10, .25); tw(many, { o: 1 }, t10 + .1, .25); plain(many); const wins = [], nAt = k => t10 + .2 + k * .13;
+    for (let k = 0; k < 10; k++) {
+      const x = 60 + (k % 5) * 302 + 135, y = 60 + Math.floor(k / 5) * 270 + 105, g = G(many, { x, y }), c = k < 3 ? colOf(LIST1[k].exe).body : '#c9c0b2'; wins.push(g);
+      mk('rect', { x: -135, y: -105, width: 270, height: 210, rx: 10, fill: SCREENS.term }, g); mk('rect', { x: -135, y: -105, width: 270, height: 32, rx: 10, fill: SCREENS.termBar }, g); T(g, '$', { x: -116, y: -42, size: 26, weight: 700, fill: '#ece6da', font: MONO });
+      mk('rect', { x: -38, y: -28, width: 76, height: 62, rx: 18, fill: c }, g); mk('rect', { x: -27, y: -15, width: 54, height: 34, rx: 8, fill: ROBOT.screen }, g); [-10, 10].forEach(q => mk('rect', { x: q - 4, y: -6, width: 8, height: 15, rx: 4, fill: ROBOT.eye }, g)); T(g, `node ${k + 1}`, { y: 78, size: 26, weight: 700, fill: '#ece6da', anchor: 'middle' });
+      const hl = put(mk('rect', { x: -138, y: -108, width: 276, height: 216, rx: 12, fill: 'none', stroke: SHOP.hi, 'stroke-width': 8 }, g), { o: 0 }); popIn(g, nAt(k), .3);
+      /* once more round all ten, one at a time */
+      for (let j = k; tE + j * .17 < tq - .35; j += 10) { const t = tE + j * .17; tw(hl, { o: 1 }, t, .05); tw(hl, { o: 0 }, t + .2, .12); tw(g, { s: .94 }, t, .07); tw(g, { s: 1 }, t + .1, .14, back); }
+      tw(g, { x: 800, y: 380, s: .1 }, tq - .1 + k * .02, .42, slowIn); tw(g, { o: 0 }, tq + .3 + k * .02, .1);
+    }
+    const cnt = G(many, { x: 800, y: 640 }); mk('rect', { x: -330, y: -36, width: 660, height: 72, rx: 36, fill: '#fffdf8', stroke: CL.bad, 'stroke-width': 4 }, cnt); const ct = T(cnt, '', { y: 14, size: 40, weight: 700, fill: ROOMS.ink, anchor: 'middle' }); let was = -1; clockRun(t => { const n = Math.max(1, Math.min(10, Math.floor((t - nAt(0)) / .13) + 1)); if (n !== was) { was = n; ct.textContent = `${n} 個 node：開 ${n} 次、關 ${n} 次`; } }, D, { tail: true }); popIn(cnt, nAt(0)); tw(cnt, { o: 0 }, tq, .2);
+    const q = pill(p, '能不能一次全部開好？', null, { x: 800, y: 380, bg: CL.launch, size: 66 }); popIn(q, tq + .36, .5); thump(q, tq + 1.5, 1.06, 1);
+  }, { lead: false }],
+
+  ['list', '出場名單', (m, D) => {
+    const p = panel(0); lobby(p); const d = door(p, { x: 170 }), A0 = G(p), back0 = G(p), A = G(p);
+    /* chapter 5's helper brings out one program */
+    const hp = robot(back0, 'helper', { x: 170, y: FLOOR, s: .85, o: 0 }), tg1 = plate(hp, 'ros2 run'), tg2 = plate(hp, 'ros2 launch', 0), arr = comeOn(hp, .1, 480, 420), card = cmdCard(A, RUN1, { o: 0 }); hp.to(arr, 'wave', .3).to(arr + .8, 'rest', .3); popIn(note(A, '第五章', 480, 330, CL.greyDk, { size: 28 }), arr);
+    const tS = last(m('single', -.3), arr + .6); hp.to(tS, { L: [10, -4], R: [56, 122], head: 2 }, .3).eyes(tS, .5, .1); clockRun(t => { const [hx, hy] = hp.handAt(t, 'R'); put(card, { x: Math.round(hx + card.w / 2 + 2), y: Math.round(hy - card.h / 2 + 12) }); }, D, { tail: true }); tw(card, { o: 1 }, tS + .2, .15); const tk = named(A0, 'talker', EXE1, { x: 170, y: FLOOR, s: .85 }), t1 = comeOn(tk, tS + .45, 900, 640, 16); tk.face(t1, 'happy'); hp.eyes(tS + .9, .9, 0); popIn(note(A, '一次帶一個', 900, 330, CL.launch, { size: 34 }), t1 + .05);
+    /* now it gets a list, and reads it */
+    const tl = last(m('paper', .1), t1 + .5); tk.walk(tl - .15, 1720, 1100); tk.live(D); tw(A, { o: 0 }, tl + .1, .25); tw(tk, { o: 0 }, tl + .9, .1); hp.to(tl - .1, 'rest', .3); tw(tg1, { o: 0 }, tl + .3, .1); popIn(tg2, tl + .4);
+    const big = castList(p, D, { x: 1040, y: 230, w: 560, title: FILE1, rows: LIST_ROWS, size: 32 }), tb = setDown(big, tl, { h: 160 }); hp.to(tl + .3, 'tiltR', .3).face(tl + .3, 'o').face(tb + .3, 'smile'); const lab = pill(p, 'launch 檔', '＝ 出場名單', { x: 1040, y: 166, bg: CL.launch, size: 36 }), tL = last(m('called', .1), tb + .3); popIn(lab, tL);
+    [0, 1, 2].forEach(i => { const t = tb + .1 + i * .42; tw(big.rows[i].hi, { o: 1 }, t, .15); tw(big.rows[i].hi, { o: 0 }, t + .45, .25); hp.eyes(t, .8, -.35 + i * .3, .15); });
+    /* one command: the list goes into its hand, and the group comes out of the warehouse in the list's order */
+    const L = [CMD, SKIP, ...started(TALK)], tc = last(m('cmd', -.2), tL + .8, tb + 1.5), [st0, tEnd] = typing(tc + .3, 0, CMD, 45), tp = term(p, L, { x: 480, y: 16, w: 1096 }, { rows: 5, size: 25, title: '終端機', o: 1 }); tw(lab, { o: 0 }, tc - .15, .2); slideIn(tp, tc, { dy: -80 }); tw(big, { y: 296 }, tc, .4, back);
+    const th = tEnd - .2, hl = handList(back0, { o: 0 }); tw(big, { x: 555, y: 520, s: .16 }, th, .42, slowIn); tw(big, { o: 0 }, th + .34, .1); hp.to(th - .1, 'holdR', .3).eyes(th, .8, -.2); holdList(hp, hl, D, 'R'); tw(hl, { o: 1 }, th + .38, .08); hp.hop(th + .42, 8).face(th + .5, 'happy');
+    const te = last(m('enter', -.2), th + .55), go = [0, 1, 2].map(i => te + .12 + i * .4), xs = [1430, 1160, 890]; hp.eyes(te, -.9, .1, .2).to(te, 'pointL', .3).to(te + 1.4, 'holdR', .35).eyes(go[1], .2, .1, .4).eyes(go[2] + .4, .9, 0, .4);
+    runTerm(tp, L, [[tc, 0], st0, [tEnd, 1], [te, 2], ...go.map((t, i) => [t, 3 + i])], D); const R = LIST1.map((n, i) => { const rb = named(p, n.exe, n.exe, { x: 170, y: FLOOR, s: .85 }), t9 = comeOn(rb, go[i], xs[i], 700, 14); rb.face(t9, 'happy').live(D); rb.there = t9; return rb; });
+    hp.live(D); popIn(note(p, '一個指令，三個 node', 1160, 318, CL.good, { size: 36 }), R[2].there + .1); S.list = { R, big, tk };
+  }, { lead: false }],
+
+  ['file', '名單怎麼寫', (m, D) => {
+    const p = panel(0); plain(p); const rows = [...pick('talk', ENTRY), endOf('talk')], cp = codeView(p, rows, { x: 16, y: 16, w: 1568, size: 25, title: FILE1, tint: CODE_TINT }), NODE_ROWS = [[2], [3], [4, 5]];
+    /* the list turns out to be a file */
+    const l = castList(p, D, { x: 800, y: 250, w: 540, title: '出場名單', rows: [...LIST_ROWS, { add: '＋ 再列一個' }], size: 28 }), add = l.rows[3].g; put(add, { o: 0 }); setDown(l, .1, { h: 120 }); const nm = pill(p, FILE1, 'Python 檔', { x: 800, y: 170, bg: CL.launch, size: 38 }); popIn(nm, .7); const tf = last(m('ret', -1), 1.3);
+    tw(l, { x: 1290, y: 400 }, tf, .55, back); tw(nm, { o: 0 }, tf, .2); slideIn(cp, tf + .15, { dy: -120, d: .5 });
+    NODE_ROWS.forEach((rs, i) => { const t = last(m('ret', .2), tf + .7) + i * .62; rs.forEach(r => { tw(cp.row(r).bar, { o: 1 }, t, .15); tw(cp.row(r).bar, { o: 0 }, t + .7, .3); }); tw(l.rows[i].hi, { o: 1 }, t + .1, .15); tw(l.rows[i].hi, { o: 0 }, t + .8, .3); });
+    /* each entry: which package, which executable */
+    const tp0 = last(m('pkg', .7), tf + 2.4), tx = last(m('exe', -.05), tp0 + .7), a = cp.box(2, `'${PKG1}'`, { stroke: '#cdbdf4' }), b = cp.box(2, `'${EXE1}'`, { stroke: ROBOT.talker.light }), PA = tokAt(cp, 2, `'${PKG1}'`), PB = tokAt(cp, 2, `'${EXE1}'`); tw(cp.row(2).bar, { o: 1 }, tp0 - .2, .2); tw(l.rows[0].hi, { o: 1 }, tp0 - .2, .2); tw(l.rows[0].hi, { o: 0 }, tx + 1.4, .3);
+    tw(a, { o: 1 }, tp0, .2); tw(b, { o: 1 }, tx, .2); const ka = pill(p, '哪個 package', null, { x: PA[0], y: 398, bg: ROOMS.violet, size: 30 }), kb = pill(p, '哪個執行檔', null, { x: PB[0] + 40, y: 398, bg: ROBOT.talker.dark, size: 30 }); popIn(ka, tp0 + .1); popIn(kb, tx + .1);
+    /* the same two words as after ros2 run: they travel up into package= and executable= */
+    const ts = last(m('same', -.25), tx + .8), size = 40, w = screensWidth(RUN1, size) + 80, sx = 60, sy = 580, strip = G(p); mk('rect', { x: sx, y: sy, width: w, height: 104, rx: 14, fill: SCREENS.term }, strip); shopText(strip, RUN1, { x: sx + 40, y: sy + 66, size, weight: 700, fill: '#ece6da' }); slideIn(strip, ts, { dy: 160 }); let tz = 0; S.file = { words: [], strip, cp };
+    [[PKG1, '#cdbdf4', PA, ka, a, ROOMS.violet], [EXE1, ROBOT.talker.light, PB, kb, b, ROBOT.talker.dark]].forEach(([str, col, P, k, bx0, dark], i) => {
+      const bx = sx + 40 + screensWidth(RUN1.slice(0, RUN1.indexOf(str)), size), bw = screensWidth(str, size), t = ts + .55 + i * .85, land = t + .85; tw(tokenBox(strip, bx, sy + 66, bw, size, col), { o: 1 }, t, .15);
+      const e = G(p, { x: bx + bw / 2, y: sy + 52, o: 0 }); mk('rect', { x: -bw / 2 - 12, y: -34, width: bw + 24, height: 68, rx: 10, fill: '#fffdf6', stroke: dark, 'stroke-width': 5 }, e); T(e, str, { y: 14, size, weight: 700, fill: dark, anchor: 'middle', font: MONO }); tw(e, { o: 1 }, t + .1, .1); carry(e, D, [[0, [bx + bw / 2, sy + 52]], [t + .15, [bx + bw / 2, sy + 40], .15], [t + .32, [P[0], (P[1] + P[2]) / 2], .52, 60]]); tw(e, { s: cp.size / size * 1.05 }, t + .4, .42); tw(e, { o: 0 }, land + .12, .16); tw(bx0, { 'a_stroke-width': 9 }, land, .1); tw(bx0, { 'a_stroke-width': 3 }, land + .1, .35); thump(k, land + .02, 1.1, 1);
+      const ar = arrowTo(p, [bx + bw / 2, sy - 10], [st(k).x, 432], dark, { w: 6 }); tw(ar, { o: 1 }, land, .25); S.file.words.push(e); tz = land;
+    });
+    popIn(note(p, '和 ros2 run 後面那兩個字一樣', sx + w / 2, 736, CL.good, { size: 34 }), tz + .2);
+    const tm = last(m('more', .3), tz + .7); tw(add, { o: 1 }, tm, .2); thump(put(add, { s: 1 }), tm, 1.02, 1); [0, 1, 2].forEach(k => { tw(l.rows[3].hi, { o: 1 }, tm + k * .7, .25); if (k < 2) tw(l.rows[3].hi, { o: .2 }, tm + .4 + k * .7, .25); });
+  }, { lead: false }],
+
+  ['name', '名牌和設定板', (m, D) => {
+    const p = panel(0); lobby(p); door(p, { x: 1050, s: .92 }); const keys = ENTRY.slice(2), rows = pick('talk', keys), cp = codeView(p, rows, { x: 16, y: 16, w: 1568, size: 25, title: FILE1, tint: CODE_TINT }); slideIn(cp, .1, { dy: -90 }); const N = LIST1, xs = [170, 630], s9 = .9;
+    const tn = m('name', .1), t1 = last(m('badge', .1), tn + .6), t2 = t1 + 1.35; tw(cp.box(0, `name='${N[0].name}'`), { o: 1 }, tn, .2); tw(cp.row(0).bar, { o: 1 }, tn, .2);
+    /* the helper holds the two new plates, and hangs each one on by hand; the old one drops off */
+    const R = [0, 1].map(i => named(p, N[i].exe, null, { x: xs[i], y: FLOOR, s: s9 })), hp = robot(p, 'helper', { x: 400, y: FLOOR, s: .8 }); plate(hp, 'ros2 launch'); const both = { L: [44, 128], R: [44, 128], head: 0 }, give = i => i ? { L: [44, 128], R: [96, 92], head: 5 } : { L: [96, 92], R: [44, 128], head: -5 }; hp.to(.5, both, .4);
+    S.name = { R, news: [], olds: [] }; [t1, t2].forEach((t, i) => {
+      const old = plate(R[i], N[i].exe), nw = plate(R[i], N[i].name, 0), k = i ? 'R' : 'L', to = [xs[i], FLOOR - 90 * s9], f = plateG(p, N[i].name, WHO[N[i].exe], s9, 0); put(f, { s: s9 * .9 }); tw(f, { o: 1 }, .75, .2); if (i) { tw(cp.box(1, `name='${N[1].name}'`, { stroke: ROBOT.listener.light }), { o: 1 }, t - .3, .2); tw(cp.row(0).bar, { o: 0 }, t - .3, .2); tw(cp.row(1).bar, { o: 1 }, t - .3, .2); }
+      hp.eyes(t - .3, i ? .9 : -.9, .1).to(t - .1, give(i), .35).to(t + .75, i ? 'rest' : { ...both, L: [10, -4] }, .35); carry(f, D, [[0, q => { const [x, y] = hp.handAt(q, k); return [x + (i ? 20 : -20), y - 26]; }], [t + .28, to, .3, 14]]); tw(f, { s: s9 }, t + .3, .25); tw(f, { o: 0 }, t + .62, .04); tw(nw, { o: 1 }, t + .58, .04);
+      put(old, { r: 0 }); tw(old, { r: i ? 16 : -16 }, t + .22, .12); tw(old, { y: 10, r: i ? 50 : -50 }, t + .34, .3, slowIn); tw(old, { o: 0 }, t + .55, .15); R[i].look(0, 0); R[i].eyes(t - .1, i ? -.6 : .6, .6).eyes(t + .8, 0, 0).face(t + .6, 'happy').hop(t + .64, 14).face(t + 2.4, 'smile'); S.name.news.push(nw); S.name.olds.push(old);
+    });
+    popIn(pill(p, `${EXE1} → ${N[0].name}`, null, { x: 170, y: 312, bg: ROBOT.talker.dark, size: 28, font: MONO }), t1 + .75); hp.eyes(t2 + 1, .9, 0);
+    /* its board is filled in while it still waits in the doorway; then it steps on stage */
+    const nd = wearer(p, D, { x: 1050, s: .92, name: `/${N[2].exe}`, val: '' }), tP = last(m('param', .1), t2 + 1), tB = last(m('board', -.1), tP + .8), tG = last(m('begin', -.1), tB + 1); tw(cp.row(1).bar, { o: 0 }, tP - .1, .2); [2, 3].forEach(r => tw(cp.row(r).bar, { o: 1 }, tP, .2)); tw(cp.box(3, "parameters=[{'period': period}]", { stroke: CODE_TINT }), { o: 1 }, tP + .1, .2);
+    const from = tokAt(cp, 3, 'period}'), go = tile(p, DEF, { size: 34, color: TINT.dark, x: from[0], y: from[1] + 16 }); tw(go, { o: 1 }, tB, .12); carry(go, D, [[0, [from[0], from[1] + 16]], [tB + .12, nd.cell(), .55, -30]]); tw(go, { o: 0 }, tB + .66, .08); nd.eyes(tB, -.4, -.8).eyes(tB + .6, 0, .9).board.val(0, tB + .55, DEF); tw(nd.board.lit[0], { o: 1 }, tB + .6, .15); popIn(note(p, '上場前就填好', 1050, 270, TINT.dark, { size: 30 }), tB + .8); S.name.nd = nd; S.name.board = nd.board;
+    nd.eyes(tG, -.6, 0); const t9 = nd.walk(tG, 870, 300); nd.face(t9, 'happy').hop(t9, 12); nd.live(D); hp.live(D); R.forEach(rb => rb.live(D));
+    const cmpr = (y, head, line, col, t) => { const g = G(p, { x: 1388, y }); mk('rect', { x: -206, y: -58, width: 412, height: 116, rx: 12, fill: SCREENS.term, stroke: col, 'stroke-width': 5 }, g); T(g, head, { y: -18, size: 26, weight: 700, fill: '#ece6da', anchor: 'middle' }); shopText(g, line.match(/hi :.*$/)[0], { y: 28, size: 28, weight: 700, fill: SHOP.hi, anchor: 'middle' }); return popIn(g, t); };
+    cmpr(440, 'ros2 run 開的', nodeLine('runNode04', 'my_node04'), CL.greyDk, t9 + .1); cmpr(590, '照名單開的', nodeLine('talk', 'my_node04'), CL.good, t9 + .6);
+  }, { lead: false }],
+
+  ['q1', '小測驗', (m, D) => {
+    const p = panel(0); lobby(p); const N = LIST1, y = 560, lk = pipe(p, { a: [262, y], b: [588, y], name: null });
+    const tk = named(p, N[0].exe, N[0].name, { x: 170, y: FLOOR, s: .9, pose: 'reachR' }), ls = named(p, N[1].exe, N[1].name, { x: 680, y: FLOOR, s: .9, pose: 'reachL' }); [[tk, m('qz', .3)], [ls, m('qz', .75)]].forEach(([rb, t], i) => { rb.hop(t, 14).eyes(0, i ? -.8 : .8, .1).live(D); tw(rb.plate, { s: 1.18 }, t, .15); tw(rb.plate, { s: 1 }, t + .2, .3); });
+    ls.to(m('still', .1), { ...ROBOT_POSE.reachL, head: 10 }, .5).face(m('still', .2), 'o'); const q = pill(p, '?', null, { x: 425, y: 478, bg: ROOMS.ink, size: 56 }); popIn(q, m('still', .2)); [1, 2].forEach(k => thump(q, m('still', .2 + k * .9), 1.12, 1)); const pl = pill(p, C.topicList.find(l => l === '/chatter'), null, { x: 425, y: 482, bg: ROOMS.violet, size: 34, font: MONO, point: 14, line: ROOMS.violetDk });
+    const slips = [0, 1, 2].map(k => roomsSlip(lk.inside, { x: 335 + k * 90, y, s: .56, o: 0 })); S.q1 = { q, pl, slips, ls, tk, lk };
+  }, { lead: false, ask: done => quiz(Q_CARD, [Q1], done, bi('小測驗', 'Quick check')) }],
+
+  ['run', '混在一起的輸出', (m, D) => {
+    const p = panel(0); lobby(p, { floor: LOW }); const kEnd = TALK.findIndex(l => l.includes('hi :1')) + 1, NM = 9, k0 = backBy(TALK, kEnd, NM), rows = 8, t0 = .5, t1 = last(m('head', .1), t0 + 3), dt = (t1 - t0) / NM, Q = chat(TALK, k0, kEnd, t0, dt), y = 610;
+    const tp = term(p, TALK, { x: 16, y: 16, w: 1568 }, { rows, size: 25, title: '終端機', o: 1 }); tinted(tp, TALK, [[0, k0], ...Q.keys], D);
+    const R = trio(p, [500, 890, 1330], { y: LOW, s: .8 }), P = pipe(p, { a: [580, y], b: [810, y] }), ck = timerClock(p, D, { x: 1500, y: LOW, s: 1.15, keys: [[Q.rings[0] - 2 * dt / .1, 2 * dt / .1]], stop: Q.rings[0] + .5 }); slipsOf(P.inside, D, Q.msgs.map(q => ({ ...q, from: [600, y], to: [792, y] })));
+    Q.msgs.forEach(q => { R[0].flash(q.t0 - .1); R[1].flash(q.t1); }); Q.rings.forEach(t => R[2].hop(t, 18).face(t, 'happy').face(t + 1.4, 'smile')); rateBadge(p, [[t0 - .2, t1 + .1, .1 / dt]]); stopBadge(p, t1 + .45); S.run = { tp, R, Q, P };
+    /* which robot printed it? the first box on each row is launch's, a later one the node's */
+    const V = TALK.slice(kEnd - rows, kEnd), P1 = ['[talker-1]', '[listener-2]', '[my_node04-3]'], P2 = ['[talk01]', '[listener01]', '[my_node04]'], LASTR = P1.map(s => V.findLastIndex(l => l.startsWith(s))), tH = last(m('head', .9), t1 + .5), tA = last(m('proc', -.1), tH + 1), tW = last(m('which', -.1), tA + 1.9), tB = last(m('node', -.1), tW + 1.2);
+    const col = put(mk('rect', { x: tp.x + 8, y: tp.y + 42, width: screensWidth(P1[2], tp.size) + 12, height: 0, rx: 6, fill: '#fff', 'fill-opacity': .22 }, tp), { a_height: 0, o: 1 }); tw(col, { a_height: rows * tp.lineH }, tH, .7, soft); tw(col, { o: 0 }, tA, .3); R.forEach((rb, i) => rb.eyes(tH + i * .1, 0, -.9, .3));
+    const hp = robot(p, 'helper', { x: -230, y: LOW, s: .78 }); plate(hp, 'ros2 launch'); const hl = handList(p, { s: .9 }); holdList(hp, hl, D, 'R'); hp.to(0, 'holdR', .01); const ta = hp.walk(tA - .45, 190, 700); hp.hop(ta, 8).eyes(ta, .5, -.9);
+    LASTR.forEach((r, i) => { const bx = termBox(tp, r, V[r], P1[i], { stroke: '#fff' }); tw(bx, { o: 1 }, tA + .15 + i * .45, .2); tw(bx, { 'a_stroke-width': 7 }, tW + i * .35, .12); tw(bx, { 'a_stroke-width': 3 }, tW + .15 + i * .35, .25); R[i].hop(tW + .05 + i * .35, 14); tw(bx, { o: .3 }, tB - .1, .2); const by = termBox(tp, r, V[r].replace(P1[i], ' '.repeat(P1[i].length)), P2[i], { stroke: SHOP.hi }); tw(by, { o: 1 }, tB + i * .4, .2); });
+    const cx = tp.x + 14 + screensWidth('[listener-2', tp.size) / 2, la = pill(p, 'launch 加的：哪一個程式', null, { x: cx + 110, y: tp.y + tp.h + 34, bg: '#fffdf8', ink: ROOMS.ink, line: CL.launch, size: 30, side: 'up', point: 16, px: -110 }); popIn(la, tA + .5); tw(la, { o: .45 }, tB, .25);
+    const kx = tp.x + 14 + screensWidth('[my_node04-3] [INFO] […] [my_no', tp.size), lb = pill(p, 'node 的名字', null, { x: kx + 72, y: tp.y + tp.h + 34, bg: '#fffdf8', ink: ROOMS.ink, line: '#c4951c', size: 30, side: 'up', point: 16, px: -72 }); popIn(lb, tB + .3);
+    R.forEach((rb, i) => { const t = tB + .1 + i * .4; tw(rb.plate, { s: 1.25 }, t, .15); tw(rb.plate, { s: 1 }, t + .3, .3); rb.hop(t, 12).face(t, 'happy').eyes(tB, 0, 0); rb.live(D); }); hp.eyes(tB, .9, -.2).live(D);
+  }, { lead: false }],
+
+  ['stop', '一起關掉、少了一個', (m, D) => {
+    const p = panel(0); lobby(p, { floor: LOW }); const A = G(p), B = G(p, { o: 0 }), y = 610;
+    /* the first run: one Ctrl-C; the three wind down, and launch says so for each */
+    const L = TALK, kC = L.findIndex(l => l.startsWith('^C')), a0 = backBy(L, kC, 3), tp = term(A, L, { x: 16, y: 16, w: 1568 }, { rows: 7, size: 25, title: '終端機', o: 1 }), Q = chat(L, a0, kC, .05, .4), tK = last(m('ctrlc', .45), Q.end + .1), RA = trio(A, [520, 890, 1260], { y: LOW, s: .85 }), PA = pipe(A, { a: [605, y], b: [805, y] }), off = [0, 1, 2].map(k => last(m('all', -.3), tK + .5) + k * .5);
+    slipsOf(PA.inside, D, Q.msgs.map(q => ({ ...q, from: [622, y], to: [788, y] }))); Q.msgs.forEach(q => { RA[0].flash(q.t0 - .1); RA[1].flash(q.t1); }); tinted(tp, L, [[0, a0], ...Q.keys, [tK + .15, kC + 1], ...off.map((t, k) => [t + .45, kC + 2 + k])], D); ctrlC(A, tK, 200, 560, 1.25);
+    RA.forEach((rb, i) => { rb.face(tK + .15, 'o').to(off[i], { L: [4, 0], R: [4, 0], head: 6 }, .4).sleep(off[i] + .3).live(D); popIn(note(A, '關好了', [520, 890, 1260][i], 400, CL.good, { size: 28 }), off[i] + .5); });
+    /* another run: talker is killed on purpose */
+    const tB = last(m('die', -.3), off[2] + 1.1); tw(A, { o: 0 }, tB, .3); tw(B, { o: 1 }, tB + .05, .3); lobby(B, { floor: LOW }); mk('rect', { x: 0, y: 0, width: 1600, height: 900, fill: '#7a5a4a', 'fill-opacity': .07 }, B); const hd = pill(B, '另外一次執行', '強制結束 talker，模擬它壞掉', { x: 420, y: 36, bg: CL.bad, size: 30 }); popIn(hd, tB + .25);
+    const kd = DIE.findIndex(l => l.includes('process has died')), d0 = backBy(DIE, kd, 3), X = [...DIE.slice(d0, kd), ...wrapWords([DIE[kd]], 100), ...DIE.slice(kd + 1, kd + 11)], n0 = kd - d0, nR = X.findIndex((l, i) => i > n0 && l.startsWith('[my_node04')), QB = chat(X, 0, n0, tB + .5, .45), dead = last(m('die', 1.5), QB.end + .35), tR = last(m('red', -.1), dead + .7), tO = last(m('others', -.1), tR + 1), c0 = tO + .35, PER = +perOf(C.die, 'my_node04'), HI = X.slice(nR).map((_, k) => k);
+    const tq = term(B, X, { x: 16, y: 72, w: 1568 }, { rows: 8, size: 24, title: '終端機', o: 1 }); tinted(tq, X, [[0, 0], ...QB.keys, [tR, nR], ...HI.map(k => [c0 + k * PER, nR + 1 + k])], D, { red: (l, i) => i >= n0 && i < nR });
+    const RB = trio(B, [330, 760, 1170], { y: LOW, s: .78 }), PB = pipe(B, { a: [410, y], b: [682, y] }); slipsOf(PB.inside, D, QB.msgs.map(q => ({ ...q, from: [428, y], to: [664, y] }))); QB.msgs.forEach(q => { RB[0].flash(q.t0 - .1); RB[1].flash(q.t1); });
+    fallOver(put(RB[0], { r: 0 }), dead); RB[0].live(D); popIn(cross(B, 268, 574, 28), dead + .85); RB[1].eyes(dead + .6, -.9, .2).face(dead + .7, 'o').face(tO, 'smile').to(tO + .6, 'tiltL', .5).live(D); popIn(note(B, '還在，只是沒有訊息', 760, 446, ROBOT.listener.dark, { size: 28 }), last(m('others', .9), tO + .5));
+    timerClock(B, D, { x: 1420, y: LOW, s: 1.35, keys: [[c0 - PER, PER]], stop: c0 + (HI.length - 1) * PER + .4 }); HI.forEach(k => RB[2].hop(c0 + k * PER, 20).flash(c0 + k * PER)); RB[2].face(tO, 'happy').live(D); popIn(note(B, '照常工作', 1170, 446, TINT.dark, { size: 28 }), c0 + .1);
+    const tk = last(m('look', .1), c0 + .7); popIn(note(B, `少了 ${LIST1[0].name}`, 330, 446, CL.bad, { size: 32 }), tk); const fr = put(mk('rect', { x: 20, y: tq.y + 42 + n0 * tq.lineH, width: 1560, height: (nR - n0) * tq.lineH + 2, rx: 8, fill: 'none', stroke: '#ffb3a8', 'stroke-width': 5 }, B), { o: 0 }); [0, 1].forEach(k => { tw(fr, { o: 1 }, tk + k * .9, .2); tw(fr, { o: k ? .75 : .1 }, tk + .5 + k * .9, .3); });
+    clockRun(t => { let n = nR; for (const k of HI) if (t >= c0 + k * PER) n = nR + 1 + k; const v = tq.y + 42 + (n0 - Math.max(0, n - tq.rows)) * tq.lineH; if (+fr.getAttribute('y') !== v) { fr.setAttribute('y', v); fr.setAttribute('visibility', v < tq.y + 42 ? 'hidden' : 'visible'); } }, D, { tail: true });   /* the frame scrolls with its rows */
+    S.stop = { tp, tq, RA, RB, B, n0, nR, X };
+  }, { lead: false }],
+
+  ['arg', 'launch 參數', (m, D) => {
+    const p = panel(0); lobby(p, { floor: LOW }); const rows = pick('talk', ["period = LaunchConfiguration('period')", '    ⋮', "DeclareLaunchArgument('period'", '        ⋮', "executable='my_node04'", "parameters=[{'period'"]), cp = codeView(p, rows, { x: 16, y: 16, w: 1568, size: 24, title: FILE1, tint: CODE_TINT }); slideIn(cp, .1, { dy: -90 });
+    const l = castList(p, D, { x: 290, y: 348, w: 500, title: FILE1, args: [{ name: ARG, val: null }], rows: LIST1.map(n => ({ exe: n.exe, pkg: n.pkg, name: n.name })), size: 26 }), a = l.args[0], from = a.cell(), [ex, ay] = a.edge(), nd = wearer(p, D, { x: 1130, y: LOW, s: .8, name: '/my_node04', val: '', board: true, big: true }), to = nd.cell(); slideIn(l, .25, { dx: -120 });
+    /* a blank box, its default in pencil */
+    const td = last(m('decl', -.1), .9), tf = last(m('def', .35), td + 1); [0, 1].forEach(k => { tw(a.hi, { o: 1 }, td + k * .8, .2); tw(a.hi, { o: k ? 1 : .15 }, td + .4 + k * .8, .25); }); tw(cp.row(2).bar, { o: 1 }, td, .2); nd.eyes(td, -.9, -.1);
+    const tw0 = scribble(p, D, tf + .25, from); a.val(tf + .4, DEF, false); tw(cp.box(2, `default_value='${DEF}'`), { o: 1 }, tf, .2); const pn = note2(p, '預設值，先用鉛筆寫', 566, ay, CL.pencil, { size: 28 }); popIn(pn, tw0 + .1);
+    /* a new value on the command line: the box changes first */
+    const cut = HALF_CMD.indexOf(ASSIGN), nl = [0, 1, 2, 3, 4, 5].map(k => nodeLine('talkHalf', 'my_node04', k)), lines = [HALF_CMD, SKIP, ...nl], tc = last(m('fill', -.2), tw0 + .9), b9 = tc + .3 + typeLen(2, cut, 45), tv = last(m('val', -.05), b9 + .1), te = tv + typeLen(cut, HALF_CMD.length, 20), th = last(m('half', .1), te + .5);
+    const tp = term(p, lines, { x: 600, y: 304, w: 984 }, { rows: 3, size: 24, title: '終端機', o: 1 }); slideIn(tp, tc, { dy: -50 }); gone(pn, tc - .2); const tb = termBox(tp, 0, HALF_CMD, ASSIGN, { stroke: '#ff8a7a' }); tw(tb, { o: 1 }, te, .15);
+    const t0 = [tp.x + 14 + screensWidth(HALF_CMD.slice(0, cut) + ASSIGN.slice(0, -1), tp.size), tp.y + 62], g1 = tile(p, HALF, { size: 34, color: CL.bad, x: t0[0], y: t0[1] }); tw(g1, { o: 1 }, th - .5, .1); carry(g1, D, [[0, t0], [th - .42, from, .42, 40]]); tw(g1, { o: 0 }, th, .08); const boxV = a.val(th - .06, HALF);
+    /* copied onto the board: parameters= says so. Until it lands, the board stays empty */
+    const tk = last(m('copy', .3), th + .7), land = tk + 1.05; tw(cp.row(2).bar, { o: 0 }, tk - .3, .2); [4, 5].forEach(r => tw(cp.row(r).bar, { o: 1 }, tk - .25, .2)); tw(cp.box(5, "{'period': period}"), { o: 1 }, tk - .1, .2); const g2 = tile(p, HALF, { size: 34, color: CL.bad, x: from[0], y: from[1] }), side = [nd.side(-1)[0] - 18, nd.side(-1)[1]]; tw(g2, { o: 1 }, tk, .12); thump(g2, tk, 1.15, 1); carry(g2, D, [[0, from], [tk + .2, to, .85, 70]]); tw(g2, { o: 0 }, land, .08); nd.board.val(0, land - .06, HALF); tw(nd.board.lit[0], { o: 1 }, land, .15); nd.eyes(tk + .4, -.5, .8).hop(land + .05, 10);
+    const ar = arrowTo(p, [562, ay + 10], side, CL.bad, { w: 7, dash: '4 13' }); tw(ar, { o: 1 }, tk + .2, .4); popIn(note(p, '抄過去', 690, 560, CL.bad, { size: 34 }), tk + .35); popIn(note(p, 'launch 參數：名單上的格子', 290, 706, CL.launch, { size: 30 }), land + .15); popIn(note(p, 'node 的參數：設定板', 776, 706, TINT.dark, { size: 30 }), land + .6);
+    /* now it runs: a line, a ring, every half second */
+    const tr = last(m('both', -.3), land + .8), PER = +HALF; nd.eyes(tr, 0, 0); runTerm(tp, lines, [[tc, 0], [tc + .25, 0, 2, cut, 45], [tv, 0, cut, HALF_CMD.length, 20], [te + .02, 1], [tr - .2, 2], ...nl.map((_, k) => [tr + k * PER, 3 + k])], D); tw(tb, { o: 0 }, tr + PER - .02, .02); timerClock(p, D, { x: 1420, y: LOW, s: 1.4, keys: [[tr - PER, PER]], stop: tr + 5 * PER + .3 }); nl.forEach((_, k) => nd.hop(tr + k * PER, 14, .3)); nd.face(tr, 'happy').live(D); popIn(note(p, `每 ${HALF} 秒`, 1420, 714, CL.good, { size: 26 }), tr + .3);
+    S.arg = { a, boxV, board: nd.board, tp, cp };
+  }, { lead: false }],
+
+  ['typo', '名字打錯', (m, D) => {
+    const p = panel(0); lobby(p, { floor: LOW }); const cut = TYPO_CMD.indexOf(BADARG), L = [TYPO_CMD, SKIP, ...[0, 1, 2].map(k => nodeLine('talkTypo', 'my_node04', k))], SH = wrapWords(C.showArgs, 47).filter(l => l.trim()), PER = +DEF;
+    const tp = term(p, L, { x: 12, y: 16, w: 916 }, { rows: 5, size: 24, title: '終端機', o: 1 }), t0 = .35, t1 = t0 + typeLen(2, cut, 45), te = t1 + .1 + typeLen(cut, TYPO_CMD.length, 14); slideIn(tp, .05, { dy: -70 }); tw(termBox(tp, 0, TYPO_CMD, BADNAME, { stroke: '#ff8a7a' }), { o: 1 }, te, .2);
+    const l = castList(p, D, { x: 290, y: 330, w: 500, title: FILE1, args: [{ name: ARG, val: DEF }], rows: LIST1.map(n => ({ exe: n.exe, pkg: n.pkg, name: n.name })), size: 26 }), a = l.args[0], nd = wearer(p, D, { x: 1010, y: LOW, s: .8, name: '/my_node04', val: DEF, big: true }), [bx, by] = a.cell(), [ex] = a.edge();
+    /* the slip looks for its box: the one there has another name; it tries again, finds none, and drops */
+    const sl = G(p, { x: 0, y: 0 }), st0 = [tp.x + 14 + screensWidth(TYPO_CMD.slice(0, cut) + BADARG.slice(0, 5), tp.size), 62], ti = tile(sl, BADARG, { size: 34, color: CL.bad }), t2 = te + .25, h1 = [ex + 128, by], h2 = [ex + 200, by + 90], h3 = [ex + 128, by + 6], rest = [716, 706]; tw(ti, { o: 1 }, t2, .12); const tw1 = t2 + .9, tw2 = tw1 + 1.5, tdrop = last(m('why', .3), tw2 + .9);
+    carry(sl, D, [[0, st0], [t2 + .15, h1, .6, 30], [tw1 + .45, h2, .5, 10], [tw1 + 1, h3, .5, 24], [tw2 + .4, [700, by + 8], .5, 10], [tdrop, rest, .55, 24]]); [tw1, tw2].forEach(t => { shakeAt(ti, t - .1, 0, 8); tw(a.hi, { o: 1 }, t - .1, .1); tw(a.hi, { o: 0 }, t + .3, .2); });
+    tw(ti, { r: 5 }, tw2 + .9, .3); tw(ti, { r: -5 }, tw2 + 1.3, .4); tw(ti, { r: 13 }, tdrop, .5); tw(ti, { r: 7 }, tdrop + .55, .15); const nb = note(p, '沒有這一格', 716, 636, CL.bad, { size: 30 }); popIn(nb, tdrop + .6);
+    /* no error message; and the alarm still rings every two seconds, with its line */
+    const tn = last(m('nomsg', .1), te + .6), ol = outline(p, tp, CL.good, 3); [0, 1].forEach(k => { tw(ol, { o: .9 }, tn + k * .6, .15); tw(ol, { o: 0 }, tn + .3 + k * .6, .25); }); popIn(note(p, '沒有錯誤訊息', 712, 306, CL.good, { size: 30 }), tn + .15);
+    const tr = last(m('two', -.2), tn + .9); runTerm(tp, L, [[.05, 0], [t0, 0, 2, cut, 45], [t1 + .1, 0, cut, TYPO_CMD.length, 14], [te + .1, 1], [te + .35, 2], ...[0, 1, 2].map(k => [tr + k * PER, 3 + k])], D); [0, 1, 2].forEach(k => { tw(termBox(tp, 2 + k, L[2 + k], '@2.00 sec'), { o: 1 }, tr + .12 + k * PER, .15); nd.hop(tr + k * PER, 16).face(tr + k * PER, 'happy').face(tr + k * PER + .8, 'smile'); });
+    const tq9 = tr + 2 * PER + .45, ck = timerClock(p, D, { x: 1400, y: LOW, s: 1.4, keys: [[tr - PER, PER]], stop: tq9 }); tw(put(ck, { o: 1 }), { o: .5 }, tq9, .4);   /* the capture was stopped after its third line, and so is the clock */ tw(nd.board.lit[0], { o: 1 }, tr + .2, .2); popIn(note(p, `還是 ${DEF}`, 1010, 416, TINT.dark, { size: 30 }), tr + .4);
+    /* --show-args lists the real names */
+    const ts = last(m('show', -.3), tr + 2 * PER + .4), nc = SH.findIndex(x => x.startsWith('Arguments')), tq = term(p, SH, { x: 940, y: 16, w: 648 }, { rows: SH.length, size: 22, title: '列出參數', o: 1 }), c1 = ts + .3 + typeLen(2, SH[0].length, 80), c2 = c1 + typeLen(0, SH[1].length, 60), ta = last(m('names', -.1), c2 + .1); slideIn(tq, ts, { dy: -70 }); runTerm(tq, SH, [[ts, 0], [ts + .25, 0, 2, SH[0].length, 80], [c1, 1, 0, SH[1].length, 60], [c2, nc], [ta, SH.length]], D); nd.eyes(ts, .7, -.8); const r = SH.findIndex(x => x.includes("'period'")); tw(termBox(tq, r, SH[r], `'${ARG}'`), { o: 1 }, ta + .3, .2); tw(a.hi, { o: 1 }, ta + .4, .2);
+    /* letter by letter: one is missing */
+    const cg = G(p, { x: 1200, y: 326 }), tcmp = last(m('cmp', -.1), ta + .8), W0 = 42, miss = [...ARG].findIndex((c, i) => BADNAME[i] !== c); [[BADNAME.slice(0, miss) + ' ' + BADNAME.slice(miss), CL.bad, 0], [ARG, CL.good, 1]].forEach(([w, col, row]) => [...w].forEach((c, i) => { const e = G(cg, { x: i * (W0 + 6) + (row ? 0 : 0), y: row * (W0 + 8) + 18 }), gap = c === ' ', hot = i === miss; mk('rect', { x: -W0 / 2, y: -W0 / 2, width: W0, height: W0, rx: 7, fill: gap ? 'none' : hot ? CL.good : '#fffdf8', stroke: col, 'stroke-width': 3.5, ...(gap ? { 'stroke-dasharray': '7 6' } : {}) }, e); if (!gap) T(e, c, { y: 11, size: 30, weight: 700, fill: hot ? '#fff' : col, anchor: 'middle', font: MONO }); popIn(e, tcmp + row * .15 + i * .05 + (hot ? .35 : 0), .3); }));
+    nd.live(D); S.typo = { sl, ti, tp, board: nd.board, a };
+  }, { lead: false }],
+
+  ['cond', '條件', (m, D) => {
+    const p = panel(0); plain(p); const K = LIST2[0].cond, IF = LIST2[0], rows = [codeLine('include_demo', `DeclareLaunchArgument('${K}'`), codeLine('include_demo', '要不要啟動 node04_if'), '        ⋮', codeLine('include_demo', "executable='my_node04', name='node04_if'"), codeLine('include_demo', 'condition=IfCondition(start_node)')], cp = codeView(p, rows, { x: 16, y: 16, w: 1568, size: 25, title: FILE2, tint: CODE_TINT }); slideIn(cp, .3, { dy: -120 });
+    /* the entry, and the box in front of it; the robot it is about waits beside it */
+    const tb = last(m('box', .3), 1.5), intro = G(p), il = castList(intro, D, { x: 640, y: 380, w: 640, title: FILE2, rows: [{ exe: IF.exe, pkg: IF.pkg, name: IF.name, chk: false }, { dots: 1 }], size: 38 }), [bx, by] = il.rows[0].box(); setDown(il, .1, { h: 90 }); const wt = named(intro, IF.exe, IF.name, { x: 1240, y: 740, s: .9 }), wa = comeOn(wt, .5, 1180, 300, 12); wt.eyes(wa, -.8, -.1).to(wa + .2, 'shrug', .4).to(wa + 1.3, 'rest', .4).face(wa + .2, 'o').eyes(tb, -1, 0);
+    [3, 4].forEach(r => tw(cp.row(r).bar, { o: 1 }, tb, .2)); tw(cp.box(4, `condition=IfCondition(${K})`), { o: 1 }, tb + .2, .2); const rg = put(mk('circle', { cx: 0, cy: 0, r: 46, fill: 'none', stroke: '#e3a92f', 'stroke-width': 7 }, intro), { x: bx, y: by, o: 0 }); popIn(rg, tb + .3); [1, 2].forEach(k => thump(rg, tb + .3 + k * .9, 1.18, 1)); popIn(note(intro, '勾選框：打勾才開', 640, 690, CL.launch, { size: 34 }), tb + .8); wt.live(D);
+    /* the same list, run twice */
+    const FCMD = cmdOf(C.incNobody), side = (i, raw, on, t) => {
+      const x0 = 16 + i * 792, g = G(p), W = 776, col = on ? CL.good : CL.bad, dx = x0 + 688; mk('rect', { x: x0, y: 286, width: W, height: 488, rx: 16, fill: CL.wallLo, stroke: col, 'stroke-width': 5 }, g); mk('rect', { x: x0 + 3, y: 728, width: W - 6, height: 41, rx: 12, fill: CL.floor }, g); slideIn(g, t, { dy: 90 });
+      const L = [...wrapWords([raw[0]], 54), SKIP, ...started(raw)], tp = term(g, L, { x: x0 + 10, y: 296, w: W - 20 }, { rows: 3, size: 22, title: '終端機', o: 1 }), n0 = L.indexOf(SKIP), s1 = [t + .35, 0, 2, L[0].length, 75], e1 = s1[0] + typeLen(2, L[0].length, 75), e2 = n0 > 1 ? e1 + typeLen(0, L[1].length, 26) : e1, tk = e2 + .25;
+      runTerm(tp, L, [[t, 0], s1, ...(n0 > 1 ? [[e1, 1, 0, L[1].length, 26]] : []), [e2, n0], [e2 + .2, n0 + 1], ...(on ? [[tk + .5, L.length]] : [])], D); mk('rect', { x: dx - 80, y: 476, width: 160, height: 258, rx: 6, fill: '#39424c', stroke: SHOP.steelDk, 'stroke-width': 10 }, g); const rb = named(g, IF.exe, IF.name, { x: dx, y: 730, s: .62 });
+      const l = castList(g, D, { x: x0 + 232, y: 512, w: 410, title: FILE2, rows: [{ exe: IF.exe, pkg: IF.pkg, chk: false }, { dots: 1 }], size: 24 }), w = pill(g, on ? 'true' : 'false', on ? '進場' : '留在後面', { x: x0 + 232, y: 706, bg: col, size: 30 }); let done = tk + .4;
+      if (on) { tickAt(l.rows[0], tk); rb.eyes(tk, -.8, 0); const t9 = rb.walk(tk + .45, x0 + 528, 240); rb.hop(t9, 16).face(t9, 'happy'); done = t9; popIn(w, tk + .3); }
+      else { const bar = G(g, { x: dx, y: 480 }); mk('rect', { x: -75, y: -9, width: 150, height: 18, fill: SHOP.hi }, bar); path(bar, 'M-70 9L-54 -9M-34 9L-18 -9M2 9L18 -9M38 9L54 -9', { stroke: '#39424c', 'stroke-width': 9, 'stroke-linecap': 'butt' }); tw(bar, { y: 612 }, tk, .3, slowIn); tw(bar, { y: 602 }, tk + .3, .1, out); tw(bar, { y: 606 }, tk + .4, .1); rb.eyes(tk, 0, .5).face(tk + .1, 'flat').to(tk + .4, 'tiltL', .3).to(tk + .9, 'tiltR', .35).to(tk + 1.4, 'rest', .3).eyes(tk + 1.4, -.9, 0); popIn(w, tk + .45); }
+      rb.live(D); return { g, tp, l, L, rb, tk, done, n0 };
+    };
+    const t1 = last(m('true', -.25), tb + 1.7); tw(intro, { o: 0 }, t1 - .1, .2); const A = side(0, C.inc, true, t1), t2 = last(m('false', -.25), A.done + .1), Bx = side(1, C.incNobody, false, t2);
+    /* the word on the command line decides */
+    const td = last(m('decide', .1), Bx.tk + .9), word = FCMD.split(' ').at(-1), r = Bx.L.findIndex(l => l.includes(word)), box = termBox(Bx.tp, r, Bx.L[r], word, { stroke: '#ff8a7a' }), b0 = Bx.l.rows[0].box(), rb2 = put(mk('circle', { cx: 0, cy: 0, r: 27, fill: 'none', stroke: '#e3a92f', 'stroke-width': 6 }, Bx.g), { x: b0[0], y: b0[1], o: 0 }); tw(box, { o: 1 }, td, .2); tw(box, { 'a_stroke-width': 7 }, td + .3, .15); tw(box, { 'a_stroke-width': 3 }, td + .5, .3); const ar = arrowTo(Bx.g, [Bx.tp.x + 90, Bx.tp.y + Bx.tp.h - 28], [b0[0] + 8, b0[1] - 34], '#e3a92f', { w: 6 }); tw(ar, { o: 1 }, td + .6, .25); popIn(rb2, td + .8); thump(rb2, td + 1.7, 1.2, 1); S.cond = { A, B: Bx };
+  }, { lead: false }],
+
+  ['include', '名單裡夾名單', (m, D) => {
+    const p = panel(0); lobby(p, { floor: LOW }); const at = s => codeLine('include_demo', s), rows = ['IncludeLaunchDescription(', 'PythonLaunchDescriptionSource(', "'launch', 'talk.launch.py'", 'launch_arguments=', 'condition=IfCondition(with_talk)'].map(at), cp = codeView(p, rows, { x: 16, y: 16, w: 1568, size: 24, title: FILE2, tint: CODE_TINT }), IF = LIST2[0]; slideIn(cp, .5, { dy: -110 });
+    /* the second list is clipped behind the first, and slides out of it */
+    const small = castList(p, D, { x: 262, y: 334, w: 410, title: FILE1, args: [{ name: ARG, val: DEF }], rows: LIST1.map(n => ({ exe: n.exe, pkg: n.pkg })), size: 23, o: 0 }), big = castList(p, D, { x: 250, y: 326, w: 450, title: FILE2, args: [{ name: ARG, val: DEF2 }], rows: [{ exe: IF.exe, pkg: IF.pkg, name: IF.name, chk: true }, { inc: FILE1, chk: false }], size: 24 }); slideIn(big, .1, { dx: -160 });
+    const ti = last(m('inc', -.6), 1.4), ta = last(m('alone', 0), ti + 1.3), tw1 = last(m('with', -.3), ta + 1.7), y9 = 326;
+    /* with a long first sentence: the row that holds another list lights up, and a corner of that list peeks out, twice */
+    if (ti > 3.4) { const pk = Math.max(1.3, ti - 2.7); tw(big.rows[1].hi, { o: 1 }, pk, .25); thump(big, pk, 1.02, 1); tw(small, { o: 1 }, pk + .35, .02); tw(small, { x: 336 }, pk + .37, .4, out); tw(small, { x: 312 }, pk + 1.15, .25); tw(small, { x: 340 }, pk + 1.5, .35, out); }
+    [0, 2].forEach(r => tw(cp.row(r).bar, { o: 1 }, ti, .2)); tw(big.rows[1].hi, { o: 1 }, ti, .2); tw(small, { o: 1 }, ti + .1, .02); tw(small, { x: 280, y: 340 }, ti + .1, .2, out); tw(small, { x: 726, y: y9 }, ti + .35, .55, out); tw(small, { x: 720 }, ti + .9, .15); tw(small, { o: .5 }, ti + 1, .3); popIn(pill(p, 'include', '夾著另一張名單', { x: 250, y: 616, bg: CL.launch, size: 32 }), last(m('inc', 0), ti + .6));
+    /* alone: one node. with_talk:=true: the second box is ticked, its list counts, and three more come on */
+    const xs = [1030, 1190, 1350, 1510], s = .66, num = (i, t) => { const g = G(p, { x: xs[i], y: 494 }); mk('circle', { r: 21, fill: CL.good, stroke: '#fffdf8', 'stroke-width': 4 }, g); T(g, String(i + 1), { y: 9, size: 25, weight: 800, fill: '#fff', anchor: 'middle' }); popIn(g, t, .3); }, on = (rb, t, x) => comeOn(rb, t, x, 760, 14), first = named(p, IF.exe, IF.name, { x: 1690, y: LOW, s }), t9 = on(first, ta - .5, xs[0]); first.face(t9, 'happy'); tw(big.rows[0].hi, { o: 1 }, ta - .5, .2); tw(big.rows[0].hi, { o: 0 }, t9 + .2, .3);
+    const W0 = C.incTalk[0], cut = W0.indexOf('with_talk'), L = [W0, SKIP, ...started(C.incTalk)], tp = term(p, L, { x: 16, y: 16, w: 1010 }, { rows: 6, size: 24, title: '終端機', o: 1 }); tw(cp, { o: 0 }, tw1 - .25, .2); slideIn(tp, tw1 - .2, { dy: -70 }); const e1 = tw1 + .1 + typeLen(2, cut, 95), te = e1 + typeLen(cut, W0.length, 32), tk = te + .1; tw(termBox(tp, 0, W0, W0.slice(cut)), { o: 1 }, te, .15); tickAt(big.rows[1], tk); tw(small, { o: 1 }, tk + .25, .2); thump(small, tk + .25, 1.03, 1);
+    const go = [0, 1, 2].map(i => tk + .5 + i * .28), R = LIST1.map((n, i) => { const rb = named(p, n.exe, n.name || n.exe, { x: 1690, y: LOW, s }), t = on(rb, go[i], xs[i + 1]); rb.there = t; rb.face(t, 'happy'); return rb; }); runTerm(tp, L, [[tw1 - .2, 0], [tw1 + .08, 0, 2, cut, 95], [e1, 0, cut, W0.length, 32], [te + .05, 1], [tk + .3, 2], [tk + .38, 3], ...go.map((t, i) => [t, 4 + i])], D);
+    const t4 = last(m('four', -.1), R[2].there + .15), NL = C.incNodeList, tq = term(p, NL, { x: 1040, y: 16, w: 544 }, { rows: 6, size: 24, title: '另一個終端機', o: 1 }); [0, 1, 2, 3].forEach(i => num(i, t4 + i * .16)); popIn(pill(p, '4 個 node', null, { x: 1270, y: 420, bg: CL.good, size: 40 }), t4 + .7); slideIn(tq, t4 + .3, { dy: -70 }); const [s2, e2] = typing(t4 + .6, 0, NL[0], 60); runTerm(tq, NL, [[t4 + .3, 0], s2, [e2 + .15, 5]], D);
+    /* the value is handed on: from the first list to the second */
+    const tv = last(m('pass', -.1), t4 + 1.4), strip = codeView(p, [at('launch_arguments=')], { x: 16, y: 670, w: 800, size: 27, title: FILE2, tint: CODE_TINT }); slideIn(strip, tv, { dy: 60 }); tw(strip.row(0).bar, { o: 1 }, tv + .3, .2); tw(big.args[0].hi, { o: 1 }, tv + .1, .2); const f = big.args[0].cell(), c0 = small.args[0].cell(), to = [c0[0] + 720 - 262, c0[1] + y9 - 334], go2 = tile(p, DEF2, { size: 28, color: CL.bad, x: f[0], y: f[1] }), land = tv + 1.3; tw(go2, { o: 1 }, tv + .35, .1); carry(go2, D, [[0, f], [tv + .55, to, .75, 60]]); tw(go2, { o: 0 }, land, .1); const v2 = small.args[0].val(land - .06, DEF2); tw(small.args[0].hi, { o: 1 }, land, .2); R[2].hop(land + .3, 16).flash(land + .3); [first, ...R].forEach(rb => rb.live(D));
+    S.include = { small, big, first, R, v2 };
+  }, { lead: false }],
+
+  ['twins', '同名的兩個', (m, D) => {
+    const p = panel(0); lobby(p); const A = G(p), B = G(p, { o: 0 }), v1 = String(LIST2[0].val), xa = [480, 1120];
+    const TA = [[LIST2[0].name, v1], [LIST1[2].exe, DEF2]].map(([nm, v], i) => wearer(A, D, { x: xa[i], y: FLOOR, s: 1, name: `/${nm}`, val: v })), pr = note(A, '同一支程式：my_node04', 800, 150, TINT.dark, { size: 40 }); popIn(pr, .25); TA.forEach((rb, i) => { const ar = arrowTo(A, [800 + (i ? 60 : -60), 190], [xa[i], 300], TINT.dark, { w: 6 }); tw(ar, { o: 1 }, .8 + i * .3, .25); rb.hop(.95 + i * .3, 18).face(.95 + i * .3, 'happy'); });
+    const td = last(m('diff', .1), 1.9); popIn(pill(A, '名字不同', null, { x: 800, y: 520, bg: CL.good, size: 40 }), td); TA.forEach((rb, i) => { const f = put(mk('rect', { x: xa[i] - 134, y: FLOOR - 178, width: 268, height: 44, rx: 10, fill: 'none', stroke: SHOP.hi, 'stroke-width': 7 }, A), { o: 0 }); [0, 1].forEach(k => { tw(f, { o: 1 }, td + .3 + i * .35 + k * .9, .15); tw(f, { o: 0 }, td + .75 + i * .35 + k * .9, .25); }); rb.eyes(td, i ? -.7 : .7, 0).live(D); });
+    /* the trial list: no name= */
+    const tB = last(m('same', -.3), td + 1); tw(A, { o: 0 }, tB, .25); tw(B, { o: 1 }, tB + .05, .25); lobby(B); mk('rect', { x: 0, y: 0, width: 1600, height: 900, fill: '#7a5a4a', 'fill-opacity': .07 }, B); popIn(pill(B, '試一試', '這張名單不是課程的檔案', { x: 330, y: 40, bg: CL.launch, size: 30 }), tB + .2);
+    const rows = CODE.same.filter(l => /Node\(|parameters=/.test(l)), cp = codeView(B, rows, { x: 16, y: 76, w: 770, size: 23, title: FILE_SAME, tint: CODE_TINT }), xs = [420, 1180], R = SAME.map((n, i) => wearer(B, D, { x: xs[i], y: FLOOR, s: .95, name: '/my_node04', val: n.val })), NL = wrapWords(C.twinsList, 54), [s1, e1] = typing(tB + .45, 0, NL[0], 60), tl = term(B, NL, { x: 800, y: 76, w: 784 }, { rows: 6, size: 23, title: '終端機', o: 1 }); R.forEach((rb, i) => rb.hop(tB + .35 + i * .2, 16)); [[0, 1], [2, 3]].forEach((rs, i) => rs.forEach(r => { tw(cp.row(r).bar, { o: 1 }, tB + .35 + i * .5, .15); tw(cp.row(r).bar, { o: 0 }, tB + .9 + i * .5, .3); }));
+    runTerm(tl, NL, [[tB, 0], s1, [e1 + .15, NL.length]], D); NL.forEach((l, i) => { if (l === '/my_node04') tw(termBox(tl, i, l, l, { stroke: '#ff8a7a' }), { o: 1 }, e1 + .35, .2); });
+    /* the same question twice, two answers, in the order they came. A slip carries the question down, the answer back up */
+    const GL = C.twinsGet, ta = last(m('ask', -.1), e1 + .9), tg = term(B, GL, { x: 800, y: 76, w: 784 }, { rows: 5, size: 26, title: '終端機', o: 1 }); tw(tl, { o: 0 }, ta, .15); slideIn(tg, ta, { dy: -30, d: .3 }); const [q1, f1] = typing(ta + .2, 0, GL[0], 48), r1 = last(m('r1', -.1), f1 + .85), q20 = r1 + .55, [q2, f2] = typing(q20, 2, GL[2], 90), r2 = last(m('r2', -.1), f2 + .7), Rt = [r1, r2]; runTerm(tg, GL, [[ta, 0], q1, [f1, 1], [r1 + .5, 2], [last(q20, r1 + .52), ...q2.slice(1)], [f2, 3], [r2 + .5, 4]], D);
+    const mid = [800, 440], tq = (t0, t1, i, v) => { const from = [1100, 250], to = [xs[i] + (i ? -60 : 60), 540], e = tile(B, 'period？', { size: 30, color: CL.launch, x: from[0], y: from[1] }); tw(e, { o: 1 }, t0, .12); carry(e, D, [[0, from], [t0 + .05, mid, .4, 0], [t1 - .32, to, .3, 30]]); tw(e, { o: 0 }, t1 - .02, .08); const b = tile(B, v, { size: 34, color: TINT.dark, x: to[0], y: to[1] }); tw(b, { o: 1 }, t1 + .08, .1); carry(b, D, [[0, to], [t1 + .14, [1180, 250], .36, 60]]); tw(b, { o: 0 }, t1 + .5, .08); };
+    GETS.forEach((v, k) => { const i = SAME.findIndex(n => n.val === v), rb = R[i], t = Rt[k]; tq(k ? f2 : f1, t, i, v); tw(tg.bar(1 + 2 * k), { o: 1 }, t + .55, .2); rb.to(t, i ? 'pressL' : 'pressR', .25).to(t + 1, 'wear', .35).face(t, 'happy').hop(t, 16); const sy = robotSay(B, v, { x: xs[i] + (i ? 230 : -230), y: 400, to: [xs[i] + (i ? 100 : -100), 470], size: 48, o: 0 }); popIn(sy, t + .05); });
+    const t9 = last(m('who', 0), r2 + 1); popIn(pill(B, '是誰在回答？', null, { x: 800, y: 420, bg: CL.bad, size: 40 }), t9); R.forEach((rb, i) => { rb.eyes(t9, i ? -1 : 1, 0).face(t9 + .2, 'o').to(t9 + .2, 'shrug', .4).to(t9 + 1.6, 'wear', .4).live(D); }); S.twins = { tg, R };
+  }, { lead: false }],
+
+  ['install', '名單要先收進倉庫', (m, D) => {
+    const p = panel(0), W = depot(p, D, { bench: [40, 440], mach: [545, 290], shelf: [1060, 500] }), EL = wrapWords(C.notFound, 104), [tx, ty] = W.table, [sx, sy] = W.slot;
+    /* a new list, just written; launch does not find it */
+    put(W.fresh, { y: ty }); setDown(W.fresh, .25, { h: 130 }); const top = term(p, EL, { x: 16, y: 10, w: 1568 }, { rows: EL.length, size: 24, title: '終端機', o: 1 }), t0 = last(.9, m('nf', -1.1)), [s0, e0] = typing(t0, 0, EL[0], 55), te = last(m('nf', .4), e0 + .15); slideIn(top, .3, { dy: -90 }); runTerm(top, EL, [[0, 0], s0, [e0, 1], [te, EL.length]], D); EL.slice(1).forEach((l, i) => { put(top.bar(i + 1), { c_fill: '#e0503f' }); tw(top.bar(i + 1), { o: 1 }, te, .2); });
+    const hp = robot(W.w, 'helper', { x: 935, y: W.F, s: .8 }); plate(hp, 'ros2 launch'); hp.eyes(e0, .9, -.3).face(te, 'o');
+    /* it searches the warehouse shelf by shelf, and shrugs */
+    const tl = last(m('wh', -.5), te + .8), look = [0, 1, 2].map(k => tl + .35 + k * .62), hole = put(mk('rect', { x: sx - 30, y: sy - 74, width: 60, height: 74, rx: 6, fill: 'none', stroke: CL.bad, 'stroke-width': 4, 'stroke-dasharray': '9 7' }, W.w), { o: 0 }), miss = shopText(W.w, `${NEWFILE}？`, { x: sx + 38, y: sy - 22, size: 24, weight: 700, fill: CL.bad, o: 0 }); hp.walk(tl - .1, 970, 260); hp.to(look[0], 'pressR', .3).to(look[1], { ...ROBOT_POSE.reachR, R: [100, 112] }, .3).to(look[2], 'reachR', .3);
+    look.forEach((t, k) => { hp.eyes(t, .9, [-.8, -.1, .5][k], .2); const f = put(mk('rect', { x: W.sh.x + 24, y: W.lv[k] - 82, width: W.sh.w - 48, height: 78, rx: 10, fill: 'none', stroke: SHOP.hi, 'stroke-width': 6 }, W.w), { o: 0 }); tw(f, { o: 1 }, t, .12); tw(f, { o: 0 }, t + .5, .2); }); const tS0 = look[2] + .5; [hole, miss].forEach(e => tw(e, { o: 1 }, tS0, .2)); hp.to(tS0 + .25, 'shrug', .35).face(tS0 + .25, 'flat').to(tS0 + 1.5, 'rest', .4);
+    const sayN = note(p, '倉庫裡沒有這一張', 1330, 690, CL.bad, { size: 26 }); popIn(sayN, tS0 + .35); const here = pill(p, '還在工作桌上', null, { x: tx, y: 346, bg: '#fffdf8', ink: ROOMS.ink, line: CL.launch, size: 30, point: 14 }); popIn(here, tS0 + .8); tw(W.fresh, { y: ty - 14 }, tS0 + .8, .14, out); tw(W.fresh, { y: ty }, tS0 + .94, .16, slowIn);
+    /* setup.py: the launch folder goes in too */
+    const S_ROWS = ['data_files=[', 'resource_index/packages', "['package.xml']", "'launch'), glob('launch/*.launch.py')"].map(q => codeLine('setup', q)).concat(codeLine('setup', 'data_files=[').match(/^ */)[0] + '],'), tS = last(m('setup', -.2), tS0 + 1.6), cp = codeView(p, S_ROWS, { x: 16, y: 10, w: 1160, size: 23, title: 'setup.py', tint: CODE_TINT }); tw(top, { o: 0 }, tS, .2); slideIn(cp, tS + .05, { dy: -60 }); tw(cp.row(3).bar, { o: 1 }, tS + .7, .2); const gb = cp.box(3, "glob('launch/*.launch.py')"); tw(gb, { o: 1 }, tS + 1, .2); tw(gb, { 'a_stroke-width': 7 }, tS + 1.8, .15); tw(gb, { 'a_stroke-width': 3 }, tS + 2, .3); gone(sayN, tS); hp.face(tS, 'smile').eyes(tS, -.7, -.7); const ln = note(p, 'launch 資料夾也要收進去', 1380, 130, CL.launch, { size: 28 }); popIn(ln, tS + 1.1);
+    /* colcon build: a copy goes through the machine, onto the shelf */
+    const tB = last(m('build', -.15), tS + 1.8), BL = [C.build[0], SKIP, C.build.find(l => l.startsWith(`Finished <<< ${PKG_L}`))], tq = term(p, BL, { x: 16, y: 10, w: 1160 }, { rows: 3, size: 25, title: '終端機', o: 1 }), [s2, e2] = typing(tB + .1, 0, BL[0], 70), tG = e2 + .1, tI = last(m('in', .1), tG + 1), land = tI + .62; tw(cp, { o: 0 }, tB, .15); gone(ln, tB); gone(here, tB); slideIn(tq, tB, { dy: -40, d: .3 }); runTerm(tq, BL, [[tB, 0], s2, [e2, 1], [tG + .3, 2], [land + .15, 3]], D);
+    const H = W.machine.hopper, copy = DOC(W.w, null, { x: tx, y: ty, s: 1.35, o: 0 }); tw(copy, { o: 1 }, tG, .05); carry(copy, D, [[0, [tx, ty]], [tG + .05, [H[0], H[1] + 6], .5, 70], [tG + .56, [H[0], H[1] + 74], .22]]); tw(copy, { s: .8 }, tG + .5, .25); tw(copy, { o: 0 }, tG + .68, .08); clockRun(t => { const on = t >= tG + .6 && t < tI + .5; W.machine.run(Math.max(0, Math.min(t, tI + .5) - tG - .6) * .75, on ? 1 : 0); put(W.machine, { y: on ? Math.round(3 * Math.sin(t * 46)) : 0 }); }, D, { tail: true });
+    hp.eyes(tG, -.9, -.3); const doc = DOC(W.w, NEWFILE, { x: sx, y: sy, o: 0 }), nmT = doc.lastChild; put(nmT, { o: 0 }); carry(doc, D, [[0, [W.machine.chute[0], W.machine.chute[1] + 30]], [tI + .08, [sx, sy], .54, 215]]); tw(doc, { o: 1 }, tI, .08); tw(nmT, { o: 1 }, land, .2); hp.eyes(tI + .1, .9, -.2); [hole, miss].forEach(e => tw(e, { o: 0 }, land - .15, .12)); const f9 = put(mk('rect', { x: W.sh.x + 24, y: W.lv[2] - 82, width: W.sh.w - 48, height: 78, rx: 10, fill: 'none', stroke: CL.good, 'stroke-width': 6 }, W.w), { o: 0 }); tw(f9, { o: 1 }, land, .12); tw(f9, { o: 0 }, land + .6, .3);
+    /* the same command again: found */
+    const tO = last(m('ok', -.4), land + .75), OL = [C.found[0], SKIP, ...started(C.found)], tf = term(p, OL, { x: 16, y: 10, w: 1160 }, { rows: 5, size: 23, title: '終端機', o: 1 }), [s3, e3] = typing(tO + .08, 0, OL[0], 85); tw(tq, { o: 0 }, tO, .1); slideIn(tf, tO, { dy: -40, d: .3 }); runTerm(tf, OL, [[tO, 0], s3, [e3, 1], [e3 + .35, 2], ...[0, 1, 2].map(i => [e3 + .42 + i * .14, 3 + i])], D); const hl = handList(W.w, { o: 0 }); holdList(hp, hl, D); tw(hl, { o: 1 }, e3 + .15, .15); hp.to(e3 - .1, 'raiseL', .3).face(e3 + .3, 'happy').hop(e3 + .4, 14).live(D); popIn(tickMark(p, sx + 400, sy - 90, 24), e3 + .1);
+    const nn = G(p); mk('rect', { x: 1196, y: 16, width: 388, height: 108, rx: 12, fill: '#fffdf8', stroke: CL.greyDk, 'stroke-width': 3 }, nn); T(nn, '用 --symlink-install 建的：', { x: 1214, y: 58, size: 25, weight: 700, fill: ROOMS.ink }); T(nn, '收過的名單，改內容不用再 build', { x: 1214, y: 98, size: 24, weight: 500, fill: ROOMS.dim }); slideIn(nn, e3 + .6, { dx: 80 }); S.install = { W, doc, hole, fresh: W.fresh, hp, hl };
+  }, { lead: false }],
+
+  ['wrong', '執行檔打錯', (m, D) => {
+    const p = panel(0); lobby(p, { floor: LOW }); const A = G(p), B = G(p), keep = G(p), y = 610;
+    /* the first start: talker is on; at the second entry the shelf is empty, and launch ends */
+    const E = wrapWords(C.wrong, 74), kE = E.findIndex(l => l.startsWith('[ERROR]')), L = [E[0], SKIP, ...E.slice(kE)], tp = term(A, L, { x: 16, y: 16, w: 1030 }, { rows: L.length, size: 23, title: '終端機', o: 1 }), [s0, tT] = typing(.5, 0, L[0], 45); slideIn(tp, .05, { dy: -80 });
+    const l = castList(A, D, { x: 290, y: 330, w: 500, title: FILE1, rows: LIST1.map((n, i) => ({ exe: i === 1 ? BAD : n.exe, pkg: n.pkg, name: n.name, bad: i === 1 })), size: 27 }); slideIn(l, .15, { dx: -140 }); door(A, { x: 720, y: LOW, s: .86 }); const hp = robot(keep, 'helper', { x: 640, y: LOW, s: .78 }); plate(hp, 'ros2 launch');
+    const go1 = tT + .1; tw(l.rows[0].hi, { o: 1 }, go1, .15); tw(l.rows[0].hi, { o: 0 }, go1 + .75, .2); const old = named(keep, 'talker', LIST1[0].name, { x: 720, y: LOW, s: .78 }), a1 = comeOn(old, go1 + .15, 990, 460, 12); hp.eyes(go1, -.8, -.1).eyes(go1 + .5, .8, 0);
+    const go2 = a1 + .15, tE = last(m('err', -.1), go2 + .75); tw(l.rows[1].hi, { o: 1 }, go2, .15); hp.eyes(go2, -.8, 0).to(go2 + .15, 'reachR', .35).eyes(go2 + .35, .9, .2).hop(tE, 14).face(tE, 'o').to(tE + .1, 'shrug', .3); const qm = pill(A, '?', null, { x: 762, y: 470, bg: CL.bad, size: 46 }); popIn(qm, go2 + .45);
+    runTerm(tp, L, [[.05, 0], s0, [tT, 1], [tE - .1, 2], [tE, L.length]], D); L.slice(2).forEach((_, i) => { put(tp.bar(i + 2), { c_fill: '#e0503f' }); tw(tp.bar(i + 2), { o: 1 }, tE - .03, .03); }); gone(qm, tE + 1.6); [[BAD, '找不到'], ['my_node04', '沒輪到']].forEach(([e, w], i) => { const g = ghost(A, [e, w], { x: 1250 + i * 220, y: LOW, s: .8, color: i ? CL.greyDk : CL.bad }); popIn(g, tE + .35 + i * .35); });
+    /* the helper goes; talker sends on, into nothing */
+    const tG = last(m('end', -.05), tE + 1), off = (hp.to(tG, 'rest', .3), hp.walk(tG + .1, 720, 300)); tw(hp, { o: 0 }, off - .1, .3); popIn(note(A, 'launch 結束了', 720, 330, CL.greyDk, { size: 28 }), off + .1); const tS = last(m('stay', .1), off + .5), on1 = note(A, '它還在台上', 990, 446, CL.bad, { size: 28 }); popIn(on1, tS); old.hop(tS, 14);
+    const EC = C.wrongEcho.slice(0, 2), te = term(A, EC, { x: 1060, y: 16, w: 524 }, { rows: 4, size: 24, title: '另一個終端機', o: 1 }), tQ = last(m('send', -1.2), tS + .8), [s1, e1] = typing(tQ + .15, 0, EC[0], 42), t9 = last(m('send', .3), e1 + .25), tB = last(m('again', -.2), t9 + .9); slideIn(te, tQ, { dy: -70 }); runTerm(te, EC, [[tQ, 0], s1, [e1, 1], [t9, 2]], D); tw(te.bar(1), { o: 1 }, t9 + .05, .2); const sn = note(A, '還在送訊息！', 1300, 380, CL.bad, { size: 34 }); popIn(sn, t9 + .1);
+    const lost = [0, 1, 2, 3].map(() => roomsSlip(keep, { s: .6, o: 0 })), s9 = a1 + .2; clockRun(t => lost.forEach((e, k) => { const u = (t - s9 - k * .45) / 1.8, v = u % 1; if (u < 0 || t > tB - .1) return put(e, { o: 0, x: 1060, y: 560, r: 0 }); put(e, { o: Math.round(Math.min(1, v * 7, (1 - v) * 3) * 20) / 20, x: Math.round(1060 + 480 * v), y: Math.round(430 + 130 * (1 - v) ** 4 - 16 * Math.sin(v * 7)), r: Math.round(14 * v) }); }), D, { tail: true }); for (let t = s9; t < tB - .3; t += .45) old.flash(t - .1);
+    /* corrected and started again: the old talker is still there, in its own marked-off corner */
+    const fix = T(l.rows[1].g, LIST1[1].exe, { x: 0, y: 0, size: 27, weight: 700, fill: CL.good, font: MONO }), ex = st(l.rows[1].exeT); l.rows[1].g.insertBefore(fix, l.rows[1].exeT); put(fix, { x: ex.x, y: ex.y, o: 0 }); tw(l.rows[1].exeT, { o: 0 }, tB, .15); tw(fix, { o: 1 }, tB + .12, .15); tw(A, { o: 0 }, tB + .55, .25); const xs = [170, 500, 980, 1390], zone = G(B, { o: 0 }); mk('rect', { x: 34, y: 470, width: 272, height: 292, rx: 18, fill: '#f7d9d2', 'fill-opacity': .75, stroke: CL.bad, 'stroke-width': 5, 'stroke-dasharray': '16 10' }, zone);
+    gone(on1, tB + .1, .2); const a2 = old.walk(tB + .3, xs[0], 1500); tw(zone, { o: 1 }, a2, .25); popIn(pill(B, '上次留下的', null, { x: xs[0], y: 440, bg: CL.bad, size: 28 }), a2 + .05); const nw = LIST1.map((n, i) => named(B, n.exe, n.name || n.exe, { x: 1690, y: LOW, s: .78 })), a3 = nw.map((rb, i) => comeOn(rb, tB + .75 + i * .16, xs[i + 1], 1500, 12)); popIn(pill(B, '這次開的', null, { x: xs[1], y: 440, bg: CL.good, size: 28 }), a3[0]); old.flash(a2);
+    /* two talkers send at once; then the node list; then the leftover one is closed: one stretch of the capture, 1 message every 0.1 s, drawn out */
+    const hs = AGAIN.map((x, i) => [i, +(x.match(/I heard: \[hello world (\d+)/) || [])[1]]).filter(q => q[1] > 0), iOld = hs.filter(([i, n], k) => k && n > hs[k - 1][1] + 20).at(-1)[0], t2 = last(m('two', -.2), last(...a3) + .1), tC = last(m('check', -.2), t2 + 1.8), NL = wrapWords(C.againList, 44), [sL, eL] = typing(tC + .2, 0, NL[0], 55), tK = last(m('kill', -.35), eL + 1.2), [sK, tD] = typing(tK + .15, 0, C.pkill[0], 48);
+    const NM = 9, k1 = backBy(AGAIN, iOld + 1, NM), dt = (tD - t2) / NM, kEnd = iOld + 1 + 2 * 14, Q = chat(AGAIN, k1, kEnd, t2, dt), AL = [AGAIN[0], SKIP, ...AGAIN.slice(k1, kEnd)], isOld = i => Q.msgs.some(q => q.other && q.i === i - 2 + k1);
+    const tm = term(B, AL, { x: 16, y: 16, w: 926 }, { rows: 8, size: 23, title: '改好，再開一次', o: 1 }), [sA, eA] = typing(tB + .75, 0, AL[0], 90); slideIn(tm, tB + .6, { dy: -80 }); tinted(tm, AL, [[eA + .3, 2], ...Q.keys.map(([t, n]) => [t, n - k1 + 2])], D, { mark: (x, i) => x.includes('I heard') ? { str: x.match(/hello world \d+/)[0], color: isOld(i) ? '#ff8a7a' : '#8fdc98' } : null }); { const ov = put(mk('rect', { x: tm.x + 4, y: tm.y + 40, width: tm.w - 8, height: tm.lineH, fill: SCREENS.term }, tm), { o: 0 }), tt = shopText(tm, '', { x: tm.x + 14, y: tm.y + 44 + tm.lineH * .7, size: tm.size, fill: '#ece6da' }); clockRun(t => { const s = t < eA + .3 && t >= sA[0] ? AL[0].slice(0, Math.min(AL[0].length, 2 + Math.floor((t - sA[0]) * 90))) : ''; if (tt.textContent !== s) tt.textContent = s; }, D, { tail: true }); ov.remove(); }
+    const P = put(pipe(B, { a: [xs[1] + 82, y], b: [xs[2] - 82, y] }), { o: 0 }); tw(P, { o: 1 }, last(a3[0], a3[1]) - .1, .2); const hear = [xs[2] - 96, 560], from = [xs[0] + 84, 560]; slipsOf(P.inside, D, Q.msgs.filter(q => !q.other).map(q => ({ ...q, line: CL.good, from: [xs[1] + 100, y], to: [xs[2] - 100, y] }))); const arc = path(B, `M${from[0]} ${from[1]}Q${(from[0] + hear[0]) / 2} 186 ${hear[0]} ${hear[1]}`, { stroke: CL.bad, 'stroke-width': 7, 'stroke-dasharray': '4 14' }); put(arc, { o: 0 }); tw(arc, { o: 1 }, t2 - .1, .2); slipsOf(B, D, Q.msgs.filter(q => q.other).map(q => ({ ...q, t0: last(q.t0, t2 - .1), line: CL.bad, from, to: hear, h: 187 })));
+    Q.msgs.forEach(q => { if (q.t0 > D + 6) return; (q.other ? old : nw[0]).flash(q.t0 - .1); }); const mix = note(B, '兩邊的號碼混在一起', xs[2], 446, ROBOT.listener.dark, { size: 28 }); popIn(mix, Math.max(t2 + 1, ...Q.msgs.filter(q => q.other).slice(0, 1).map(q => q.t1 + .2))); nw[1].face(t2 + .5, 'o').eyes(t2 + .4, -.8, -.3); rateBadge(B, [[t2, null, .1 / dt]]);
+    const tl = term(B, NL, { x: 954, y: 16, w: 634 }, { rows: 8, size: 23, title: '另一個終端機', o: 1 }), gl = G(B); gl.appendChild(tl); slideIn(gl, tC, { dy: -70 }); runTerm(tl, NL, [[tC, 0], sL, [eL + .12, NL.length]], D); NL.forEach((x, r) => { if (x === '/talk01') { const e = termBox(tl, r, x, x, { stroke: '#ff8a7a' }); tw(e, { o: 1 }, eL + .3, .15); tw(e, { 'a_stroke-width': 7 }, eL + .5, .12); tw(e, { 'a_stroke-width': 3 }, eL + .65, .25); } }); [old, nw[0]].forEach(rb => { rb.hop(eL + .35, 14); tw(rb.plate, { s: 1.2 }, eL + .35, .15); tw(rb.plate, { s: 1 }, eL + .6, .3); });
+    const KL = [C.pkill[0], C.afterList[0], ...C.afterList.slice(1)], tk2 = term(B, KL, { x: 954, y: 16, w: 634 }, { rows: 8, size: 23, title: '另一個終端機', o: 1 }), [sM, eM] = typing(tD + .25, 1, KL[1], 80); fadeIn(tk2, tK, .15); tw(gl, { o: 0 }, tK, .15); runTerm(tk2, KL, [[tK, 0], sK, [tD, 1], sM, [eM + .1, KL.length]], D); tw(termBox(tk2, 0, KL[0], '-o'), { o: 1 }, tD - .3, .2); popIn(pill(B, '-o：只關最早開的那一個', null, { x: 1290, y: 386, bg: '#fffdf8', ink: ROOMS.ink, line: '#c4951c', size: 28 }), tD - .2); tw(termBox(tk2, KL.lastIndexOf('/talk01'), '/talk01', '/talk01', { stroke: '#8fdc98' }), { o: 1 }, eM + .25, .2);
+    old.face(tD, 'o').sleep(tD + .15).live(D); put(old, { o: 0 }); tw(old, { o: .3 }, tD + .35, .35); tw(zone, { o: .45 }, tD + .35, .35); tw(arc, { o: 0 }, tD + .05, .2); popIn(cross(B, xs[0] + 84, 520, 28), tD + .2); gone(mix, tD + .1); const calm = Q.keys.find(([t, n]) => n > iOld + 5)[0]; popIn(note(B, '號碼照順序了', xs[2], 446, CL.good, { size: 28 }), last(tD + .6, calm)); nw[1].face(tD + .7, 'happy').eyes(tD + .5, -.6, 0); nw.forEach(rb => rb.live(D)); hp.live(D);
+    S.wrong = { old, nw, Q, tD, zone, hp, iOld, k1, AL };
+  }, { lead: false }],
+
+  ['q2', '小測驗', (m, D) => {
+    const p = panel(0), W = depot(p, D, { bench: [10, 380], shelf: [424, 436] }), L = [`$ ${cmdOf(C.notFound)}`], tp = term(p, L, { x: 14, y: 12, w: 836 }, { rows: 2, size: 24, title: '終端機', o: 1 }), ty = W.table[1], tg = last(m('go', -.3), m('nob', .8)), [s0, e0] = typing(tg + .3, 0, L[0], 34); setDown(put(W.fresh, { y: ty }), m('qz', .2), { h: 130 });
+    popIn(note(p, '還沒 build', 200, 350, CL.launch, { size: 28 }), m('nob', .1)); slideIn(tp, tg, { dy: -90 }); runTerm(tp, L, [[tg, 0], s0, [e0, 1]], D); const q = pill(p, '?', null, { x: 640, y: 596, bg: ROOMS.ink, size: 54 }), tq = last(m('then', .1), e0 + .1); popIn(q, tq); [1, 2].forEach(k => thump(q, tq + k * .7, 1.12, 1));
+    const ANS = wrapWords(C.notFound.slice(1), 58), ta = term(p, [L[0], ...ANS], { x: 14, y: 12, w: 836 }, { rows: ANS.length + 1, size: 23, title: '終端機' }); ta.show(ANS.length + 1); ANS.forEach((_, i) => put(ta.bar(i + 1), { c_fill: '#e0503f', o: 1 })); S.q2 = { q, ta, W };
+  }, { lead: false, ask: done => quiz(Q_CARD, [Q2], done, bi('小測驗', 'Quick check')) }],
+
+  ['when', '用哪一個', (m, D) => {
+    const p = panel(0); plain(p); const card = (x, y, w, h, col, t, floor = true) => { const g = G(p); mk('rect', { x, y, width: w, height: h, rx: 18, fill: '#fffdf8', stroke: col, 'stroke-width': 6 }, g); if (floor) mk('rect', { x: x + 6, y: y + h - 52, width: w - 12, height: 46, rx: 12, fill: CL.floor }, g); slideIn(g, t, { dy: 70 }); return g; };
+    const h0 = pill(p, 'ros2 run', '還是 ros2 launch？', { x: 800, y: 380, bg: CL.launch, size: 60 }), t1 = last(m('one', -.25), 1.4), t2 = last(m('team', -.25), t1 + 1.6), t3 = last(m('sim', -.25), t2 + 1.8), t4 = last(m('many', 0), t3 + .9); popIn(h0, .1); thump(h0, 1.1, 1.05, 1); gone(h0, t1 - .1, .2);
+    const a = card(24, 20, 560, 372, CL.greyDk, t1), b = card(608, 20, 968, 372, CL.launch, t2); popIn(pill(a, 'ros2 run', '只試一個', { x: 304, y: 60, bg: '#6c737b', size: 34 }), t1 + .25); popIn(pill(b, 'ros2 launch', '整組一起開', { x: 1092, y: 60, bg: CL.launch, size: 34 }), t2 + .25);
+    const h1 = robot(a, 'helper', { x: 110, y: 372, s: .7 }); plate(h1, 'ros2 run'); const b1 = comeOn(h1, t1 + .3, 190, 200, 8); h1.eyes(b1, .9, 0).to(b1, 'pointR', .3).to(b1 + 1, 'rest', .4).live(D); const k1 = named(a, 'talker', EXE1, { x: 110, y: 372, s: .7 }), c1 = comeOn(k1, t1 + .75, 430, 380, 16); k1.face(c1, 'happy').to(c1 + .1, 'wave', .3).to(c1 + 1.1, 'rest', .4).live(D);
+    const h2 = robot(b, 'helper', { x: 690, y: 372, s: .7, pose: 'holdR' }); plate(h2, 'ros2 launch'); const b2 = comeOn(h2, t2 + .3, 745, 200, 0); h2.eyes(b2, .9, 0).hop(b2 + .3, 10).live(D); const hl = handList(b, { s: .9, o: 0 }); holdList(h2, hl, D, 'R'); tw(hl, { o: 1 }, t2 + .32, .15); LIST1.forEach((n, i) => { const rb = named(b, n.exe, n.name || n.exe, { x: 700, y: 372, s: .7 }), t9 = comeOn(rb, t2 + .7 + i * .3, [1440, 1230, 1020][i], 620, 14); rb.face(t9, 'happy').live(D); });
+    /* week 12, a preview: the names are the capture's; the picture is a sketch */
+    const c = card(24, 412, 1552, 356, '#a87820', t3, false); popIn(pill(c, '第十二週：模擬', '預告', { x: 214, y: 452, bg: '#a87820', size: 32 }), t3 + .25); const V = [`$ ${cmdOf(C.avoid)}`], [s0, e0] = typing(t3 + .35, 0, V[0], 45), tp = term(c, V, { x: 48, y: 492, w: 690 }, { rows: 1, size: 26, title: '終端機', o: 1 }); runTerm(tp, V, [[t3, 0], s0, [e0, 1]], D);
+    const tw0 = last(t4, e0 + .1); W12.forEach((n, i) => { const e = pill(c, n, null, { x: 0, y: 0, bg: '#eef3f8', ink: CL.clip, line: CL.clipLt, size: 24, font: MONO }), w = [0, 1, 2].map(k => Math.max(screensWidth(W12[k], 24), screensWidth(W12[k + 3], 24)) + 44), col = i % 3; put(e, { x: 48 + w.slice(0, col).reduce((q, v) => q + v + 4, 0) + e.w / 2, y: 632 + Math.floor(i / 3) * 58 }); popIn(e, tw0 + i * .22, .3); });
+    const fx0 = 1130, fl = G(c); mk('rect', { x: fx0, y: 446, width: 420, height: 288, rx: 12, fill: '#efe6d4', stroke: '#c9b48c', 'stroke-width': 4 }, fl); T(fl, '示意圖', { x: fx0 + 16, y: 480, size: 24, weight: 700, fill: ROOMS.dim }); [[1480, 650], [1240, 560]].forEach(([x, yy]) => mk('rect', { x: x - 28, y: yy - 28, width: 56, height: 56, rx: 6, fill: '#8d877d' }, fl)); const way = path(fl, 'M1165 690C1260 700 1340 665 1360 605S1420 500 1515 500', { stroke: '#a87820', 'stroke-width': 5, 'stroke-dasharray': '4 13' }), car = G(fl, { x: 1300, y: 640 }); mk('rect', { x: -28, y: -22, width: 56, height: 44, rx: 12, fill: '#3d4249' }, car); mk('circle', { cx: -4, cy: 0, r: 13, fill: '#d9a441' }, car); [-1, 1].forEach(k => mk('rect', { x: -14, y: k * 27 - 6, width: 28, height: 12, rx: 4, fill: '#22262b' }, car)); const len = way.getTotalLength(), end = Math.max(D, tw0 + 2); clockRun(t => { const u = ease2(clamp01((t - t3 - .5) / (end - t3 - .5))) * .9 + .04, q = way.getPointAtLength(len * u), r = way.getPointAtLength(len * (u + .01)); put(car, { x: Math.round(q.x * 2) / 2, y: Math.round(q.y * 2) / 2, r: Math.round(Math.atan2(r.y - q.y, r.x - q.x) * 57.3 * 2) / 2 }); }, D, { tail: true });
+    popIn(note(c, '一個 launch 檔，六個程式', 860, 452, CL.good, { size: 28 }), tw0 + 6 * .22 + .15); S.when = { car };
+  }, { lead: false }],
+
+  ['wrap', '整理', (m, D) => {
+    const p = panel(0); plain(p); const cells = [[24, 26], [812, 26], [24, 402], [812, 402]], CW = 764, CH = 360, ks = ['w1', 'w2', 'w3', 'w4'];
+    const gs = cells.map(([x, y], i) => { const g = G(p); mk('rect', { x, y, width: CW, height: CH, rx: 18, fill: '#fffdf8', stroke: '#e0d8c6', 'stroke-width': 3 }, g); slideIn(g, m(ks[i], -.15), { dy: 50 }); return g; }), head = pill(p, 'launch', '一個指令，全部開好', { x: 800, y: 400, bg: CL.launch, size: 60 }); popIn(head, .1); gone(head, m('w1', -.35), .25);
+    { const [x, y] = cells[0], g = gs[0], h = robot(g, 'helper', { x: x + 100, y: y + CH - 12, s: .62, pose: 'holdR' }); plate(h, 'ros2 launch'); holdList(h, handList(g, { s: .85 }), D, 'R'); const t = last(m('w1b', -.1), m('w1', 1)); h.hop(t, 10).eyes(t, .9, 0).live(D); [2, 1, 0].forEach(i => { const rb = named(g, LIST1[i].exe, LIST1[i].exe, { x: x + 170, y: y + CH - 12, s: .62 }), t9 = comeOn(rb, t + .1 + i * .28, x + [672, 510, 348][i], 520, 12); rb.face(t9, 'happy').live(D); }); }
+    { const [x, y] = cells[1], l = castList(gs[1], D, { x: x + CW / 2, y: y + 100, w: 610, title: FILE1, rows: LIST_FULL, size: 23 }); l.rows.forEach((r, i) => { const t = m('w2', .7) + i * .6; tw(r.hi, { o: 1 }, t, .15); tw(r.hi, { o: 0 }, t + .5, .3); thump(put(r.badge, { s: 1 }), t + .05, 1.2, 1); }); }
+    { const [x, y] = cells[2], g = gs[2], l = castList(g, D, { x: x + 210, y: y + 106, w: 340, title: FILE1, args: [{ name: ARG, val: HALF, ink: true }], rows: [{ dots: 1 }], size: 27 }), b = settingsBoard(g, D, { x: x + 590, y: y + 116, w: 290, size: 28, title: '/my_node04', rows: [{ name: ARG, val: '', wide: HALF }] }), t = m('w3', .8), [ax, ay] = l.args[0].edge(), [bx, by] = b.edge(0, -1), ar = arrowTo(g, [ax + 14, ay], [bx - 14, by], CL.bad, { w: 7 }), go = tile(g, HALF, { size: 28, color: CL.bad, x: l.args[0].cell()[0], y: l.args[0].cell()[1] }); tw(ar, { o: 1 }, t + .1, .2); tw(go, { o: 1 }, t, .1); carry(go, D, [[0, l.args[0].cell()], [t + .1, b.cell(0), .6, 40]]); tw(go, { o: 0 }, t + .7, .08); b.val(0, t + .62, HALF); popIn(note(g, '抄給 node', x + 590, y + 246, CL.bad, { size: 26 }), t + .8);
+      const te = last(m('w3b', 0), t + 1.2), e = pill(g, BADARG, null, { x: x + 210, y: y + 312, bg: '#fffdf8', ink: CL.bad, line: CL.bad, size: 28, font: MONO }); popIn(e, te); shakeAt(e, te + .5, x + 210, 8); popIn(note(g, '打錯也沒有訊息', x + 545, y + 312, CL.greyDk, { size: 28 }), te + .7); }
+    { const [x, y] = cells[3], L = [...wrapWords(C.notFound, 52).slice(0, 3), SKIP], g = gs[3], BL = [C.build[0]], t = m('w4', .1), tq = term(g, L, { x: x + 24, y: y + 78, w: CW - 48 }, { rows: L.length, size: 22, title: '沒 build 就執行', o: 1 }), tp = term(g, BL, { x: x + 24, y: y + 268, w: CW - 48 }, { rows: 1, size: 26, title: '先 build', o: 1 }), [s0, e0] = typing(t, 0, L[0], 60), t2 = last(m('w4b', -.1), e0 + .6), [s1, e1] = typing(t2, 0, BL[0], 45); runTerm(tq, L, [[0, 0], s0, [e0, 1], [e0 + .1, L.length]], D, { until: t2 }); [1, 2].forEach(r => { put(tq.bar(r), { c_fill: '#e0503f' }); tw(tq.bar(r), { o: 1 }, e0 + .1, .2); }); runTerm(tp, BL, [[t2 - .1, 0], s1, [e1, 1]], D); }
+    const words = [['launch 檔＝一張名單，一個指令開好', CL.launch], ['名字、參數，都寫在名單上', TINT.dark], ['launch 參數要抄給 node', CL.bad], ['新的 launch 檔：先 build', SHOP.steelDk]]; ks.forEach((k, i) => { const [x, y] = cells[i]; popIn(stepTag(p, i + 1, words[i][0], { x: x + 48, y: y + 46, color: words[i][1], size: 28 }), m(k, .1)); });
+  }, { lead: false }],
+
+  ['final1', '本章練習', () => { panel(0); }, { ask: done => quiz(SCREEN, PRACTICE, done, bi('本章練習', 'Chapter practice')) }],
+  ['finish', '完成', () => { panel(0); }, { ask: finishCard }],
+].map(([id, title, run, extra]) => ({ id, title, run, ...extra }));
+
+/* ---------- questions: every option and every explanation from the captures ---------- */
+/* Card texts are bi(Chinese, English); the English is a draft for the user to review. */
+const nowrap = str => { const e = h('span', '', [str]); e.style.whiteSpace = 'nowrap'; return e; };   /* a phrase kept on one line */
+const N1 = LIST1[0].name, N2 = LIST1[1].name, CH = '/chatter', NF = 'was not found in the share directory';
+const Q1 = { id: 'c-rename-hears', prompt: [bi([`talker 改名叫 ${N1}，listener 改名叫 ${N2}。`, nowrap('listener 還收得到訊息嗎？')], [`talker is now called ${N1}, and listener is called ${N2}. Does the listener still receive the messages?`])],
+  build: choice([[bi('收不到，名字不一樣了', 'No, the names are different now')], [bi('照樣收得到', 'Yes, just as before')], [bi('要把 listener 程式裡的名字也改掉，才收得到', "Only after the name in the listener's program is changed too")]], 1,
+    bi(`name= 換的是 node 的名字。它們約好的 topic 還是 ${CH}，所以照樣收得到。`, `name= changes the node's name. The topic they share is still ${CH}, so the listener still receives them.`),
+    [bi(`listener 找的是 topic，不是 node 的名字。topic 還是 ${CH}。`, `The listener looks for a topic, not for a node's name. The topic is still ${CH}.`), null, bi(`listener 的程式裡寫的是 topic 的名字 chatter，沒有用到 talker 這個名字，不用改。`, `The listener's program names the topic, chatter, and never uses the name talker. Nothing needs changing.`)],
+    () => { fx(S.q1.q, { o: 0 }, 0, .2); fx(S.q1.pl, { o: 1, s: 1 }, .2, .3); S.q1.slips.forEach((e, k) => fx(e, { o: 1 }, .4 + k * .15, .2)); }) };
+const Q2 = { id: 'c-new-launch', prompt: [bi([`你剛新增了 ${NEWFILE}，還沒有 build。現在執行 `, nowrap(cmdOf(C.notFound)), '。', nowrap('接下來會怎樣？')], [`You have just added ${NEWFILE} and have not run colcon build. You run `, nowrap(cmdOf(C.notFound)), '. What happens?'])],
+  build: choice([[bi('說找不到這個檔案，一個 node 都沒開', 'It says the file was not found, and no node starts')], [bi('照常打開名單上的 node', 'The nodes on the list start as usual')], [bi(`改開舊的那一份 ${FILE1}`, `It opens the old ${FILE1} instead`)]], 0,
+    bi(`它只去倉庫（install）裡找。先 colcon build，把名單收進去。`, 'It looks only in the warehouse (install). Run colcon build first, to put the list there.'),
+    [null, bi(`檔案還在 src，倉庫裡沒有：${NF}。`, `The file is still in src, not in the warehouse. launch says it "${NF}".`), bi(`它照你打的檔名找，找不到就停下來，不會換一份：${NF}。`, `It looks only for the name you typed and does not pick another file. launch says it "${NF}".`)],
+    () => { fx(S.q2.q, { o: 0 }, 0, .2); fx(S.q2.ta, { o: 1 }, .2, .3); }) };
+
+/* ---------- chapter practice (full screen) ---------- */
+const n4 = started(C.incTalk).length, n3 = started(C.incOnlyTalk).length, n1 = started(C.inc).length, cnt = n => bi(`${n} 個`, String(n)), IF = LIST2[0].name, sec = v => String(+v);
+/* a column heading in two languages: a new node for each row, since the grid takes plain text or a node */
+const argCol = Object.defineProperty(['arg', null, CL.launch], 1, { get: () => rich([bi('launch 參數', 'launch argument')]) });
+const PRACTICE = [
+  { id: 'p-how-many', prompt: [bi(['執行 ', nowrap(cmdOf(C.incTalk)), '。', nowrap('會開幾個 node？')], ['How many nodes start with this command? ', nowrap(cmdOf(C.incTalk))])],
+    build: choice([[cnt(n1)], [cnt(n3)], [cnt(n4)]], 2,
+      bi(`自己的 ${IF}，加上 ${FILE1} 裡的三個。`, `Its own ${IF}, plus the three in ${FILE1}.`),
+      [bi(`沒有寫 with_talk:=true，才只有 ${IF} 一個。`, `Only ${IF} starts when with_talk:=true is left out.`), bi(`${FILE1} 有三個，別忘了 ${FILE2} 自己還有一個 ${IF}。`, `${FILE1} has three, but ${FILE2} also has one of its own, ${IF}.`), null]) },
+  { id: 'p-misspelt', prompt: [bi(['執行 ', nowrap(cmdOf(C.talkTypo)), `（名單上的參數叫 ${ARG}，預設 ${DEF}）。`, nowrap('my_node04 多久印一次？')], ['You run ', nowrap(cmdOf(C.talkTypo)), ` (the argument on the list is called ${ARG}, default ${DEF}). How often does my_node04 print?`])],
+    build: choice([[bi('不會印：launch 會報錯', 'It does not print: launch reports an error')], [bi(`每 ${sec(DEF)} 秒`, `Every ${sec(DEF)} seconds`)], [bi(`每 ${HALF} 秒`, `Every ${HALF} seconds`)]], 1,
+      bi(`名單上沒有 ${BADNAME} 這一格，${ARG} 還是預設的 ${DEF}。`, `The list has no box called ${BADNAME}, so ${ARG} keeps its default, ${DEF}.`),
+      [bi(`沒有錯誤訊息，三個 node 照樣開起來。用 --show-args 可以看到正確的名字。`, 'There is no error message, and all three nodes start. --show-args shows the right name.'), null, bi(`要寫成 ${ASSIGN} 才會。這裡少了一個字母。`, `That needs ${ASSIGN}. Here a letter is missing.`)]) },
+  { id: 'p-which-tool', prompt: [bi('在 launch 檔裡，這三件事各要用哪一個？', 'In a launch file, which one does each of these jobs?')],
+    build: grid([
+      { parts: [bi('替 node 換一個名字', 'Give a node another name')], ans: ['name'], why: bi(`name='${N1}'，名單上的名牌。`, `name='${N1}': the name plate on the list.`) },
+      { parts: [bi('打指令的時候，才決定週期是幾秒', 'Choose the period when typing the command')], ans: ['arg'], why: bi(`launch 參數：指令後面寫 ${ASSIGN}。`, `A launch argument: write ${ASSIGN} after the command.`) },
+      { parts: [bi('有時候才要開的 node', 'A node that is only sometimes needed')], ans: ['cond'], why: bi('condition=IfCondition(...)：true 才開。', 'condition=IfCondition(...): it starts only when true.') },
+    ], [argCol, ['cond', 'condition=', ROOMS.violet], ['name', 'name=', ROBOT.talker.dark]], { multi: false, text: true }) },
+];
+boot();
+</script>
+</body>
+</html>
