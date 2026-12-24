@@ -1966,6 +1966,7 @@ function filmDone() {
 }
 let last = performance.now();
 function frame(now) {
+  fitWatch();
   frameStep(now, .1);
   requestAnimationFrame(frame);
 }
@@ -1986,6 +1987,11 @@ function frameStep(now, most) {
       // the clip moving on drives the clock; one standing still (not started, or run dry mid-way on a lost connection)
       // counts as a stall: nothing to play after 8 s, or stuck for 15, and the picture goes on by wall time
       if (a.currentTime > P.ct) { P.ct = a.currentTime; P.t = Math.max(P.t, pre + a.currentTime); P.stall = 0; }
+      // A phone lets one tab sound at a time: in a hidden tab, a clip that was playing and is now paused was stopped by
+      // the system, for the tab in front (or a call, or the lock screen's controls). Asking to play again would stop
+      // that one, which asks in its turn, and both stutter. So the clock waits; back in view, the clip is asked for again.
+      // One stopped before its first sound (the next beat's) is asked for 2 s more: that play may just not have taken.
+      else if (document.hidden && a.paused && (P.ct > 0 || P.stall > 2)) {}
       else if ((P.stall += dt) > (a.readyState < 2 ? 8 : 15)) soundFailed();
       else if (a.paused && (P.stall * 2 | 0) !== ((P.stall - dt) * 2 | 0)) voicePlay(a);   // a play that never took: ask again, twice a second
     } else P.t += dt * P.rate;
@@ -2225,10 +2231,29 @@ document.addEventListener('keydown', e => {
 $('frame').addEventListener('mousedown', e => { if (e.target.closest('button, [tabindex]')) e.preventDefault(); });
 $('bHelp').onclick = toggleHelp;
 // full screen: the stage alone, except that a touch screen keeps the controls under it (engine.css)
-const fit = () => document.documentElement.style.setProperty('--k', document.fullscreenElement
-  ? Math.min(innerWidth / SW, (innerHeight - (matchMedia('(pointer: coarse)').matches ? innerWidth <= 700 ? 110 : 60 : 0)) / SH)
-  : Math.min(innerWidth / (SW + 40), (innerHeight - (innerWidth <= 700 ? 120 : 0)) / (SH + 100)));
-addEventListener('resize', fit);
+const ROOT = document.documentElement;
+let rootW, rootH, fitOwed = false;   // the page's size when last looked at; whether the stage is to be fitted once more
+const fit = () => {
+  rootW = ROOT.clientWidth; rootH = ROOT.clientHeight;
+  ROOT.style.setProperty('--k', document.fullscreenElement
+    ? Math.min(innerWidth / SW, (innerHeight - (matchMedia('(pointer: coarse)').matches ? innerWidth <= 700 ? 110 : 60 : 0)) / SH)
+    : Math.min(innerWidth / (SW + 40), (innerHeight - (innerWidth <= 700 ? 120 : 0)) / (SH + 100)));
+};
+// On a resize event, and on each frame before the frame writes anything (then reading a size costs no layout). iPhone
+// Safari: a page opened in a new tab can first be told the whole screen's size, and the window's a moment later, with no
+// resize event (iOS 27.3, landscape, while another tab plays). What tells of it is the page's size: on iOS innerWidth
+// also changes as the reader pinches (page 402 px: 219 at 1.8 times, up to 424 when pulled smaller), and fitted to that
+// the stage would shrink back under their fingers. So while the window is narrower than the page the stage waits; and
+// after a change seen while the two differ, it is fitted once more when they agree. (visualViewport.scale does not tell a
+// pinch: Safari's Page Zoom keeps it above 1, a phone's desktop site below. A desktop scrollbar keeps the two apart.)
+function fitWatch(event) {
+  const w = ROOT.clientWidth, h = ROOT.clientHeight, d = innerWidth - w;
+  if (event || w !== rootW || h !== rootH) {
+    fitOwed = Math.abs(d) > 1;
+    if (d >= -1) fit(); else { rootW = w; rootH = h; }
+  } else if (fitOwed && Math.abs(d) <= 1) { fitOwed = false; fit(); }
+}
+addEventListener('resize', fitWatch);
 fit();
 
 // Start the lesson once the chapter page has defined CHAPTER and BEATS.
