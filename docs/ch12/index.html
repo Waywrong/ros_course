@@ -1,0 +1,685 @@
+<!doctype html>
+<html lang="zh-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rosbag：把訊息錄下來再播</title>
+<link rel="stylesheet" href="../lib/engine.css">
+<link rel="expect" href="#bar" blocking="render"><!-- hold the first frame until the player exists, so the page transition can run -->
+</head>
+<body>
+<script src="../lib/engine.js"></script>
+<script src="../lib/rooms.js"></script>
+<script src="../lib/robots.js"></script>
+<script src="../lib/screens.js"></script>
+<script src="../lib/workshop.js"></script>
+<script src="captured.js"></script>
+<script src="audio/zh-TW/timings.js"></script>
+<script src="captions.en.js"></script>
+<script>
+'use strict';
+/* Chapter 12, tier 2: rosbag. A new character, the bag robot (dark blue, tape reels for ears, a canvas bag at its side; bag is
+   the bag). Recording: it hangs its own spout on the topic's tube, as a subscriber does, takes a copy of every yellow slip,
+   stamps the time on it and puts it in the bag. Playing: the same robot sends the slips back up into the same tube at the
+   stamped intervals, as a publisher. The tube /chatter runs overhead with one spout for each node, so "who is joined to the
+   topic" is always in the picture. The numbers and the time stamps on the slips are read from the bag of the capture
+   (DUMP). One bag, chatter_bag, goes from record to again; other runs say so on stage. Every terminal line is real output.
+   Motion: every action starts at its mark, or when what must come first is over, whichever is later (last(...)): the voice
+   can be exchanged. What a robot does with a slip (caught, stamped, dropped in, taken out, sent) is one set of helpers. */
+const CHAPTER = { number: 12, title: 'rosbag：把訊息錄下來再播', minutes: 6, language: 'zh-TW', languages: ['en'] };   // English: captions.en.js and the cards (bi)
+
+/* ---------- the real terminal output (captured.js, generated from the real captures) ---------- */
+const C = CAPTURED;
+const shortTs = line => line.replace(/\[\d+\.\d+\]/, '[…]');   // the page shortens the timestamp to […] where time is not the point
+const tsOf = line => +line.match(/\[(\d+\.\d+)\]/)[1];
+const cmdOf = lines => lines[0].replace(/^\$ /, '');
+const lineWith = (lines, s) => { const l = lines.find(x => x.includes(s)); if (l == null) throw new Error(`ch12: no line with ${s}`); return l; };
+const T_ = n => C[n].map(shortTs);
+const SKIP = '⋮';
+/* chosen lines of a capture, in its order; ⋮ wherever lines are left out between them (and at the end when tail) */
+function some(name, keys, tail = false) {
+  const L = T_(name), out = []; let at = -1;
+  keys.forEach(k => { const i = L.findIndex((l, j) => j > at && (typeof k === 'number' ? j === k : l.includes(k))); if (i < 0) throw new Error(`ch12: ${name} has no ${k} after line ${at}`); if (at >= 0 && L.slice(at + 1, i).some(l => l.trim())) out.push(SKIP); out.push(L[i]); at = i; });
+  if (tail && at < L.length - 1) out.push(SKIP);
+  return out;
+}
+const heardLines = name => T_(name).filter(l => l.includes('I heard'));
+const numsOf = lines => lines.filter(l => l.includes('hello world')).map(l => +l.match(/hello world (\d+)/)[1]);
+const heard = name => numsOf(C[name].filter(l => l.includes('I heard')));
+const infoOf = (name, key) => lineWith(C[name], key).split(/: +/)[1];
+const BAG = cmdOf(C.info).split(' ').at(-1), MCAP = C.ls[1], META = C.ls[2], TOPIC = '/chatter', BADTOPIC = cmdOf(C.typoRecord).split(' ').at(-1);
+const NUMS = DUMP.map(d => d[1]), FIRST = NUMS[0], LAST = NUMS.at(-1), COUNT = +infoOf('info', 'Messages:'), DURA = parseFloat(infoOf('info', 'Duration:')), secs = t => `${(+t).toFixed(1)} 秒`, stampOf = n => DUMP.find(d => d[1] === n)[0];
+const before = (rec, tk) => { const t = tsOf(lineWith(C[rec], 'Subscribed to topic')); return numsOf(C[tk].filter(l => l.includes('hello world') && tsOf(l) < t)).at(-1); };   /* the talker's last number before the recorder was subscribed */
+const LASTOUT = before('record', 'talker'), Q1_LAST = before('q1Record', 'q1Talker'), Q1_FIRST = Q1_DUMP[0][1];
+const sentAfter = (rec, key, tk) => { const t0 = tsOf(lineWith(C[rec], key)), L = C[tk].filter(l => l.includes('hello world') && tsOf(l) > t0); return L.map(l => [tsOf(l) - tsOf(L[0]), numsOf([l])[0]]); };   /* what talker sent after that line: [seconds since the first, number] */
+const HELD = sentAfter('closeRecord', 'Subscribed to topic', 'lostTalker'), PASSING = sentAfter('typoRecord', 'Topics discovery started', 'lostTalker').map(d => d[1]);     /* the slips it held when the window closed; those that went by the misspelt one */
+const EARLY = heard('early'), MISSED = COUNT - EARLY.length;
+const MIX = heard('mixedListener'), MIX0 = MIX.findIndex((v, i) => i && v < MIX[i - 1]), MIXN = MIX.slice(MIX0 - 1, MIX0 + 25);     /* talker's, the bag's, talker's, … by turns */
+const spanOf = name => { const L = C[name].filter(l => l.includes('I heard')); return tsOf(L.at(-1)) - tsOf(L[0]); };
+const GAP = (() => { const L = C.pauseListener.filter(l => l.includes('I heard')); let k = 1; L.forEach((l, i) => { if (i && tsOf(l) - tsOf(L[i - 1]) > tsOf(L[k]) - tsOf(L[k - 1])) k = i; }); return { k, s: tsOf(L[k]) - tsOf(L[k - 1]), L: L.map(shortTs) }; })();   /* the pause: before the k-th line heard */
+const W13_TOPICS = C.w13Info.filter(l => l.includes('| Type:')).map(l => l.match(/Topic: (\S+)/)[1]), W13_DURA = parseFloat(infoOf('w13Info', 'Duration:'));
+/* the captures this chapter's claims rest on: checked here, so a recapture that changes them stops the page */
+{
+  const inOrder = a => a.every((v, i) => !i || v === a[i - 1] + 1), same = (a, b) => a.join() === b.join(), ends = (name, node) => { const i = C[name].findIndex(l => l === `Node name: ${node}`); return C[name].slice(i).find(l => l.startsWith('Endpoint type:')); };
+  const ok = COUNT === NUMS.length && inOrder(NUMS) && FIRST > LASTOUT && FIRST - LASTOUT <= 2 && Q1_FIRST > Q1_LAST && Q1_FIRST !== FIRST && Q1_FIRST - Q1_LAST <= 2 && Q1_DUMP.length > 0
+    && ends('recordEnds', 'rosbag2_recorder').endsWith('SUBSCRIPTION') && C.recordEnds.includes('Node name: listener') && ends('playEnds', 'rosbag2_player').endsWith('PUBLISHER') && !C.playEnds.includes('Node name: talker')
+    && ['playListener', 'again1', 'again2', 'earlyD5', 'r2Listener', 'pauseListener'].every(n => same(heard(n), NUMS)) && MISSED >= 2 && same(EARLY, NUMS.slice(MISSED)) && Math.abs(spanOf('r2Listener') * 2 - spanOf('again1')) < .4
+    && C.r2Play.some(l => l.endsWith('Set rate to 2')) && !C.r2NoDelay.some(l => l.includes('Sleep')) && C.earlyPlayD5.some(l => l.includes('Sleep')) && C.pausePlay.some(l => l.endsWith('Pausing play.')) && C.pausePlay.some(l => l.endsWith('Resuming play.')) && GAP.s > 1.5
+    && MIX0 > 0 && MIXN.length > 20 && MIXN.every((v, i) => (i % 2 ? NUMS.includes(v) : v > LAST + 5) && (i < 2 || v === MIXN[i - 2] + 1)) && C.mixedEnds.includes('Publisher count: 2')
+    && / 0 .*\.mcap$/.test(C.closeLs.at(-1)) && !C.closeLs.some(l => l.includes('metadata')) && C.closeInfo[1].startsWith('Could not find metadata') && !C.closeRecord.some(l => l.includes('Recording stopped'))
+    && infoOf('typoInfo', 'Messages:') === '0' && !C.typoRecord.some(l => /Subscribed to topic|ERROR|WARN/.test(l)) && BADTOPIC.length === TOPIC.length - 1 && C.typoRecord.some(l => l.endsWith('Recording...')) && C.typoRecord.some(l => l.includes('Starting recording to'))
+    && ['/chatter', '/rosout'].every(t => C.many.some(l => l.endsWith(`Subscribed to topic '${t}'`))) && W13_TOPICS.length === 4 && META === 'metadata.yaml';
+  if (!ok) throw new Error('ch12: the captures changed');
+}
+
+/* ---------- the cast: talker (orange), listener (teal), the bag robot (dark blue) ---------- */
+ROBOT.bag = { body: '#36527f', dark: '#1e3154', light: '#b9c9e2', name: 'rosbag' };
+const CANVAS = { front: '#dcc89f', dark: '#8f7a55', back: '#a8916a', in: '#6f5d40' };
+Object.assign(ROBOT_POSE, {
+  upR: { L: [10, -4], R: [48, 128], head: 3 }, upL: { L: [48, 128], R: [10, -4], head: -3 },      /* one hand under its spout */
+  stamp: { L: [38, 60], R: [22, -70], head: 6 }, both: { L: [44, 128], R: [44, 128], head: 0 },
+  carry: { L: [40, 96], R: [40, 96], head: 0 },
+  hookL: { L: [128, 134], R: [14, -8], head: -6 },                                                  /* pushing its spout up onto the tube */
+  loadL: { L: [44, 96], R: [14, -8], head: -2 },                                                     /* the loose spout in its hand */
+  dipL: { L: [40, 104], R: [10, -4], head: -4 }, dipR: { L: [10, -4], R: [40, 104], head: 4 },       /* the hand gives under a slip, or gathers to throw */
+  tossL: { L: [70, 158], R: [10, -4], head: -5 }, tossR: { L: [10, -4], R: [70, 158], head: 5 },
+  stampUp: { L: [24, -58], R: [58, -150], head: 5 }, stampHit: { L: [24, -58], R: [30, -94], head: 9 },
+  dropR: { L: [12, -20], R: [34, 8], head: 9 },                                                      /* over the bag */
+  outBag: { L: [40, 104], R: [30, -6], head: 8 },
+});
+
+/* ---------- layout ---------- */
+const MONO = ROOMS.mono, LOW = 750, TY = 452;                       /* LOW: the floor; TY: the middle of the tube overhead */
+const CL = { wall: '#f3ebdd', wallLo: '#ece1cf', rail: '#dccdb4', floor: '#d9c19c', floorLt: '#e6d2b0',
+  bad: '#e0503f', good: '#3f8a4d', grey: '#b3ada3', greyDk: '#8d877d', week: '#a87820', slate: '#4a5f78' };
+const Q_CARD = { x: 870, y: 24, w: 700, cls: 'side', maxH: 840 };
+const BOT = ROBOT.bag.dark;
+
+/* ---------- small helpers (as in ch04-ch11) ---------- */
+const clamp01 = q => Math.max(0, Math.min(1, q));
+const ease2 = q => q < .5 ? 2 * q * q : 1 - 2 * (1 - q) * (1 - q);
+const popIn = (e, t, d = .45) => { put(e, { o: 0, s: .6 }); tw(e, { o: 1, s: 1 }, t, d, back); return e; };
+const fadeIn = (e, t, d = .4) => { put(e, { o: 0 }); tw(e, { o: 1 }, t, d); return e; };
+function pill(p, main, sub, { x, y, bg, ink = '#fff', size = 28, point = 0, side = 'down', px = 0, line, font = UI } = {}) {
+  const g = G(p, { x, y, o: 0 });
+  ctx2d.font = `700 ${size}px ${font}`; const w1 = ctx2d.measureText(main).width;
+  ctx2d.font = `500 ${size * .82}px ${font}`; const w2 = sub ? ctx2d.measureText(' ' + sub).width : 0;
+  const w = w1 + w2 + size * 1.1, h = size * 1.55, k = side === 'up' ? -1 : 1, attrs = { fill: bg, stroke: line || 'none', 'stroke-width': 3 };
+  const sx = side === 'right' ? -1 : 1;
+  if (point) path(g, side === 'left' || side === 'right' ? `M${sx * (-w / 2 + 4)} ${px - 12}L${sx * (-w / 2 - point)} ${px}L${sx * (-w / 2 + 4)} ${px + 12}Z`
+    : `M${px - 13} ${k * (h / 2 - 2)}L${px} ${k * (h / 2 + point)}L${px + 13} ${k * (h / 2 - 2)}Z`, attrs);
+  mk('rect', { x: -w / 2, y: -h / 2, width: w, height: h, rx: h / 2, ...attrs }, g);
+  if (point && line) path(g, side === 'left' || side === 'right' ? `M${sx * (-w / 2 + 5.5)} ${px - 10}V${px + 10}` : `M${px - 11} ${k * (h / 2 - 1.5)}H${px + 11}`, { stroke: bg, 'stroke-width': 4 });
+  const t = put(mk('text', { 'font-size': size, 'font-weight': 700, 'font-family': font, fill: ink }, g), { x: -w / 2 + size * .55, y: size * .36 });
+  t.textContent = main; t.style.whiteSpace = 'pre';
+  if (sub) { const ts = mk('tspan', { 'font-size': size * .82, 'font-weight': 500 }, t); ts.textContent = ' ' + sub; }
+  return Object.assign(g, { w, h });
+}
+const note = (p, words, x, y, color = ROOMS.ink, o = {}) => pill(p, words, null, { x, y, bg: '#fffdf8', ink: ROOMS.ink, line: color, size: 26, ...o });
+function stepTag(p, k, words, { x, y, color = ROOMS.ink, size = 32, side = 'right', o = 0 }) {
+  const g = G(p, { x, y, o }), r = size * .95;
+  const pl = pill(g, words, null, { x: 0, y: 0, bg: '#fffdf8', ink: ROOMS.ink, line: color, size });
+  put(pl, { o: 1, x: (side === 'left' ? -1 : 1) * (pl.w / 2 + r * .7) });
+  mk('circle', { r, fill: color, stroke: '#fffdf8', 'stroke-width': 4 }, g);
+  T(g, String(k), { y: size * .36, size: size * 1.05, weight: 800, fill: '#fff', anchor: 'middle' });
+  return Object.assign(g, { pill: pl });
+}
+const outline = (p, e, color, pad = 4) => put(mk('rect', { x: e.x - pad, y: e.y - pad, width: e.w + 2 * pad, height: e.h + 2 * pad, rx: 13, fill: 'none', stroke: color, 'stroke-width': 6 }, p), { o: 0 });
+// a box round a piece of mono text on baseline y: its lower edge clears the underscores (they reach .24 em under the
+// baseline), so a name such as background_r keeps them in sight
+const tokenBox = (p, x, y, w, size, stroke) => { const top = y - .78 * size - 4, bot = y + .24 * size + 6; return put(mk('rect', { x: x - 4, y: top, width: w + 8, height: bot - top, rx: 6, fill: 'none', stroke, 'stroke-width': 3 }, p), { o: 0 }); };
+// a box around `str` in a terminal's screen row `row` that shows `line` (o 0)
+function termBox(tp, row, line, str, { stroke = SCREENS.str, nth = 0 } = {}) {
+  let k = -1; for (let i = 0; i <= nth; i++) k = line.indexOf(str, k + 1);
+  return tokenBox(tp, tp.x + 14 + screensWidth(line.slice(0, k), tp.size), tp.y + 34 + 10 + (row + .7) * tp.lineH, screensWidth(str, tp.size), tp.size, stroke);
+}
+// the middle of `str` in a terminal row, on the stage (where a slip leaves from)
+const termAtStr = (tp, row, line, str) => [tp.x + 14 + screensWidth(line.slice(0, line.indexOf(str)) + str.slice(0, str.length / 2), tp.size), tp.y + 34 + 10 + (row + .5) * tp.lineH];
+const dim = (list, t0, o = .35, d = .4) => list.forEach(e => e && tw(e, { o }, t0, d));
+const term = (p, lines, at, { rows = 4, size = 22, title, o = 0, y } = {}) => termPanel(p, lines, { ...at, ...(y != null ? { y } : {}), rows, size, title, titleSize: 22, o });
+function carry(e, D, keys) {
+  const at = (k, t) => { const v = keys[k][1]; return typeof v === 'function' ? v(t) : v; };
+  const posAt = t => {
+    let k = -1; for (let i = 0; i < keys.length; i++) if (t >= keys[i][0]) k = i;
+    if (k < 0) return at(0, keys[0][0]);
+    const [t0, , d = 0, h = 0, es = ease2] = keys[k], to = at(k, t);
+    if (!d || k === 0 || t >= t0 + d) return to;
+    const from = posAt(t0 - 1e-6), u = (t - t0) / d, q = es(u);
+    return [from[0] + (to[0] - from[0]) * q, from[1] + (to[1] - from[1]) * q - h * 4 * u * (1 - u)];
+  };
+  clockRun(t => { const [x, y] = posAt(t); put(e, { x: Math.round(x * 2) / 2, y: Math.round(y * 2) / 2 }); }, D, { tail: true });
+  return e;
+}
+const fast = q => 1 - (1 - q) * (1 - q), slowIn = q => q * q;      // out of a hand; into a landing
+const gone = (e, t, d = .3) => tw(e, { o: 0 }, t, d);
+const note2 = (p, words, x, y, color, o = {}) => { const e = note(p, words, 0, y, color, o); put(e, { x: x + e.w / 2 }); return e; };   // placed by its left edge
+/* ---------- the room the window stands in ---------- */
+function lobby(p, { floor = LOW } = {}) {
+  const g = G(p);
+  mk('rect', { x: -400, y: -100, width: 2400, height: 1100, fill: CL.wall }, g);
+  mk('rect', { x: -400, y: floor - 190, width: 2400, height: 190, fill: CL.wallLo }, g);
+  mk('rect', { x: -400, y: floor - 198, width: 2400, height: 9, fill: CL.rail }, g);
+  mk('rect', { x: -400, y: floor, width: 2400, height: 1000, fill: CL.floor }, g);
+  mk('rect', { x: -400, y: floor, width: 2400, height: 6, fill: CL.floorLt }, g);
+  return g;
+}
+const plain = p => mk('rect', { x: -400, y: -100, width: 2400, height: 1100, fill: CL.wall }, p);
+const arrowTo = (p, [ax, ay], [bx, by], color, { w = 6, dash, o = 0 } = {}) => {
+  const a = Math.atan2(by - ay, bx - ax), h = 8 + w * 1.6, g = G(p, { o });
+  path(g, `M${ax} ${ay}L${bx} ${by}`, { stroke: color, 'stroke-width': w, ...(dash ? { 'stroke-dasharray': dash } : {}) });
+  path(g, `M${bx - h * Math.cos(a - .5)} ${by - h * Math.sin(a - .5)}L${bx} ${by}L${bx - h * Math.cos(a + .5)} ${by - h * Math.sin(a + .5)}`, { stroke: color, 'stroke-width': w }); return g;
+};
+const cross = (p, x, y, r = 16, o = 0) => { const g = G(p, { x, y, o }); mk('circle', { r, fill: CL.bad, stroke: '#fffdf8', 'stroke-width': 4 }, g); path(g, `M${-r * .4} ${-r * .4}L${r * .4} ${r * .4}M${r * .4} ${-r * .4}L${-r * .4} ${r * .4}`, { stroke: '#fff', 'stroke-width': 4.5 }); return g; };
+const tickMark = (p, x, y, r = 16, o = 0) => { const g = G(p, { x, y, o }); mk('circle', { r, fill: CL.good, stroke: '#fffdf8', 'stroke-width': 4 }, g); path(g, `M${-r * .45} 0L${-r * .1} ${r * .38}L${r * .48} ${-r * .34}`, { stroke: '#fff', 'stroke-width': 4.5 }); return g; };
+const last = (...ts) => Math.max(...ts);                                                             /* the latest of these times: a mark, and the end of what must come first */
+/* 放慢 / 快轉 with its rate to one decimal; none where the picture runs at real speed */
+function rateBadge(p, spans) { spans.forEach(([t0, t1, rate]) => { if (Math.abs(rate - 1) < .08) return; const slow = rate < 1, k = slow ? 1 / rate : rate, b = pill(p, slow ? '放慢' : '快轉', `${+k.toFixed(1)} 倍`, { x: 0, y: 852, bg: '#3d3833', ink: '#fff', size: 24 }); put(b, { x: 1584 - b.w / 2 }); tw(b, { o: .92 }, t0, .3); if (t1 != null) tw(b, { o: 0 }, t1, .3); }); }
+/* a name plate as a robot wears it: 22 px or more on stage, wider than the chest if it must be. plate(rb, str) hangs one on a
+   robot over (or instead of) the one it was made with; plateG alone draws one to be carried */
+function plateG(parent, str, who, s, o = 1) {
+  const c = ROBOT[who], g = G(parent, { y: 0, o }), tw0 = (ctx2d.font = `700 37px ${UI}`, ctx2d.measureText(str).width), fs = Math.max(Math.min(/[gpqy]/.test(str) ? 33 : 37, 37 * 130 / tw0), 22.5 / s), w = tw0 * fs / 37 + 18;
+  mk('rect', { x: -w / 2, y: -23, width: w, height: 46, rx: 10, fill: ROBOT.tag, stroke: c.dark, 'stroke-width': 3 }, g); T(g, str, { y: fs * (/[gpqy]/.test(str) ? .28 : .36), size: fs, weight: 700, fill: c.dark, anchor: 'middle' });
+  return g;
+}
+const plate = (rb, str, o = 1) => put(plateG(rb.tag.parentNode, str, rb.who, st(rb).s, o), { y: -90 });
+/* Ctrl and C pressed at t */
+function ctrlC(p, t, x, y, s = 1) {
+  const g = G(p, { x, y, s });
+  [['Ctrl', -52, 92], ['C', 48, 60]].forEach(([w, kx, kw], k) => { const e = G(g, { x: kx }); mk('rect', { x: -kw / 2, y: -24, width: kw, height: 56, rx: 10, fill: '#c9c0ae' }, e); const cap = G(e); mk('rect', { x: -kw / 2, y: -30, width: kw, height: 56, rx: 10, fill: '#fffdf8', stroke: ROOMS.ink, 'stroke-width': 4 }, cap); T(cap, w, { y: 8, size: 28, weight: 700, fill: ROOMS.ink, anchor: 'middle' }); tw(cap, { y: 7 }, t + k * .08, .08); tw(cap, { y: 0 }, t + .35, .1); });
+  return popIn2(g, t - .35, s, .3);
+}
+const popIn2 = (e, t, s, d = .45) => { put(e, { o: 0, s: s * .6 }); tw(e, { o: 1, s }, t, d, back); return e; };
+/* a robot's place, empty: it never came on, or it has left */
+function ghost(p, words, { x, y = LOW, s = .8, o = 0, color = CL.greyDk }) {
+  const g = G(p, { x, y, o }); mk('rect', { x: -100 * s, y: -330 * s, width: 200 * s, height: 330 * s, rx: 26, fill: '#fffdf8', 'fill-opacity': .4, stroke: color, 'stroke-width': 4, 'stroke-dasharray': '12 9' }, g);
+  [].concat(words).forEach((w, i, L) => T(g, w, { y: -165 * s + (i - (L.length - 1) / 2) * 34 + 9, size: 24, weight: 700, fill: color, anchor: 'middle' })); return g;
+}
+const thump = (e, t, k, s) => { tw(e, { s: s * k }, t, .12, out); tw(e, { s }, t + .12, .3); };                /* a pulse for something drawn at scale s */
+/* something set down: it drops from h above, dips and settles; returns when it lies still */
+const setDown = (e, t, { h = 60, d = .34 } = {}) => { const y = st(e).y || 0; put(e, { o: 0, y: y - h }); tw(e, { o: 1 }, t, .14); tw(e, { y: y + 6 }, t, d, slowIn); tw(e, { y: y - 2 }, t + d, .1, out); tw(e, { y }, t + d + .1, .12); return t + d + .22; };
+const slideIn = (e, t, { dx = 0, dy = 0, d = .42 } = {}) => { const { x = 0, y = 0 } = st(e); put(e, { o: 0, x: (x || 0) + dx, y: (y || 0) + dy }); tw(e, { o: 1 }, t, .15); tw(e, { x: x || 0, y: y || 0 }, t, d, back); return t + d; };
+/* a robot comes on: from where it stands (a doorway, the wings) to x1; returns when it is there */
+function comeOn(rb, t, x1, speed = 640, hop = 10) { put(rb, { o: 0 }); tw(rb, { o: 1 }, t, .16); const t9 = rb.walk(t, x1, speed); if (hop) rb.hop(t9 + .02, hop, .34); return t9; }
+/* a terminal from the beat clock: plan [[t, n, k0, k1, cps]]: from t the first n lines, and with k1 line n typed from its
+   k0-th to its k1-th character; its cursor blinks after what is typed, else on the next row. Returns the times typing ends */
+function runTerm(tp, lines, plan, D, { until = Infinity } = {}) {
+  const cur = put(mk('rect', { x: 0, y: -tp.size * .82, width: tp.size * .56, height: tp.size * 1.06, fill: '#ece6da' }, tp), { o: 0 });
+  clockRun(t => {
+    let q = null; for (const s of plan) if (t >= s[0]) q = s;
+    if (!q) { tp.show(0); return put(cur, { o: 0, x: tp.x, y: tp.y }); }
+    const [t0, n, k0, k1, cps = 40] = q, ty = k1 != null, k = ty ? Math.min(k1, k0 + Math.max(0, Math.floor((t - t0) * cps))) : 0; tp.show(n, k);
+    const all = n + (k ? 1 : 0), used = Math.min(all, tp.rows), end = ty || used >= tp.rows, str = !all ? '' : ty ? lines[n].slice(0, k) : end ? lines[all - 1] : '', w = str ? screensWidth(str, tp.size) : 0, busy = ty && k > k0 && k < k1;
+    put(cur, { x: Math.round(tp.x + 14 + (str ? w + 3 : 0)), y: Math.round(tp.y + 44 + ((end ? Math.max(1, used) - 1 : used) + .7) * tp.lineH), o: t < until && (busy || t % 1 < .55) && w < tp.w - 26 - tp.size * .56 ? .85 : 0 });
+  }, D, { tail: true });
+  return tp;
+}
+const typeLen = (k0, k1, cps = 40) => (k1 - k0) / cps + .05;
+/* one command typed from t: [plan step, when it is complete] */
+const typing = (t, n, line, cps = 40) => [[t, n, 2, line.length, cps], t + typeLen(2, line.length, cps)];
+function stopBadge(p, t0, t1, words = '停格') { const b = pill(p, words, null, { x: 0, y: 852, bg: '#3d3833', ink: '#fff', size: 24 }); put(b, { x: 1584 - b.w / 2 }); tw(b, { o: .92 }, t0, .25); if (t1 != null) tw(b, { o: 0 }, t1, .25); return b; }
+const named = (p, who, o, str = ROBOT[who].name) => { const rb = robot(p, who, o); rb.plate = plate(rb, str); return rb; };
+
+/* ---------- the bag ---------- */
+/* A canvas bag drawn round the middle of its foot (110 wide, 100 tall at s = 1). peek: how many slips can show over its mouth;
+   b.slip(i, t) slip i is in the bag from t on. cards: [{ n, t, dx, dy, r, k }] slips large enough to read (a big bag). label: its
+   name on a tag, at least 22 px on stage; loops: its own two handles (a bag standing alone) */
+function bagArt(p, { x = 0, y = 0, s = 1, o = 1, r = 0, peek = 6, full = 0, cards = [], label = null, loops = false } = {}) {
+  const g = G(p, { x, y, s, o, r });
+  if (loops) path(g, 'M-30 -92Q-30 -146 0 -146Q30 -146 30 -92', { stroke: CANVAS.dark, 'stroke-width': 7, fill: 'none' });
+  path(g, 'M-56 -98H56L50 -8H-50Z', { fill: CANVAS.in, stroke: CANVAS.dark, 'stroke-width': 3 });
+  const inside = G(g), slips = [...Array(peek)].map((_, i) => {
+    const e = G(inside, { x: -36 + (i * 29) % 73, y: -96 - (i * 7) % 17, r: (i * 11) % 23 - 11, o: i < full ? 1 : 0 });
+    mk('rect', { x: -18, y: -14, width: 36, height: 46, rx: 4, fill: ROOMS.yellow, stroke: ROOMS.yellowDk, 'stroke-width': 2.5 }, e); mk('rect', { x: -11, y: -7, width: 22, height: 9, rx: 3, fill: 'none', stroke: BOT, 'stroke-width': 2.5 }, e); return e;
+  });
+  const big = cards.map(c => slipCard(inside, { n: c.n, t: c.t, x: c.dx, y: c.dy, s: c.k / s, r: c.r || 0, o: c.o ?? 1 }));
+  path(g, 'M-60 -88Q0 -74 60 -88L54 -8Q53 0 45 0H-45Q-53 0 -54 -8Z', { fill: CANVAS.front, stroke: CANVAS.dark, 'stroke-width': 3 });
+  path(g, 'M-59 -80Q0 -66 59 -80', { stroke: BOT, 'stroke-width': 6, fill: 'none' }); path(g, 'M-50 -10H50', { stroke: CANVAS.dark, 'stroke-width': 2, 'stroke-dasharray': '6 5' });
+  let tag = null;
+  if (label) { const fs = Math.max(13, 24 / s), w = screensWidth(label, fs) + fs * .9; tag = G(g, { y: -38 }); mk('rect', { x: -w / 2, y: -fs * .85, width: w, height: fs * 1.7, rx: fs * .3, fill: '#fffdf6', stroke: BOT, 'stroke-width': 3 / Math.sqrt(s) }, tag); T(tag, label, { y: fs * .35, size: fs, weight: 700, fill: BOT, anchor: 'middle', font: MONO }); }
+  return Object.assign(g, { slips, big, tag, inside, slip(i, t) { tw(slips[i % peek], { o: 1 }, t, .12); return g; } });
+}
+/* a message slip with its number, and the time stamped on it (the bag's own, from its first message). stamp(t): stamped at t */
+function slipCard(p, { n, t = null, x = 0, y = 0, s = 1, r = 0, o = 1, stamped = true, line = ROOMS.yellowDk } = {}) {
+  const g = G(p, { x, y, s, r, o }), w = 104, hh = 80;
+  mk('rect', { x: -w / 2, y: -hh / 2, width: w, height: hh, rx: 7, fill: ROOMS.yellow, stroke: line, 'stroke-width': 3 }, g);
+  const num = T(g, String(n), { y: -6, size: 30, weight: 700, fill: ROOMS.ink, anchor: 'middle', font: MONO });
+  path(g, 'M-40 26H40', { stroke: ROOMS.yellowDk, 'stroke-width': 2, 'stroke-dasharray': '5 5' });
+  const mark = G(g, { y: 19, r: -4, o: t != null && stamped ? 1 : 0 });
+  if (t != null) { mk('rect', { x: -45, y: -15, width: 90, height: 30, rx: 8, fill: '#fff8dd', stroke: BOT, 'stroke-width': 3 }, mark); T(mark, secs(t), { y: 9, size: 24.6, weight: 700, fill: BOT, anchor: 'middle' }); }
+  return Object.assign(g, { num, mark, w, h: hh, stamp(t0) { put(mark, { o: 0, s: 1.5 }); tw(mark, { o: 1, s: 1 }, t0, .18, out); return g; } });
+}
+/* the bag robot: listener's build in dark blue, its ears tape reels, a bag at its side on a strap (side 1: the viewer's right) */
+function bagBot(p, { side = 1, full = 0, bag = true, ...o } = {}) {
+  const rb = robot(p, 'bag', o), body = rb.tag.parentNode;
+  body.querySelectorAll('circle').forEach(c => { if (c.getAttribute('r') === '15' && Math.abs(+c.getAttribute('cx')) === 84) [0, 1, 2].forEach(k => { const a = k * 2.094 + .5; mk('circle', { cx: +c.getAttribute('cx') + 8 * Math.cos(a), cy: 8 * Math.sin(a), r: 3.6, fill: ROBOT.bag.dark }, c.parentNode); }); });
+  if (bag) {
+    const strap = path(body, `M${-side * 62} -160Q${side * 10} -128 ${side * 84} -100`, { stroke: CANVAS.dark, 'stroke-width': 11, fill: 'none' }); body.insertBefore(strap, rb.tag);
+    rb.bag = bagArt(body, { x: side * 126, y: -10, s: .98, full }); body.insertBefore(rb.bag, body.lastChild.previousSibling.previousSibling);     /* under the hands */
+    rb.mouth = () => { const S0 = st(rb); return [S0.x + S0.s * side * 126, S0.y - S0.s * 110]; };
+  }
+  rb.plate = plate(rb, ROBOT.bag.name); return rb;
+}
+
+/* ---------- the topic's tube, overhead: one spout for each node joined to it ---------- */
+const SPOUT = 134;                                                                                   /* from a robot's middle to its spout, at s = .72 */
+function overhead(p, { x0, x1, y = TY, drops = [], name = TOPIC, plateX = (x0 + x1) / 2, plateY, dash = false, o = 1 } = {}) {
+  const g = G(p, { o }), Vi = dash ? CL.greyDk : ROOMS.violet, d = `M${x0} ${y}H${x1}`;
+  if (dash) { path(g, d, { stroke: Vi, 'stroke-width': 52 }); path(g, d, { stroke: '#f1ece0', 'stroke-width': 44 }); } else { path(g, d, { stroke: Vi, 'stroke-width': 52 }); path(g, d, { stroke: ROOMS.glass, 'stroke-width': 41 }); }
+  const ds = drops.map(({ x, o: oo = 1 }) => { const e = G(g, { x, y: y + 50, o: oo }); path(e, 'M-26 -36V-6L-46 38H46L26 -6V-36Z', { fill: Vi, stroke: Vi, 'stroke-width': 1 }); path(e, 'M-20 -50V-5L-38 34H38L20 -5V-50Z', { fill: dash ? '#f1ece0' : ROOMS.glass, stroke: 'none' }); return e; });   /* its top, glass only, opens the tube's wall */
+  const inside = G(g), pl = name ? pill(g, name, null, { x: plateX, y: plateY ?? y + 66, bg: Vi, ink: '#fff', size: 28, font: MONO, point: 12, side: plateY != null && plateY < y ? 'down' : 'up', line: dash ? '#6d675f' : ROOMS.violetDk }) : null; if (pl) put(pl, { o: 1 });
+  return Object.assign(g, { inside, drops: ds, plate: pl, y });
+}
+/* slips on their way: list [{ n, pts: [[t, x, y, h, ease], …], line, stay }]: from point to point, the leg that ends at a point in an
+   arc h high and with that ease (linear without). Pure. clock: the slips' own time as a function of the beat's (a pause) */
+function fly(p, D, list, { clock = t => t } = {}) {
+  const es = list.map(q => { const g = G(p, { o: 0, x: q.pts[0][1], y: q.pts[0][2] }), str = String(q.n), w = screensWidth(str, 22) + 18; mk('rect', { x: -w / 2, y: -16, width: w, height: 32, rx: 5, fill: q.fill || ROOMS.yellow, stroke: q.line || ROOMS.yellowDk, 'stroke-width': q.line ? 4 : 2.5 }, g); T(g, str, { y: 8, size: 22, weight: 700, fill: ROOMS.ink, anchor: 'middle', font: MONO }); return g; });
+  clockRun(t0 => { const t = clock(t0); list.forEach((q, i) => {
+    const P0 = q.pts, a = P0[0][0], z = P0.at(-1)[0]; if (t < a || (t > z && !q.stay)) return put(es[i], { o: 0, x: P0[0][1], y: P0[0][2] });
+    let k = 0; while (k < P0.length - 2 && t >= P0[k + 1][0]) k++; const [t1, x1, y1, h = 0, es1] = P0[k + 1], v = clamp01((t - P0[k][0]) / Math.max(1e-6, t1 - P0[k][0])), u = es1 ? es1(v) : v;
+    put(es[i], { o: Math.round(clamp01(Math.min((t - a) * 12 + .2, q.stay ? 1 : (z - t) * 12 + .1)) * 20) / 20, x: Math.round((P0[k][1] + (x1 - P0[k][1]) * u) * 2) / 2, y: Math.round((P0[k][2] + (y1 - P0[k][2]) * u - h * 4 * v * (1 - v)) * 2) / 2 });
+  }); }, D, { tail: true });
+  return es;
+}
+/* the ways through the tube: up from a node's spout at xa, along, down to the spout at xb. t0 leaves the hand; V px a second */
+const HAND_Y = TY + 176, V0 = 620;
+const upAlong = (t0, xa, V = V0) => [[t0, xa, HAND_Y], [t0 + .4, xa, TY, 0, ease2]], timeTo = (t0, xa, x, V = V0) => t0 + .4 + Math.abs(x - xa) / V;
+const route = (t0, xa, xb, V = V0) => { const t1 = timeTo(t0, xa, xb, V); return [...upAlong(t0, xa), [t1, xb, TY], [t1 + .4, xb, HAND_Y, 0, slowIn]]; };
+const branch = (t0, xa, xb, V = V0) => { const t1 = timeTo(t0, xa, xb, V); return [[t1, xb, TY], [t1 + .4, xb, HAND_Y, 0, slowIn]]; };       /* the copy that leaves the tube at xb */
+
+/* ---------- terminals ---------- */
+/* a terminal from the beat clock: keys [[t, n]]: from t the first n lines; ink(line, i): the colour a row is tinted with, or null */
+function feed(tp, lines, keys, D, ink = () => null) {
+  let was = -1;
+  clockRun(t => {
+    let n = 0; for (const [t0, k] of keys) if (t >= t0) n = k; if (n === was) return; was = n; tp.show(n); const first = Math.max(0, n - tp.rows);
+    for (let r = 0; r < tp.rows; r++) { const i = first + r, c = i < n ? ink(lines[i], i) : null, b = tp.bar(r); put(b, { o: c ? 1 : 0 }); if (c) { b.setAttribute('fill', c); b.setAttribute('fill-opacity', .42); } }
+  }, D, { tail: true });
+  return tp;
+}
+/* a terminal that shows its lines from the start (key moments) */
+const still = (p, lines, at, o = {}) => { const tp = term(p, lines, at, { rows: lines.length, ...o }); tp.show(lines.length); return tp; };
+const rowOf = (lines, s) => { const i = lines.findIndex(l => l.includes(s)); if (i < 0) throw new Error(`ch12: no row with ${s}`); return i; };
+const boxIn = (tp, lines, s, str = s, o = {}) => termBox(tp, rowOf(lines, s), lines[rowOf(lines, s)], str, o);
+const belowRow = (tp, r) => tp.y + 44 + (r + 1) * tp.lineH;
+const key = (p, str, x, y, w = 60, s = 1, o = 0) => { const e = G(p, { x, y, s, o }); mk('rect', { x: -w / 2, y: -24, width: w, height: 56, rx: 10, fill: '#c9c0ae' }, e); mk('rect', { x: -w / 2, y: -30, width: w, height: 56, rx: 10, fill: '#fffdf8', stroke: ROOMS.ink, 'stroke-width': 4 }, e); T(e, str, { y: 8, size: 27, weight: 700, fill: ROOMS.ink, anchor: 'middle' }); return e; };
+/* another run, not the one before: said in a badge */
+const runTag = (p, main, sub, x, y, o = {}) => { const e = pill(p, main, sub, { x: 0, y, bg: '#6b5a48', size: 28, ...o }); return put(e, { o: 1, x: x + e.w / 2 }); };
+/* a sheet of 47 places, one for each message in the bag: filled where the listener heard it */
+function strip47(p, { x, y, w, got, at, h = 34 }) {
+  const g = G(p), cw = w / COUNT, cells = NUMS.map((n, i) => { const on = got.includes(n), r = put(mk('rect', { x: x + i * cw + 2, y, width: cw - 4, height: h, rx: 3, fill: on ? ROOMS.yellow : '#fffdf8', stroke: on ? ROOMS.yellowDk : CL.greyDk, 'stroke-width': 2, ...(on ? {} : { 'stroke-dasharray': '4 4' }) }, g), { o: 0 }); tw(r, { o: 1 }, at(i), .1); return r; });
+  return Object.assign(g, { cells, at: n => x + (NUMS.indexOf(n) + .5) * cw });
+}
+/* a laptop, its screen a picture drawn by fill(g, w, h) */
+function laptop(p, { x, y, s = 1, o = 1, fill } = {}) { const g = G(p, { x, y, s, o }); mk('rect', { x: -100, y: -140, width: 200, height: 128, rx: 10, fill: '#4b5563' }, g); mk('rect', { x: -90, y: -130, width: 180, height: 108, rx: 4, fill: '#eef2f4' }, g); path(g, 'M-118 -12H118L128 0H-128Z', { fill: '#9aa3ad', stroke: '#6b7480', 'stroke-width': 2 }); if (fill) fill(G(g, { x: -90, y: -130 }), 180, 108); return g; }
+/* the sketch of a room as a map (when): walls, two boxes; a sketch, not a real map */
+const sketchMap = (g, w, h, ink = '#3d4249') => { mk('rect', { x: w * .05, y: h * .07, width: w * .9, height: h * .86, fill: '#fff', stroke: ink, 'stroke-width': 5 }, g); [[.366, .455], [.66, .515]].forEach(([x, y]) => mk('rect', { x: w * (x - .054), y: h * (y - .09), width: w * .107, height: h * .18, fill: ink }, g)); };
+
+/* ---------- what the robots do with slips ---------- */
+const TKX = 170, RX = 800, LX = 1430, T_S = TKX + SPOUT, R_S = RX - SPOUT, L_S = LX - SPOUT, RS = .72;
+/* a bag gives when something falls into it, and swings while its robot walks */
+const plop = (bag, t, y = st(bag).y) => { tw(bag, { y: y + 6 }, t, .07, out); tw(bag, { y: y - 2 }, t + .07, .1); tw(bag, { y }, t + .17, .12); };
+function swing(rb, D, t9) { clockRun(t => { const v = clamp01(Math.abs(rb.xAt(t + .04) - rb.xAt(t - .04)) / 40), q = t - t9; put(rb.bag, { r: Math.round((v * 6 * Math.sin(t * 11) + (q > 0 && q < 1.4 ? 9 * Math.exp(-3.4 * q) * Math.sin(q * 11) : 0)) * 2) / 2 }); }, D, { tail: true }); return rb; }
+/* one hand throws a slip up (or lets one go) at t; k < 1: quicker, for a fast row of them */
+const toss = (rb, side, t, k = 1) => { const base = side === 'L' ? 'upL' : 'upR'; if (t - .22 * k < 0) return rb; return rb.to(t - .22 * k, 'dip' + side, .18 * k).to(t - .03 * k, 'toss' + side, .13 * k).to(t + .16 * k, base, .2 * k); };
+/* one hand catches a slip at t */
+const catchAt = (rb, side, t, k = 1) => { if (t - .02 < 0) return rb; return rb.flash(t).to(t - .02, 'dip' + side, .1 * k).to(t + .1 * k, side === 'L' ? 'upL' : 'upR', .24 * k); };
+/* the bag robot's spout: loose in its hand, then hooked onto the tube at t (it touches at the returned time) */
+function hook(spout, rb, D, t) {
+  const home = [st(spout).x, st(spout).y], loose = q => { const [x, y] = rb.handAt(q, 'L'); return [x - 14, y - 44]; };
+  put(spout, { o: 1 }); carry(spout, D, [[0, loose], [t + .12, home, .34, 0, fast]]); put(spout, { r: -16 }); tw(spout, { r: 0 }, t + .1, .3);
+  rb.to(0, 'loadL', .01).to(t, 'hookL', .42).eyes(t - .2, -.6, -.9).to(t + .62, 'upL', .3); const at = t + .46; tw(spout, { s: 1.1 }, at, .08, out); tw(spout, { s: 1 }, at + .08, .2, back); rb.hop(t + .12, 20, .46); return at;
+}
+/* a rubber stamp in the bag robot's right hand, from t0 on */
+function stampTool(p, rb, D, t0) {
+  const g = G(p, { o: 0 }), e = mk('g', { transform: 'rotate(14)' }, g); mk('rect', { x: -7, y: -26, width: 14, height: 24, rx: 5, fill: '#b5834e' }, e); mk('circle', { cy: -30, r: 10, fill: '#8a5f34' }, e); mk('rect', { x: -21, y: -4, width: 42, height: 11, rx: 3, fill: BOT }, e);
+  clockRun(t => { const [x, y] = rb.handAt(t, 'R'); put(g, { x: Math.round((x - 12) * 2) / 2, y: Math.round((y + 18) * 2) / 2 }); }, D, { tail: true }); tw(g, { o: 1 }, t0, .15); return g;
+}
+/* the recording robot (at RX, scale RS) gets slip n at c, stamps it at s and drops it in its bag (there at s + .72) */
+const CHEST = [RX - 8, 640];
+function recordOne(p, D, bot, n, c, s, k) {
+  const go = (e, to, t, d, es) => { if (t + d < D + .02) tw(e, to, t, d, es); };                      /* what does not fit before the beat ends is not begun */
+  const at = [R_S + 8, HAND_Y + 12], M = bot.mouth(), e = slipCard(p, { n, t: stampOf(n), x: at[0], y: at[1], o: 0, s: .46 }); go(e, { o: 1 }, c - .03, .05); go(e, { s: 1 }, c, .2, back);
+  carry(e, D, [[0, at], [c + .02, [at[0], at[1] + 9], .08], [c + .1, at, .16], [s - .46, CHEST, .32, 16], [s + .26, [M[0], M[1] + 14], .42, 46]]); go(e, { s: .86 }, s - .46, .3); if (s + .2 < D) e.stamp(s); else put(e.mark, { o: 0 }); go(e, { r: -5 }, s, .06); go(e, { r: 0 }, s + .06, .16); go(e, { s: .4 }, s + .34, .34); go(e, { o: 0 }, s + .66, .06);
+  catchAt(bot, 'L', c); bot.eyes(c - .3, -.8, -.5).eyes(s - .4, 0, .8).to(s - .46, 'stampUp', .3).to(s - .1, 'stampHit', .1).to(s + .08, 'stampUp', .12).to(s + .26, 'dropR', .3).eyes(s + .3, .8, .7).to(s + .76, 'upL', .26);
+  if (s + 1 < D) { bot.bag.slip(k, s + .7); plop(bot.bag, s + .7); } return e;
+}
+/* the slips a robot holds, in its hands (under them, so the fingers show): each [n, t, side, x, y, r] in the robot's own coordinates */
+function holdSlips(rb, list, s = .92) { const body = rb.tag.parentNode, hold = G(body), hands = [...body.children].filter(c => c.tagName === 'circle').slice(-2); body.insertBefore(hold, hands[0]); return list.map(([n, t, x, y, r]) => slipCard(hold, { n, t, x, y, r, s })); }
+/* a word of a command on its way to what it names: lifted off at t, there at the returned time */
+function wordTo(p, D, str, from, to, t, color, size0, size1, h = 40) {
+  const e = G(p, { x: from[0], y: from[1], o: 0 }), w = screensWidth(str, size0); mk('rect', { x: -w / 2 - 10, y: -size0 * .8, width: w + 20, height: size0 * 1.6, rx: 9, fill: '#fffdf6', stroke: color, 'stroke-width': 4 }, e); T(e, str, { y: size0 * .35, size: size0, weight: 700, fill: color, anchor: 'middle', font: MONO });
+  tw(e, { o: 1 }, t, .1); carry(e, D, [[0, from], [t + .12, to, .62, h]]); tw(e, { s: size1 / size0 }, t + .12, .62, soft); tw(e, { o: 0 }, t + .78, .12); return t + .74;
+}
+/* a slip too small to read: blank, but for its stamp */
+const miniSlip = (p, { x = 0, y = 0, s = 1, o = 0 } = {}) => { const e = G(p, { x, y, s, o }); mk('rect', { x: -13, y: -10, width: 26, height: 20, rx: 4, fill: ROOMS.yellow, stroke: ROOMS.yellowDk, 'stroke-width': 2.5 }, e); mk('rect', { x: -7, y: -1, width: 14, height: 6, rx: 2, fill: 'none', stroke: BOT, 'stroke-width': 1.8 }, e); return e; };
+/* a mouse pointer */
+const pointer = (p, x, y) => { const g = G(p, { x, y }); path(g, 'M0 0V34L9 26L16 41L23 38L16 23H28Z', { fill: '#fff', stroke: '#1d1d1f', 'stroke-width': 3 }); return g; };
+/* the sketched map drawing itself from t over d */
+function drawMap(g, w, h, t, d, ink = '#3d4249') { const wall = path(g, `M${w * .05} ${h * .07}H${w * .95}V${h * .93}H${w * .05}Z`, { stroke: ink, 'stroke-width': 5, fill: 'none' }, { d: 0 }); draw(wall, t, d * .75); [[.366, .455], [.66, .515]].forEach(([x, y], i) => { const b = G(g, { x: w * x, y: h * y, o: 0, s: .4 }); mk('rect', { x: -w * .054, y: -h * .09, width: w * .107, height: h * .18, fill: ink }, b); tw(b, { o: 1, s: 1 }, t + d * (.45 + i * .25), .2, back); }); return t + d; }
+
+/* ---------- the scene most beats share: tube overhead, talker left, the bag robot in the middle, listener right ---------- */
+const stageOf = (p, D, { talker = true, joined = 1, full = 0, plateX = 985 } = {}) => {
+  lobby(p, { floor: LOW }); const tube = overhead(p, { x0: T_S, x1: L_S, drops: [{ x: T_S, o: talker ? 1 : 1 }, { x: R_S, o: joined }, { x: L_S }], plateX });
+  const tk = talker ? named(p, 'talker', { x: TKX, y: LOW, s: RS, pose: 'upR' }) : null, bot = bagBot(p, { x: RX, y: LOW, s: RS, full }), ls = named(p, 'listener', { x: LX, y: LOW, s: RS, pose: 'upL' });
+  return { tube, tk, bot, ls };
+};
+const REC = some('record', [0, 'Starting recording', 'Recording...', 'Subscribed to topic'], true), SUB = "Subscribed to topic '/chatter'", R_SUB = rowOf(REC, SUB);
+const TALK = T_('talker'), talkRow = n => TALK.findIndex(l => l.endsWith(`hello world ${n}`));
+const heardOf = name => [C[name][0], ...heardLines(name)];
+const TERM = '終端機';
+
+/* ---------- beats: [id, title, run(m, D), extra]. S.<beat> holds what the tests read ---------- */
+const BEATS = [
+  ['open', '送完就沒有了', (m, D) => {
+    const p = panel(0); lobby(p, { floor: LOW }); const x0 = 190, x1 = 560, y = 236, SX = 330, EX = 1160, tG = m('gone', -.1);
+    /* the robot drives its round: a way on the floor from a start to a goal */
+    path(p, `M${x0} ${LOW + 16}H${x1 + 60}`, { stroke: ROBOT.talker.dark, 'stroke-width': 6, 'stroke-dasharray': '16 12' }); [[x0 - 158, '起點'], [x1 + 85, '終點']].forEach(([x, w]) => { path(p, `M${x} ${LOW + 16}V${LOW - 74}`, { stroke: CL.greyDk, 'stroke-width': 7 }); path(p, `M${x} ${LOW - 74}h64v34h-64Z`, { fill: '#fffdf8', stroke: CL.greyDk, 'stroke-width': 3 }); T(p, w, { x: x + 32, y: LOW - 49, size: 24, weight: 700, fill: CL.greyDk, anchor: 'middle' }); });
+    const tube = overhead(p, { x0: SX, x1: EX, y, drops: [{ x: SX }, { x: EX }], plateX: 760, plateY: y - 66 }), tk = named(p, 'talker', { x: x0, y: LOW, s: .85, pose: 'upR' }), ls = named(p, 'listener', { x: 1330, y: LOW, s: .95, pose: 'upL' });
+    const N = 6, ns = numsOf(C.talker).slice(0, N), dt = Math.max(.2, (tG - 2.15) / N), go = i => .5 + i * dt, V = 1000, t9 = tk.walk(.2, x1, (x1 - x0) / Math.max(.9, go(N - 1) + .3)); tk.face(t9, 'happy').to(t9 + .1, 'rest', .4); popIn(pill(p, '跑一趟', null, { x: 520, y: 400, bg: ROBOT.talker.dark, size: 34 }), .3); const run1 = p.lastChild;
+    /* it throws one after another into the tube; each falls into listener's hand, and is gone */
+    const arr = i => go(i) + .42 + .16 + (EX - SX) / V + .42; fly(p, D, ns.map((n, i) => { const t = go(i), [hx, hy] = tk.handAt(t, 'R'); toss(tk, 'R', t, .62); catchAt(ls, 'L', arr(i), .6); return { n, pts: [[t, hx, hy - 12], [t + .42, SX, y + 92, 70, ease2], [t + .58, SX, y], [t + .58 + (EX - SX) / V, EX, y], [arr(i), 1186, 588, 0, slowIn]] }; }));
+    /* gone: nothing in the tube, nothing in its hands */
+    const tg = last(tG + .3, arr(N - 1) + .3), hole = G(p, { x: 1186, y: 580, o: 0 }); mk('rect', { x: -26, y: -18, width: 52, height: 36, rx: 6, fill: 'none', stroke: CL.greyDk, 'stroke-width': 3, 'stroke-dasharray': '7 6' }, hole); tw(hole, { o: 1 }, tg - .2, .12); tw(hole, { o: 0, y: 540 }, tg + .5, .5); ls.eyes(0, -.7, -.5).to(tg, 'both', .4).eyes(tg - .1, -.8, .5).eyes(tg + .8, .6, .6).face(tg, 'flat'); popIn(note(p, '送完，就沒有了', 760, 330, CL.greyDk, { size: 36 }), tg + .15);
+    /* the program is changed; once more? */
+    const tC = last(m('change', -.1), tg + .9), card = G(p, { x: 1370, y: 178, o: 0 }); mk('rect', { x: -170, y: -66, width: 340, height: 132, rx: 14, fill: SCREENS.slate }, card); ['M-140 -32H-20', 'M-140 24H10'].forEach(d => path(card, d, { stroke: '#8fd5cb', 'stroke-width': 9 })); const ln = path(card, 'M-140 -4H70', { stroke: SHOP.hi, 'stroke-width': 9 }, { d: 0 }); draw(ln, tC + .35, .5); const ok = G(card, { x: 118, o: 0 }); mk('circle', { r: 30, fill: ROBOT.listener.body }, ok); path(ok, 'M-14 0L-4 12L16 -12', { stroke: '#fff', 'stroke-width': 7 }); popIn(ok, tC + .9); popIn(card, tC); popIn(note(p, '程式改好了', 1370, 74, ROBOT.listener.dark, { size: 32 }), tC + .95); ls.eyes(tC, .2, -.9).to(tC, 'rest', .4).face(tC + .9, 'happy').hop(tC + .95, 14);
+    const tA = last(m('again', -.1), tC + 1.6), bk = path(p, `M${x1 - 10} ${LOW - 330}C${x1 - 120} ${LOW - 440} ${x0 + 60} ${LOW - 440} ${x0 + 20} ${LOW - 210}`, { stroke: ROBOT.talker.dark, 'stroke-width': 7 }, { d: 0 }), hd = path(p, `M${x0 + 2} ${LOW - 238}L${x0 + 20} ${LOW - 204}L${x0 + 46} ${LOW - 232}`, { stroke: ROBOT.talker.dark, 'stroke-width': 7 }, { o: 0 }); gone(run1, tA - .1); draw(bk, tA + .1, .7, soft); tw(hd, { o: 1 }, tA + .75, .12); const q = pill(p, '難道要再跑一趟？', null, { x: 915, y: 520, bg: ROOMS.ink, size: 52 }); popIn(q, tA + .3); thump(q, tA + 1.4, 1.06, 1); ls.face(tA, 'o').eyes(tA, -.8, .1); tk.face(tA, 'o').eyes(tA + .1, -.8, .2).face(tA + .8, 'flat').to(tA + .8, 'tiltL', .4);
+    tk.live(D); ls.live(D); S.open = { tk, ls, hole };
+  }, { lead: false }],
+
+  ['idea', '背袋子的小機器人', (m, D) => {
+    const p = panel(0); lobby(p, { floor: LOW }); const x = 720, s = 1.45, tN = m('name', -.1);
+    /* it comes in, the bag swinging at its side */
+    const bot = bagBot(p, { x: -300, y: LOW, s }), t9 = bot.walk(.1, x, 560); swing(bot, D, t9); bot.hop(t9, 10).face(t9, 'happy').eyes(.1, .7, 0).eyes(t9 + .3, 0, 0); const M = [x + s * 126, LOW - s * 112];
+    const nm = pill(p, 'rosbag', '把訊息錄下來', { x: 690, y: 92, bg: BOT, size: 54 }); popIn(nm, last(tN, t9 + .1)); bot.to(last(tN, t9 + .1), { L: [135, 150], R: [10, -4], head: -6 }, .35).to(last(tN, t9 + .1) + 1, 'rest', .4);
+    const tB = last(m('bag', -.1), t9 + 1.3), bg = pill(p, 'bag ＝ 袋子', null, { x: 1210, y: 700, bg: CANVAS.dark, size: 42, side: 'left', point: 26 }); popIn(bg, tB); plop(bot.bag, tB + .1); bot.to(tB - .1, 'takeR', .3).eyes(tB - .1, .8, .7).to(tB + .9, 'rest', .3);
+    /* the slips go in one by one, each with its time */
+    const tP = last(m('put', -.1), tB + 1.1), dt = .42, L = [0, 1, 2, 3].map(i => {
+      const at = [1180 + (i % 2) * 190, 250 + Math.floor(i / 2) * 130], e = slipCard(p, { n: NUMS[i], t: DUMP[i][0], x: at[0], y: at[1], s: 1.25, o: 0 }), t = tP - .75 + i * .12, u = tP + .25 + i * dt; popIn2(e, t, 1.25, .35);
+      carry(e, D, [[0, at], [u - .16, [at[0] + 6, at[1] - 12], .16], [u, [M[0], M[1] + 8], .46, 50, ease2]]); tw(e, { r: -10 }, u, .3); tw(e, { s: .5 }, u + .14, .32); tw(e, { o: 0 }, u + .43, .06); bot.bag.slip(i, u + .45); plop(bot.bag, u + .45); return e; });
+    bot.eyes(tP - .7, .8, -.5).eyes(tP + .4, .8, .6); const tIn = tP + .25 + 3 * dt + .7;
+    /* and out again, as often as wanted: the bag stays full */
+    const tR = last(m('replay', -.1), tIn); bot.to(tR, 'both', .35).eyes(tR + .1, .8, -.4); popIn(pill(p, '想播幾次，都可以', null, { x: 1200, y: 480, bg: BOT, size: 42 }), tR + .1);
+    const plays = [0, 1, 2].map(k => { const c = [1030 + k * 170, 330], t = tR + .35 + k * .5, g = G(p, { x: c[0], y: c[1], o: 0 }); mk('circle', { r: 52, fill: '#fffdf8', stroke: BOT, 'stroke-width': 6 }, g); path(g, 'M-15 -24L26 0L-15 24Z', { fill: BOT, stroke: BOT, 'stroke-width': 4 }); T(g, `第 ${k + 1} 次`, { y: -70, size: 28, weight: 700, fill: BOT, anchor: 'middle' }); popIn(g, t); const e = miniSlip(p, { x: M[0], y: M[1], s: 2 }); tw(e, { o: 1 }, t, .05); carry(e, D, [[0, [M[0], M[1]]], [t, [c[0], c[1] + 4], .42, 60]]); tw(e, { o: 0 }, t + .4, .1); thump(g, t + .46, 1.12, 1); return g; });
+    bot.live(D); S.idea = { bot, L, plays };
+  }, { lead: false }],
+
+  ['record', '怎麼錄', (m, D) => {
+    const p0 = panel(0), p = G(p0); lobby(p, { floor: LOW }); const cmd = C.record[0], tC = m('cmd', -.15), size = 44;
+    const tp = term(p, [cmd], { x: 90, y: 30, w: 1420 }, { rows: 1, size, title: TERM, o: 1 }), [s0, e0] = typing(tC, 0, cmd, 42), tO = last(m('out', -.1), e0 + .15); runTerm(tp, [cmd], [[0, 0], s0, [e0, 1]], D, { until: tO }); slideIn(tp, .1, { dy: -90 });
+    const [B, Tp] = [`-o ${BAG}`, `--topics ${TOPIC}`], b1 = termBox(tp, 0, cmd, B, { stroke: '#f0d9a6' }), b2 = termBox(tp, 0, cmd, Tp, { stroke: '#cdbdf4' }), foot = tp.y + tp.h + 6, at = str => termAtStr(tp, 0, cmd, str);
+    /* it sets its bag down, and watches the command being typed */
+    const bot = bagBot(p, { x: 1000, y: LOW, s: 1, bag: false, pose: 'rest' }), bag = bagArt(p, { x: 500, y: LOW, s: 2.3, label: BAG, loops: true }); const td = setDown(bag, .25, { h: 90 }); const t9 = bot.walk(.1, 800, 320); bot.eyes(.1, -.8, .3).eyes(tC, 0, -.9).hop(e0, 10); put(bag.tag, { o: 0, s: 1 });
+    /* the name flies onto the bag's label */
+    tw(b1, { o: 1 }, tO, .15); popIn(note(p, '袋子的名字', 240, 330, CANVAS.dark, { size: 34 }), tO + .15); const to1 = [500, LOW - 38 * 2.3], z1 = wordTo(p, D, BAG, at(BAG), to1, tO + .2, BOT, 40, 27, -30); tw(bag.tag, { o: 1 }, z1, .08); thump(bag.tag, z1 + .02, 1.16, 1); plop(bag, z1, LOW); const a1 = arrowTo(p, [at(B)[0], foot], [500, 396], CANVAS.dark, { w: 7 }); tw(a1, { o: 1 }, z1, .25); bot.to(tO, 'reachL', .35).eyes(tO, -.9, -.5).eyes(z1, -.9, .5);
+    /* and the topic onto the tube */
+    const tT = last(m('topic', -.1), z1 + .35), tube = overhead(p, { x0: 1180, x1: 1700, y: 520, drops: [], plateX: 1330, plateY: 438 }); put(tube, { x: 540 }); tw(tube, { x: 0 }, tT - .3, .5, back); put(tube.plate, { o: 0, s: 1 }); tw(b2, { o: 1 }, tT, .15); popIn(note(p, '要錄哪一個 topic', 1330, 610, ROOMS.violet, { size: 34 }), tT + .15); const z2 = wordTo(p, D, TOPIC, at(TOPIC), [1330, 438], tT + .2, ROOMS.violetDk, 40, 28, -20); tw(tube.plate, { o: 1 }, z2, .08); thump(tube.plate, z2 + .02, 1.16, 1); const a2 = arrowTo(p, [at(Tp)[0], foot], [1310, 398], ROOMS.violetDk, { w: 7 }); tw(a2, { o: 1 }, z2, .25); bot.to(tT, 'reachR', .35).eyes(tT, .9, -.5).eyes(z2, .9, .1);
+    /* several: one after another */
+    const tM = last(m('many', -.1), z2 + .5), g2 = G(p0, { o: 0 }), M = C.many[0]; plain(g2); lobby(g2, { floor: LOW }); tw(g2, { o: 1 }, tM, .25); tw(p, { o: 0 }, tM + .27, .05); const t2 = still(g2, [M], { x: 60, y: 30, w: 1480 }, { size: 40, title: '另一個例子：一次錄兩個', o: 1 }), two = M.split('--topics ')[1].split(' '), bb = bagBot(g2, { x: 800, y: LOW, s: 1, pose: 'rest' }); let z = tM + .35;
+    const tubes = two.map((w, i) => { const x = [330, 1270][i], tt = overhead(g2, { x0: x - 210, x1: x + 210, y: 430, drops: [], name: w, plateX: x, plateY: 350 }), bx = termBox(t2, 0, M, w, { stroke: '#cdbdf4' }), f = termAtStr(t2, 0, M, w); put(tt, { x: i ? 640 : -640 }); tw(tt, { x: 0 }, z - .15, .45, back); put(tt.plate, { o: 0, s: 1 }); tw(bx, { o: 1 }, z, .15); const q = wordTo(g2, D, w, f, [x, 350], z + .05, ROOMS.violetDk, 36, 28, -20), ar = arrowTo(g2, [f[0], t2.y + t2.h + 6], [x + (i ? -20 : 90), 314], ROOMS.violetDk, { w: 6 }); tw(tt.plate, { o: 1 }, q, .08); thump(tt.plate, q + .02, 1.16, 1); tw(ar, { o: 1 }, q, .2); bb.eyes(z, i ? .8 : -.8, -.5).to(z, i ? 'both' : { L: [44, 128], R: [10, -4], head: -3 }, .35); z = q + .1; return tt; });
+    popIn(note(g2, '想錄幾個，就接著寫幾個', 1250, 560, ROOMS.violet, { size: 34 }), z + .1); bb.face(z, 'happy').eyes(z + .3, 0, 0); bot.live(D); bb.live(D); S.record = { bag, tube, tubes };
+  }, { lead: false }],
+
+  ['sub', '它也是訂閱者', (m, D) => {
+    const p = panel(0), V = 720, run = (R_S - T_S) / V;
+    /* first the times. The first slip is caught at c0 and stamped at s0; one cycle lasts dt (0.1 s in the real run). The last slip
+       sent before it subscribed goes past at pass; then the spout is hooked on (at), and only then can one be caught */
+    const c0 = last(m('copy', .3), m('stamp', -1.5), m('pipe', 1.5)), s0 = last(m('stamp', .05), c0 + 1.1), dt = Math.max(2.1, s0 - c0 + 1.05), pass = c0 - .4 - dt, leave = n => c0 - .8 - run + (n - FIRST) * dt, caught = n => c0 + (n - FIRST) * dt, stampAt = n => s0 + (n - FIRST) * dt;
+    const Z = stageOf(p, D, { joined: 0 }), { tube, tk, bot, ls } = Z, from = FIRST - 3, to = FIRST + Math.max(1, Math.floor((D + .4 - c0) / dt)), at = hook(tube.drops[1], bot, D, last(m('pipe', -.1), pass - .25)), arrive = n => timeTo(leave(n), T_S, L_S, V) + .4;
+    const list = []; for (let n = from; n <= to + 1; n++) { list.push({ n, pts: route(leave(n), T_S, L_S, V) }); if (n >= FIRST) list.push({ n, pts: branch(leave(n), T_S, R_S, V) }); toss(tk, 'R', leave(n)); if (arrive(n) < D + .5) catchAt(ls, 'L', arrive(n)); } fly(tube.inside, D, list);
+    /* those that pass over its head: it looks after them */
+    [FIRST - 2, FIRST - 1].forEach(n => { const t = leave(n) + .4 + run; if (t > .3) bot.eyes(t - .5, -.6, -.9, .2).eyes(t + .15, .7, -.9, .3); }); bot.face(0, 'smile').face(at, 'happy').face(at + 1, 'smile');
+    /* in its hand: stamped, then into the bag */
+    const ns = []; for (let n = FIRST; n <= to; n++) ns.push(n); const cards = ns.map(n => recordOne(p, D, bot, n, caught(n), stampAt(n), n - FIRST)); stampTool(p, bot, D, c0 + .5);
+    /* the two terminals: talker's lines as they leave; the recorder's Subscribed line as the spout touches the tube */
+    const tt = term(p, TALK, { x: 16, y: 16, w: 520 }, { rows: 8, size: 22, title: 'talker 的終端機', o: 1 }), kk = [[0, talkRow(from - 1) + 1]]; for (let n = from; n <= to + 1; n++) kk.push([Math.max(0, leave(n)), talkRow(n) + 1]); feed(tt, TALK, kk, D);
+    const tr = term(p, REC, { x: 556, y: 16, w: 1028 }, { rows: REC.length, size: 25, title: '錄的終端機', o: 1 }); feed(tr, REC, [[0, R_SUB - 1], [at - .07, R_SUB + 1], [at, REC.length]], D);
+    const sb = pill(p, '訂閱者', '和 listener 一樣', { x: 0, y: 572, bg: BOT, size: 30 }); put(sb, { x: 930 + sb.w / 2 }); popIn(sb, at + .25);
+    /* the line that says so */
+    const tL = last(m('line', -.1), at + .8, s0 + .8), bx = boxIn(tr, REC, SUB); gone(sb, tL - .1, .3); tw(bx, { o: 1 }, tL, .2); tw(bx, { 'a_stroke-width': 7 }, tL + .3, .15); tw(bx, { 'a_stroke-width': 3 }, tL + .5, .3); popIn(pill(p, '看到這一行，才真的開始錄', null, { x: 1240, y: belowRow(tr, R_SUB) + 40, bg: '#a0740c', size: 30, side: 'up', point: 16, px: 0 }), tL + .2);
+    /* the ones sent before: not in the bag, which starts with the first two it caught */
+    const tB = last(m('before', -.1), stampAt(FIRST + 1) + .8), b4 = G(p); [3, 2, 1].forEach((k, i) => { const g = G(b4, { x: 376 + i * 84, y: 695, o: 0 }); mk('rect', { x: -36, y: -23, width: 72, height: 46, rx: 6, fill: '#fffdf8', stroke: CL.greyDk, 'stroke-width': 3, 'stroke-dasharray': '7 6' }, g); T(g, String(FIRST - k), { y: 10, size: 28, weight: 700, fill: CL.greyDk, anchor: 'middle', font: MONO }); popIn(g, tB + .1 + i * .15); }); const nb = pill(b4, '之前送的：不在袋子裡', null, { x: 460, y: 638, bg: CL.greyDk, size: 26 }); popIn(nb, tB + .05);
+    const win = G(p, { x: 1090, y: 675, o: 0 }), W = G(win, { x: -1090, y: -675 }); mk('rect', { x: 966, y: 612, width: 262, height: 126, rx: 14, fill: '#fffdf8', stroke: CANVAS.dark, 'stroke-width': 4 }, W); path(W, 'M967 664L932 690L967 700Z', { fill: '#fffdf8', stroke: CANVAS.dark, 'stroke-width': 4 }); mk('rect', { x: 965, y: 667, width: 8, height: 30, fill: '#fffdf8' }, W); T(W, '袋子裡，從這張開始', { x: 1097, y: 643, size: 24, weight: 700, fill: CANVAS.dark, anchor: 'middle' }); [0, 1].forEach(k => slipCard(W, { n: NUMS[k], t: DUMP[k][0], x: 1028 + k * 108, y: 695, s: .92 })); popIn(win, tB + .7); gone(tube.plate, tB + .5, .2);
+    rateBadge(p, [[.2, null, .1 / dt]]); [tk, bot, ls].forEach(r => r.live(D)); S.sub = { tr, tt, cards, bot, spout: tube.drops[1], win };
+  }, { lead: false }],
+
+  ['q1', '小測驗：第一張是幾號', (m, D) => {
+    const p = panel(0); lobby(p, { floor: LOW }); const R = some('q1Record', [0, SUB]), TL = T_('q1Talker').filter(l => l.includes('hello world')), kl = TL.findIndex(l => l.endsWith(`world ${Q1_LAST}`)), y = TY - 28, xt = 278, xr = 480;
+    runTag(p, '另外一次錄製', null, 16, 34); const tube = overhead(p, { x0: xt, x1: xr, y, drops: [{ x: xt }, { x: xr }], name: null }), tk = named(p, 'talker', { x: 144, y: LOW, s: RS, pose: 'upR' }), bot = bagBot(p, { x: 614, y: LOW, s: RS, pose: 'upL' }); put(pill(p, TOPIC, null, { x: 379, y, bg: ROOMS.violet, size: 23, font: MONO, line: ROOMS.violetDk }), { o: 1 });
+    /* the command, and talker's last line before the recorder is subscribed: then the spout goes on */
+    const a = term(p, TL, { x: 16, y: 66, w: 520 }, { rows: 2, size: 22, title: 'talker 的終端機', o: 1 }), b = term(p, R, { x: 16, y: 196, w: 840 }, { rows: R.length, size: 22, title: '錄的終端機', o: 1 }), tQ = m('start', 0), [s0, e0] = typing(tQ, 0, R[0], 55), at = hook(tube.drops[1], bot, D, last(e0 + .35, tQ + 1)), dt = .5, n0 = 5;
+    feed(a, TL, [[0, kl + 1 - n0], ...[...Array(n0)].map((_, i) => [at - .12 - (n0 - 1 - i) * dt, kl + 2 - n0 + i])].filter(([t], i) => !i || t > 0), D); [...Array(n0)].forEach((_, i) => { const t = at - .12 - (n0 - 1 - i) * dt; if (t > .3) toss(tk, 'R', t, .8); }); fly(tube.inside, D, [...Array(n0)].map((_, i) => { const t = at - .12 - (n0 - 1 - i) * dt; return t > .3 ? { n: Q1_LAST - n0 + 1 + i, pts: [[t, xt, HAND_Y - 28], [t + .34, xt, y, 0, ease2], [t + .34 + (xr - 26 - xt) / 420, xr - 26, y]] } : null; }).filter(Boolean)); runTerm(b, R, [[0, 0], s0, [e0, 1], [at, R.length]], D, { until: at }); [m('qz')].forEach(t => tk.hop(t, 12));
+    /* the first one comes down the spout: face down */
+    const tF = last(m('first', 0), at + .5), q = G(p, { x: xr, y, o: 0, s: .46 }); mk('rect', { x: -52, y: -40, width: 104, height: 80, rx: 7, fill: ROOMS.yellow, stroke: ROOMS.yellowDk, 'stroke-width': 3 }, q); T(q, '?', { y: 21, size: 60, weight: 800, fill: ROOMS.ink, anchor: 'middle' }); tw(q, { o: 1 }, tF - .3, .08); carry(q, D, [[0, [xr, y]], [tF - .3, [xr + 8, HAND_Y + 6], .4, 0, slowIn], [tF + .45, [770, 545], .5, 60]]); tw(q, { s: 1 }, tF + .45, .5); catchAt(bot, 'L', tF + .1); popIn(note(p, '第一張', 770, 478, CANVAS.dark, { size: 26 }), tF + .95); const ans = slipCard(p, { n: Q1_FIRST, t: Q1_DUMP[0][0], x: 770, y: 545, o: 0 });
+    bot.eyes(tF - .3, -.7, -.4).eyes(tF + .5, .8, -.3); rateBadge(p, [[Math.max(.2, at - .12 - (n0 - 1) * dt), at, .1 / dt]]); tk.live(D); bot.live(D); S.q1 = { q, ans, bot, tk, tube, spout: tube.drops[1], a, b };
+  }, { lead: false, ask: done => quiz(Q_CARD, [Q1], done, bi('小測驗', 'Quick check')) }],
+
+  ['stop', '按 Ctrl-C 結束', (m, D) => {
+    const p = panel(0); lobby(p, { floor: LOW }); const L = some('record', [0, SUB, 'Writing remaining messages', 'Recording stopped'], true), tK = last(m('ctrlc', 0), .9), k0 = rowOf(L, 'Writing');
+    const x = 760, s = 1.1, bot = bagBot(p, { x, y: LOW, s, full: 3, pose: 'both' }); ctrlC(p, tK, 280, 560, 1.6);
+    /* what it still holds: two in one hand, one in the other; after Ctrl-C they go into the bag: the right hand's one, then the left hand's two, one behind the other */
+    const at = [[-206, -146, -46], [-150, -188, -4], [155, -187, 10]], held = holdSlips(bot, NUMS.slice(-3).map((n, i) => [n, stampOf(n), ...at[i]])), tP = last(m('pack', -.1), tK + .55), u = i => tP + .35 + [0, .75, .85][i], tn = note(p, '還在手上的', 520, 690, ROOMS.yellowDk, { size: 28 }); popIn(tn, .25); gone(tn, tP + .1);
+    [2, 1, 0].forEach((h, i) => { const e = held[h], [hx, hy] = at[h], t = u(i); carry(e, D, [[0, [hx, hy]], [t, [126, -112], .46, h === 2 ? 6 : 60]]); tw(e, { r: 0 }, t, .4); tw(e, { s: .4 }, t + .14, .32); tw(e, { o: 0 }, t + .43, .06); bot.bag.slip(3 + i, t + .45); plop(bot.bag, t + .45); });
+    const R1 = { L: [44, 128], R: [34, 8], head: 7 }, R2 = { L: [30, -20], R: [34, 8], head: 9 }; bot.face(tK + .05, 'o').hop(tK + .05, 10).eyes(.2, -.6, .5).eyes(tK, -.7, .3).eyes(tP, .8, .6).face(tP, 'smile').to(u(0), R1, .44).to(u(2), R2, .3).to(u(2) + .55, 'rest', .3);
+    /* the index: metadata.yaml, hung on the bag, filled in line by line */
+    const tI = last(m('index', -.1), u(2) + .7), card = G(p, { x: 1240, y: 470, o: 0 }), str = path(G(p, { x: 1240, y: 470 }), 'M-278 166L-150 100', { stroke: CANVAS.dark, 'stroke-width': 5 }, { d: 0 }); mk('rect', { x: -170, y: -66, width: 340, height: 214, rx: 10, fill: '#fffdf6', stroke: BOT, 'stroke-width': 4 }, card); mk('circle', { cx: -146, cy: 96, r: 7, fill: CANVAS.dark }, card); T(card, META, { y: -26, size: 30, weight: 700, fill: BOT, anchor: 'middle', font: MONO }); path(card, 'M-150 -8H150', { stroke: '#d8cfbb', 'stroke-width': 3 });
+    draw(str, tI, .3); popIn(card, tI + .2); popIn(note(p, '目錄', 1240, 372, BOT, { size: 32 }), tI + .35); const rows = [TOPIC, `${COUNT} 筆`, secs(DURA)].map((w, i) => { const e = T(card, w, { x: 0, y: 32 + i * 40, size: 28, weight: 700, fill: ROOMS.ink, anchor: 'middle', font: i ? UI : MONO, o: 0 }); tw(e, { o: 1 }, tI + .55 + i * .28, .15); return e; }); bot.eyes(tI, .9, -.1).to(tI, 'reachR', .35).to(tI + 1.3, 'rest', .4);
+    const tE = last(m('done', -.1), tI + 1.35), tp = term(p, L, { x: 16, y: 16, w: 1568 }, { rows: L.length, size: 25, title: '錄的終端機', o: 1 }); feed(tp, L, [[0, k0 - 1], [tP, k0 + 1], [tE, L.length]], D); const bx = boxIn(tp, L, 'Recording stopped'); tw(bx, { o: 1 }, tE + .25, .2); popIn(note2(p, '看到這一行，才算錄完', tp.x + 44 + screensWidth(lineWith(L, 'Recording stopped'), tp.size), belowRow(tp, rowOf(L, 'Recording stopped')) - tp.lineH / 2, '#a0740c', { size: 26 }), tE + .45);
+    bot.eyes(tE, .1, -.9).face(tE + .4, 'happy').hop(tE + .45, 14).live(D); S.stop = { tp, held, bot, card, rows };
+  }, { lead: false }],
+
+  ['close', '直接關掉視窗', (m, D) => {
+    const p = panel(0), A = G(p), B = G(p, { o: 0 }); lobby(A, { floor: LOW });
+    const L = some('closeRecord', [0, 'Starting recording', 'Recording...', SUB], true), tC = last(m('x', 1.55), 1.8), win = G(A), tp = still(win, L, { x: 270, y: 72, w: 1060 }, { size: 25, title: '錄的終端機', o: 1 }), xx = tp.x + tp.w - 26, xy = tp.y + 18, x = 800, s = .86, bot = bagBot(A, { x, y: LOW, s, pose: 'both', full: 0 });
+    /* a close button larger than the panel's own dots; the pointer comes to it and clicks: the window goes */
+    const cb = G(win, { x: xx, y: xy }); mk('rect', { x: -22, y: -15, width: 44, height: 30, rx: 6, fill: '#ece6da' }, cb); path(cb, 'M-7 -7L7 7M7 -7L-7 7', { stroke: '#2a2a2a', 'stroke-width': 4.5 }); const cur = pointer(A, 1470, 520), lab = note(A, '直接關掉', 1462, xy + 60, ROOMS.ink, { size: 30 }), tX = Math.min(tC - .9, m('x', 0)); tw(cur, { x: xx + 2, y: xy + 2 }, tC - 1.25, .85, soft); popIn(lab, tX + .3); tw(cb, { s: 1.25 }, tC - .4, .15); tw(cur, { s: .8 }, tC - .1, .08); tw(cur, { s: 1 }, tC, .12); tw(cb, { s: .95 }, tC - .08, .07);
+    const k = .03; tw(win, { s: k, x: xx * (1 - k), y: xy * (1 - k) }, tC + .06, .22, slowIn); tw(win, { o: 0 }, tC + .25, .05); [lab, cur].forEach(e => gone(e, tC + .35)); const hole = put(mk('rect', { x: tp.x, y: tp.y, width: tp.w, height: tp.h, rx: 10, fill: 'none', stroke: CL.greyDk, 'stroke-width': 4, 'stroke-dasharray': '14 11' }, A), { o: 0 }); tw(hole, { o: 1 }, tC + .28, .15); popIn(note(A, '視窗關掉了', 800, 190, CL.greyDk, { size: 34 }), tC + .4);
+    /* the slips are still in its hands: two in each. It looks at the bag, and has no time to put them away */
+    const tL = last(m('lost', -.1), tC + .6), tS = tL + .75, at = [[-214, -146, -46], [-150, -194, -4], [214, -146, 46], [150, -194, 4]], fly1 = [[-340, -330, -48], [-160, -430, -20], [300, -330, 46], [150, -430, 22]], held = holdSlips(bot, at.map(([hx, hy, r], i) => [HELD[i][1], HELD[i][0], hx, hy, r]), 1.05);
+    held.forEach((e, i) => { const t = tS + (i % 2) * .03, [a, b, r] = fly1[i], land = [a * (a < 0 ? 1.4 : 1.12), -44 + (i % 2) * 12]; carry(e, D, [[0, at[i].slice(0, 2)], [t, [a, b], .55, 0, fast], [t + .55, land, 1.05, -30 + i * 6, slowIn]]); tw(e, { r }, t, .55, out); tw(e, { r: r * 1.9 }, t + .55, 1.05); tw(e, { o: 0 }, t + 1.75, .5); });
+    bot.eyes(.2, -.3, .5).eyes(tC - .5, .5, -.9).face(tC + .1, 'o').hop(tC + .1, 16).eyes(tL, -.7, .4).to(tL + .25, { L: [44, 128], R: [44, 128], head: 8 }, .25).eyes(tL + .3, .8, .6).to(tS, 'cheer', .25).eyes(tS + .1, 0, -.9).to(tS + .75, 'shrug', .35).eyes(tS + .9, -.6, .5).face(tS + .9, 'flat').sleep(tS + 1.9).live(D); popIn(note(A, '來不及收進袋子', 1230, 640, BOT, { size: 34 }), tS + .45); popIn(note(A, '袋子是空的', 1230, 710, CANVAS.dark, { size: 28 }), tS + 1.3); plop(bot.bag, tS + 1.3);
+    /* what is left on the disk */
+    const tZ = last(m('zero', -.1), tS + 2.2); lobby(B, { floor: LOW }); tw(B, { o: 1 }, tZ - .1, .25); tw(A, { o: 0 }, tZ + .17, .05); const L1 = C.closeLs, L2 = C.closeInfo, t1 = term(B, L1, { x: 60, y: 90, w: 1480 }, { rows: L1.length, size: 36, title: TERM, o: 1 }), t2 = term(B, L2, { x: 60, y: 330, w: 1480 }, { rows: L2.length, size: 32, title: TERM, o: 1 }), [s1, e1] = typing(tZ, 0, L1[0], 60), zero = L1.at(-1), bx = termBox(t1, L1.length - 1, zero.replace(/ 0 /, ' \u0001 '), '\u0001', { stroke: '#ff8a7a' });
+    const tW = last(m('waste', -.1), e1 + .9), [s2, e2] = typing(tW - .1, 0, L2[0], 70); runTerm(t1, L1, [[0, 0], s1, [e1, 1], [e1 + .12, L1.length]], D, { until: tW - .15 }); put(t2, { o: 0 }); tw(t2, { o: 1 }, tW - .3, .2); runTerm(t2, L2, [[0, 0], s2, [e2, 1], [e2 + .12, L2.length]], D); tw(bx, { o: 1 }, e1 + .3, .15); popIn(note(B, '0 位元組：空的', 1290, 178, CL.bad, { size: 34 }), e1 + .4);
+    const bg = bagArt(B, { x: 420, y: LOW, s: 1.7, loops: true, label: cmdOf(L2).split(' ').at(-1) }), b2 = bagBot(B, { x: 800, y: LOW, s: .7, bag: false }); tw(put(bg, { r: 0 }), { r: -7 }, e1 + .5, .18); tw(bg, { r: 5 }, e1 + .7, .2); tw(bg, { r: 0 }, e1 + .92, .18); b2.face(0, 'flat').eyes(0, -.8, .4).to(e1 + .5, 'tiltL', .3).to(tW + .5, { L: [16, -60], R: [16, -60], head: -9 }, .5).live(D); popIn(pill(B, '這一次白錄了', null, { x: 1180, y: 640, bg: ROOMS.ink, size: 44 }), e2 + .3); runTag(p, '另外一次錄製', '沒有按 Ctrl-C', 16, 36); S.close = { win, slips: held, bot, B };
+  }, { lead: false }],
+
+  ['info', '袋子裡有什麼', (m, D) => {
+    const p = panel(0), A = G(p), B = G(p, { o: 0 }); lobby(A, { floor: LOW }); const I = some('info', [0, 'Duration:', 'Messages:', 'Topic information:']), [s0, e0] = typing(m('cmd', 0), 0, I[0], 45), tp = term(A, I, { x: 16, y: 16, w: 1568 }, { rows: I.length, size: 25, title: TERM, o: 1 }); slideIn(tp, .1, { dy: -80 }); runTerm(tp, I, [[0, 0], s0, [e0, 1], [e0 + .2, I.length]], D);
+    const y = 610, bag = bagArt(A, { x: 170, y: LOW, s: 2.1, full: 6, loops: true, label: BAG }), M = [170, LOW - 200]; plop(bag, e0 + .3);
+    const box = (key, str, color, t) => { const bx = boxIn(tp, I, key, str, { stroke: color }); tw(bx, { o: 1 }, t, .15); tw(bx, { 'a_stroke-width': 7 }, t + .1, .12); tw(bx, { 'a_stroke-width': 3 }, t + .22, .25); };
+    /* which topic: a tag on the bag. How many: they come out in a row, first to last. How long: from the first stamp to the last */
+    const tT = last(m('topic', -.1), e0 + .5), tN = last(m('count', -.1), tT + .7), tU = last(m('dur', -.1), tN + 1.1); box('Topic information:', TOPIC, '#cdbdf4', tT); const pt = pill(A, TOPIC, null, { x: 170, y: 420, bg: ROOMS.violet, size: 34 }); popIn(pt, tT + .15); plop(bag, tT + .2);
+    const xs = [420, 540, 660, 960, 1080, 1200], ids = [0, 1, 2, COUNT - 3, COUNT - 2, COUNT - 1], row = G(A), slips = ids.map((k, i) => { const e = slipCard(row, { n: NUMS[k], t: DUMP[k][0], x: M[0], y: M[1], s: .5, o: 0 }), t = tN - .1 + i * .13; tw(e, { o: 1 }, t, .06); carry(e, D, [[0, M], [t, [xs[i], y], .42, 60]]); tw(e, { s: 1.05 }, t, .42); return e; }); const dots = T(row, '……', { x: 810, y: y + 8, size: 44, weight: 700, fill: ROOMS.dim, anchor: 'middle', o: 0 }); tw(dots, { o: 1 }, tN + .55, .15); box('Messages:', String(COUNT), SCREENS.str, tN); popIn(pill(A, `一共 ${COUNT} 筆`, null, { x: 810, y: 500, bg: '#a0740c', size: 34 }), tN + .62);
+    box('Duration:', infoOf('info', 'Duration:'), '#b9c9e2', tU); [0, 5].forEach((k, i) => { tw(slips[k].mark, { s: 1.2 }, tU + .1 + i * .55, .12); tw(slips[k].mark, { s: 1 }, tU + .3 + i * .55, .25); }); const sh = path(A, 'M400 678H1226', { stroke: BOT, 'stroke-width': 6 }, { d: 0 }), hd = path(A, 'M1204 664L1230 678L1204 692', { stroke: BOT, 'stroke-width': 6 }, { o: 0 }); draw(sh, tU + .15, .5, soft); tw(hd, { o: 1 }, tU + .6, .08); popIn(pill(A, `從 ${secs(0)} 到 ${secs(DURA)}`, null, { x: 810, y: 726, bg: BOT, size: 34 }), tU + .65);
+    /* a bag is a folder: the file with the messages and the index rise out of it */
+    const tF = last(m('dir', -.1), tU + 1.3); lobby(B, { floor: LOW }); tw(B, { o: 1 }, tF, .25); tw(A, { o: 0 }, tF + .27, .05); const LS = C.ls, tl = term(B, LS, { x: 16, y: 16, w: 700 }, { rows: LS.length, size: 32, title: TERM, o: 1 }), [s1, e1] = typing(tF + .1, 0, LS[0], 45); runTerm(tl, LS, [[0, 0], s1, [e1, 1], [e1 + .12, LS.length]], D); const fo = G(B, { x: 430, y: LOW }); path(fo, 'M-300 -330H-70L-40 -290H300V0H-300Z', { fill: '#c9a45f', stroke: '#8a6a34', 'stroke-width': 4 }); T(fo, BAG, { x: -280, y: -296, size: 30, weight: 700, fill: '#4a3714', font: MONO });
+    [[MCAP, '訊息都在這裡', ROOMS.yellow], [META, '目錄', '#fffdf6']].forEach(([w, sub, c], i) => { const e = G(fo, { x: -146 + i * 292, y: 30 }); mk('rect', { x: -134, y: -96, width: 268, height: 170, rx: 8, fill: c, stroke: '#8a6a34', 'stroke-width': 3 }, e); path(e, 'M-104 -58H104M-104 -34H60', { stroke: '#c4a66a', 'stroke-width': 6 }); T(e, w, { y: 12, size: Math.min(24, 24 * 250 / screensWidth(w, 24)), weight: 700, fill: ROOMS.ink, anchor: 'middle', font: MONO }); T(e, sub, { y: 52, size: 26, weight: 700, fill: ROOMS.dim, anchor: 'middle' }); tw(e, { y: -132 }, e1 + .2 + i * .2, .45, back); });
+    path(fo, 'M-318 -72H318L300 0H-300Z', { fill: '#e0bf7d', stroke: '#8a6a34', 'stroke-width': 4 }); mk('rect', { x: -330, y: 3, width: 660, height: 160, fill: CL.floor }, fo); T(fo, 'bag ＝ 一個資料夾', { y: -24, size: 34, weight: 700, fill: '#4a3714', anchor: 'middle' });
+    /* the whole folder goes to someone else */
+    const tM = last(m('move', -.1), e1 + .9), pc = laptop(B, { x: 1290, y: LOW, s: 2 }), tL = tM - .35; [pc].forEach(e => { put(e, { x: 1290 + 720 }); tw(e, { x: 1290 }, tL, .5, back); }); popIn(note(B, '同學的電腦', 1290, 432, CL.slate, { size: 28 }), tL + .4); const cp = G(B, { x: 430, y: 560, s: .5, o: 0 }); path(cp, 'M-300 -330H-70L-40 -290H300V0H-300Z', { fill: '#c9a45f', stroke: '#8a6a34', 'stroke-width': 9 });
+    /* arrived: both files are in it */
+    [[-140, ROOMS.yellow], [140, '#fffdf6']].forEach(([x, c], i) => { const e = G(cp, { x }); mk('rect', { x: -120, y: -200, width: 240, height: 180, rx: 12, fill: c, stroke: '#8a6a34', 'stroke-width': 9 }, e); path(e, 'M-80 -150H80M-80 -110H30', { stroke: '#c4a66a', 'stroke-width': 14 }); tw(e, { y: -170 }, tM + 1.9 + i * .6, .45, back); });
+    path(cp, 'M-318 -210H318L300 0H-300Z', { fill: '#e0bf7d', stroke: '#8a6a34', 'stroke-width': 9 }); T(cp, BAG, { y: -80, size: 84, weight: 700, fill: '#4a3714', anchor: 'middle', font: MONO });
+    const a2 = arrowTo(B, [770, 600], [1010, 600], CL.slate, { w: 9 }); tw(a2, { o: 1 }, tM + .2, .2); popIn(pill(B, '整個資料夾一起複製', null, { x: 890, y: 380, bg: CL.slate, size: 38 }), tM + .25); tw(cp, { o: 1 }, tM + .3, .12); carry(cp, D, [[0, [430, 560]], [tM + .3, [1290, 652], .95, 10]]); tw(cp, { s: .38 }, tM + .3, .95, soft); tw(pc, { s: 2.05 }, tM + 1.24, .08); tw(pc, { s: 2 }, tM + 1.32, .2, back); S.info = { tp, slips, B, cp };
+  }, { lead: false }],
+
+  ['play', '播給 listener 聽', (m, D) => {
+    const p = panel(0), tOn = last(m('only', -.1), 1.3), Z = stageOf(p, D, { talker: false, full: 6 }), { tube, bot, ls } = Z;
+    /* talker is closed, and leaves its place empty */
+    const tk = named(p, 'talker', { x: TKX, y: LOW, s: RS, pose: 'upR' }); ctrlC(p, .55, 170, 420, .8); const cc = p.lastChild; tk.face(.55, 'o').to(.6, 'rest', .3).sleep(.8).live(D); tw(tk, { o: 0 }, tOn - .25, .35); gone(cc, tOn - .2); const gh = ghost(p, ['talker', '關掉了'], { x: TKX, y: LOW, s: RS }); tw(gh, { o: 1 }, tOn, .3); ls.eyes(tOn - .2, -.8, 0).eyes(tOn + 1, 0, 0).hop(tOn + .1, 8);
+    const L = some('play', [0, 'Set rate to 1', 'Playback until timestamp']), H = heardOf('playListener'), t1 = term(p, L, { x: 16, y: 16, w: 850 }, { rows: L.length, size: 22, title: '播放的終端機', o: 1 }), t2 = term(p, H, { x: 890, y: 16, w: 694 }, { rows: 8, size: 22, title: 'listener 的終端機', o: 1 }), [s0, e0] = typing(last(m('cmd', 0), tOn + .4), 0, L[0], 42); runTerm(t1, L, [[0, 0], s0, [e0, 1], [e0 + .15, L.length]], D, { until: e0 + .2 });
+    /* out of the bag, across, and up its own spout into the same tube, at the recorded spacing (slowed down) */
+    const N = 12, t0 = last(m('send', .15), e0 + .75), dt = Math.max(.72, (D - t0 - 1.6) / 10.4), k1 = Math.min(1, dt / .84), go = k => t0 + (DUMP[k][0] / .1) * dt, arr = k => timeTo(go(k), R_S, L_S) + .4, keys = [[0, 1]], M = bot.mouth();
+    const TAKE = { L: [44, 100], R: [30, -4], head: 8 }, PASS = { L: [38, 100], R: [22, -66], head: 0 }, SEND = { L: [70, 158], R: [16, -24], head: -5 }, BACK = { L: [48, 128], R: [14, -10], head: 0 };
+    bot.eyes(tOn - .2, -.7, -.1).eyes(tOn + 1, 0, 0).eyes(e0, .8, .6).to(e0 + .1, TAKE, .3); fly(tube.inside, D, [...Array(N)].map((_, k) => { const g = go(k), pr = route(g, R_S, L_S); keys.push([arr(k), k + 2]); if (g < D + .5) { bot.to(g - .44 * k1, TAKE, .14 * k1).to(g - .27 * k1, PASS, .2 * k1).to(g - .04 * k1, SEND, .13 * k1).to(g + .14 * k1, BACK, .2 * k1).flash(g - .1); if (k) plop(bot.bag, g - .4 * k1); } if (arr(k) < D + .5) catchAt(ls, 'L', arr(k), k1); return { n: NUMS[k], pts: [[g - .34 * k1, M[0], M[1] + 6], [g, R_S, HAND_Y, 10, ease2], ...pr.slice(1)] }; }));
+    feed(t2, H, keys, D); bot.eyes(t0 - .1, -.4, -.4); const pb = pill(p, '這次換它送：發布者', null, { x: 0, y: 586, bg: BOT, size: 28 }); put(pb, { x: 930 + pb.w / 2 }); popIn(pb, t0 + .3);
+    /* the spacing: the times stamped on them */
+    const tG = t0 + 1.3, tH = last(m('hear', -.1), arr(2) + .1), tW = last(m('who', -.1), tH + 1.2), gp = G(p); [0, 1, 2].forEach(k => { const e = slipCard(gp, { n: NUMS[k], t: DUMP[k][0], x: 316 + k * 124, y: 690, s: .92, o: 0 }); popIn2(e, tG + k * .25, .92, .35); tw(e.mark, { s: 1.15 }, go(2 + k), .1); tw(e.mark, { s: 1 }, go(2 + k) + .12, .25); }); const gt = T(gp, '照蓋上的時間送', { x: 440, y: 630, size: 26, weight: 700, fill: BOT, anchor: 'middle', o: 0 }); tw(gt, { o: 1 }, tG, .3); gone(gp, tH + .4);
+    ls.face(tH, 'happy'); const hb = note(p, '照樣收得到', 1200, 664, ROBOT.listener.dark, { size: 30 }); popIn(hb, tH + .1); gone(hb, tW, .2); gone(pb, tW, .2); const say = robotSay(p, ['是誰送的？', '看不出來'], { x: 1158, y: 612, to: [1310, 700], size: 28, o: 0 }); put(say, { s: .6 }); tw(say, { o: 1, s: 1 }, tW + .25, .35, back); ls.eyes(tW, -.8, -.7).face(tW, 'o').eyes(tW + 1.3, .5, -.8); rateBadge(p, [[t0 - .3, null, .1 / dt]]); bot.live(D); ls.live(D); S.play = { t1, t2, bot, ls, tk, gh };
+  }, { lead: false }],
+
+  ['early', '開頭少了一段', (m, D) => {
+    const p = panel(0); plain(p); const F = [386, 776], GX = 1246, EX = 1384, SX = 224, V = 1000, tr = (GX - SX) / V, te = (EX - SX) / V, RATE2 = .045, RATE3 = .022, te1 = te * .5; S.early = {};
+    /* the first run: it sends at once; listener joins at j0; what comes to the open end before that falls out. The second run
+       waits: at least 2.2 s on stage, whatever the voice does, so that it can be read */
+    const tS = last(m('fast', .1), 1.6), j0 = last(m('miss', .8), tS + tr + (MISSED - 1) * .07 + .15), dm = (j0 - .12 - tr - tS) / (MISSED - 1), leave0 = k => k < MISSED ? tS + k * dm : j0 - .02 - tr + (k - MISSED + 1) * RATE2, end0 = leave0(COUNT - 1) + te + .1;
+    const t5 = last(m('d5', -.1), end0 + .35), tW = last(m('wait', -.1), t5 + .8), WAIT = 2.2, t1 = last(m('full', .1), tW + WAIT), j1 = tW + (t1 - tW) * .5, leave1 = k => t1 + k * RATE3, up = t5 - .35;
+    [['early', C.early, C.earlyPlay, 0], ['earlyD5', C.earlyD5, C.earlyPlayD5, 1]].forEach(([name, H, PL, i]) => {
+      const g = G(p), fy = F[i], got = heard(name), ty = fy - 168, back1 = i ? '#eef3f8' : '#fffaf0', join = i ? j1 : j0, leave = i ? leave1 : leave0, TE = i ? te1 : te; mk('rect', { x: 10, y: fy - 378, width: 1580, height: 374, rx: 18, fill: back1, stroke: i ? '#b9c9e2' : '#e0d3b4', 'stroke-width': 3 }, g); if (i) { put(g, { y: 420, o: 0 }); tw(g, { o: 1 }, t5 - .15, .15); tw(g, { y: 0 }, t5 - .15, .4, back); } else { put(g, { y: 200 }); tw(g, { y: 0 }, up, .45, soft); }
+      const one = [PL[0]], tp = term(g, one, { x: 28, y: fy - 366, w: 640 }, { rows: 1, size: 28, title: i ? '同一個 bag，加上 -d 5' : `不加 -d，第 ${C.earlyRuns.length - 1} 次播`, o: 1 }), [s0, e0] = typing(i ? t5 + .1 : last(.6, tS - 2.6), 0, one[0], i ? 55 : 32), H1 = [shortTs(H.find(l => l.includes('I heard')))], th = still(g, H1, { x: 856, y: fy - 366, w: 716 }, { size: 22, title: 'listener 收到的第一筆', o: 1 }), k0 = NUMS.indexOf(got[0]), first = leave(k0) + TE; runTerm(tp, one, [[0, 0], s0, [e0, 1]], D, { until: e0 + .5 }); put(th, { o: 0 }); tw(th, { o: 1 }, first + .02, .15); if (i) tw(termBox(tp, 0, one[0], '-d 5'), { o: 1 }, last(t5 + .3, e0 - .1), .15);
+      const bot = bagBot(g, { x: 112, y: fy - 10, s: .52, full: 6 }), ls = named(g, 'listener', { x: 1486, y: fy - 10, s: .52 });
+      path(g, `M214 ${ty}H${EX}`, { stroke: ROOMS.violet, 'stroke-width': 40 }); path(g, `M214 ${ty}H${EX}`, { stroke: ROOMS.glass, 'stroke-width': 30 }); put(pill(g, TOPIC, null, { x: 740, y: ty - 44, bg: ROOMS.violet, size: 24, font: MONO, line: ROOMS.violetDk }), { o: 1 });
+      /* not joined yet: the tube is open at GX. Then listener pushes its own piece on, from its side */
+      const gap = G(g), cover = put(mk('rect', { x: GX, y: ty - 24, width: 162, height: 48, fill: back1 }, gap), { a_width: 162 }), way = path(gap, `M${GX + 4} ${ty}H1386`, { stroke: CL.greyDk, 'stroke-width': 4, 'stroke-dasharray': '10 9' }), wt = note(g, '還沒接上', 1300, ty - 46, CL.greyDk, { size: 24 }); tw(way, { o: 0 }, join - .3, .1); tw(cover, { a_width: 0 }, join - .28, .26, fast); popIn(wt, i ? last(t5 + .3, e0) : last(m('fast', -.1), 1)); gone(wt, join - .1, .15); ls.eyes(0, -.6, .2).to(join - .5, 'dipL', .2).to(join - .24, { L: [70, 100], R: [10, -4], head: -3 }, .22).to(join + .3, 'rest', .3).face(join, 'happy').hop(join, 9); if (!i) ls.face(tS + tr, 'o').eyes(tS + tr, -.6, .6).eyes(join, -.6, 0);
+      /* the messages, each one: into the tube, along it, and out of the open end or on to listener. Under it their places, 11 to 56 */
+      const FLY = [], foot = fy - 26; NUMS.forEach((n, k) => { const a = leave(k); if (a > D + .6) return; const miss = !got.includes(n), x1 = GX + 10 + (k * 37) % 52, z = a + tr; FLY.push(miss ? { n, pts: [[a, SX, ty], [z, GX, ty], [z + .42, x1, foot - (k % 3) * 7, 0, slowIn], [z + .5, x1 + 4, foot - 7 - (k % 3) * 7], [z + .58, x1 + 6, foot - (k % 3) * 7], [z + .95, x1 + 6, foot - (k % 3) * 7]] } : { n, pts: [[a, SX, ty], [a + TE, EX, ty]] }); }); fly(g, D, FLY);
+      const x = 214, w = 1170, sy = ty + 60, landed = k => leave(k) + (got.includes(NUMS[k]) ? TE : tr + .26), cells = strip47(g, { x, y: sy, w, got, at: landed }); [FIRST, LAST].forEach(n => { const e = T(g, String(n), { x: cells.at(n), y: sy + 62, size: 24, weight: 700, fill: ROOMS.ink, anchor: 'middle', font: MONO, o: 0 }); tw(e, { o: 1 }, landed(n === FIRST ? 0 : COUNT - 1), .15); }); const all = landed(COUNT - 1);
+      bot.eyes(0, .1, -.8).eyes(e0, .8, .6).to(e0 + .1, 'takeR', .35).eyes(leave(0) - .3, .8, -.4); if (!i) ls.eyes(.4, -.7, -.7).to(1.1, 'tiltL', .5).to(2.3, 'tiltR', .5).to(3.4, 'rest', .4); [0, 1, 2].forEach(q => { const t = leave(0) + q * .5; bot.to(t - .12, { L: [10, -4], R: [40, 104], head: 3 }, .1).to(t, { L: [10, -4], R: [80, 130], head: 5 }, .12).to(t + .16, { L: [10, -4], R: [40, 104], head: 3 }, .14); }); bot.to(leave(COUNT - 1), 'rest', .3);
+      if (!i) { const xm = (cells.at(FIRST) + cells.at(NUMS[MISSED - 1])) / 2; popIn(note(g, `前面 ${MISSED} 筆漏掉了`, xm, sy + 58, CL.bad, { size: 28 }), landed(MISSED - 1) + .1); popIn(pill(g, `收到 ${got.length} 筆`, `袋子裡 ${COUNT} 筆`, { x: 1040, y: sy + 58, bg: '#a0740c', size: 28 }), all + .1); const e = T(g, String(got[0]), { x: cells.at(got[0]) + 6, y: sy + 62, size: 24, weight: 700, fill: ROOMS.ink, anchor: 'middle', font: MONO, o: 0 }); tw(e, { o: 1 }, first, .15); }
+      else { popIn(pill(g, `收到 ${got.length} 筆`, '一筆都沒少', { x: 800, y: sy + 58, bg: CL.good, size: 30 }), all + .1); const c = G(g, { x: 800, y: sy + 14, o: 0 }); put(pill(c, '先等 5 秒', null, { x: 0, y: 0, bg: BOT, size: 38 }), { o: 1 }); mk('rect', { x: -98, y: 38, width: 196, height: 12, rx: 6, fill: '#c9d4e6' }, c); const bar = put(mk('rect', { x: -98, y: 38, width: 196, height: 12, rx: 6, fill: BOT }, c), { a_width: 1 }); tw(bar, { a_width: 196 }, tW + .15, t1 - tW - .15, lin); popIn(c, tW, .3); gone(c, t1, .15); S.early.wait = c; bot.to(tW, { L: [16, -60], R: [16, -60], head: -7 }, .4).eyes(tW + .2, .1, .7).to(t1 - .4, 'rest', .25); bot.face(all + .2, 'happy'); }
+      bot.live(D); ls.live(D); S.early[name] = { got, cells, cover, g, first: th };
+    });
+    rateBadge(p, [[tS, j0 - .1, .1 / dm], [j0, end0, .1 / RATE2], [tW, t1 - .1, 5 / (t1 - tW)], [t1 + .1, leave1(COUNT - 1) + te1, .1 / RATE3]]);
+  }, { lead: false }],
+
+  ['again', '再播一次、兩倍速、暫停', (m, D) => {
+    const p = panel(0), A = G(p), B = G(p, { o: 0 }), E = G(p, { o: 0 }); [A, B, E].forEach(g => lobby(g, { floor: LOW })); S.again = {};
+    /* the bag is as full as before; the second time gives the same, line for line */
+    const bot = bagBot(A, { x: 760, y: LOW, s: .95, full: 6 }), tT = last(m('twice', -.1), 2.4); popIn(note(A, `播完，${COUNT} 筆都還在袋子裡`, 1180, 560, CANVAS.dark, { size: 32 }), 1.35); bot.eyes(.9, .8, .6).to(.9, 'takeR', .3).to(2, 'rest', .3).eyes(2.1, 0, -.8); plop(bot.bag, 1.15); plop(bot.bag, 1.5);
+    const T2 = [['again1', '第一次', 16, .15], ['again2', '第二次', 812, tT]].map(([n, w, x, t]) => { const H = heardLines(n), L = [H[0], H[1], H[2], SKIP, H.at(-1)], tp = term(A, L, { x, y: 86, w: 772 }, { rows: L.length, size: 25, title: 'listener 的終端機', o: 1 }), pl = pill(A, w, `收到 ${heard(n).length} 筆`, { x: x + 386, y: 48, bg: BOT, size: 32 }); put(tp, { o: 0 }); tw(tp, { o: 1 }, t, .2); feed(tp, L, [[0, 0], ...L.map((_, i) => [t + .2 + i * .16, i + 1])], D); popIn(pl, t + .2 + L.length * .16); return tp; });
+    const tq = tT + 1.15, same = pill(A, '一模一樣', null, { x: 800, y: 368, bg: CL.good, size: 40 }); [0, 1, 2, 4].forEach((r, i) => T2.forEach(tp => { const b = tp.bar(r); b.setAttribute('fill', '#7fc48c'); tw(b, { o: 1 }, tq + i * .12, .08); tw(b, { o: 0 }, tq + i * .12 + .35, .3); })); popIn(same, tq + .6); bot.face(tq + .6, 'happy').hop(tq + .62, 12);
+    /* -r 2: the same slips in half the time: both rows run at once, in the seconds listener printed them */
+    const tR = last(m('rate', -.1), tq + 1.3), R = some('r2Play', [0, 'Set rate to 2']), tp = term(B, R, { x: 16, y: 16, w: 1000 }, { rows: R.length, size: 27, title: '播放的終端機', o: 1 }), [sr, er] = typing(tR + .15, 0, R[0], 60), x0 = 250, W = 1180, S1 = spanOf('again1'), S2 = spanOf('r2Listener'), tS = last(m('space', -.1), er + .3 + 2.1), t0 = er + .25, sc = Math.min(1, (tS - .35 - t0) / S1); tw(B, { o: 1 }, tR - .05, .2); tw(A, { o: 0 }, tR + .17, .05); runTerm(tp, R, [[0, 0], sr, [er, 1], [er + .1, R.length]], D, { until: er + .3 }); tw(termBox(tp, 0, R[0], '-r 2'), { o: 1 }, er, .15);
+    [['原速', S1, 260, CL.greyDk, 'again1'], ['-r 2', S2, 420, BOT, 'r2Listener']].forEach(([w, sec, y, col, n], i) => { const wd = W * sec / S1; put(pill(B, w, null, { x: 130, y: y + 34, bg: col, size: 34, font: i ? MONO : UI }), { o: 1 }); mk('rect', { x: x0, y, width: wd, height: 68, rx: 10, fill: '#fffdf8', stroke: col, 'stroke-width': 4 }, B); const L = C[n].filter(l => l.includes('I heard')), a0 = tsOf(L[0]), px = q => x0 + 8 + (wd - 22) * q / sec; L.forEach(l => { const q = tsOf(l) - a0, b = put(mk('rect', { x: px(q), y: y + 10, width: 6, height: 48, rx: 2, fill: ROOMS.yellow, stroke: ROOMS.yellowDk, 'stroke-width': 1.5 }, B), { o: 0 }); tw(b, { o: 1 }, t0 + q * sc, .05); }); const hd = path(G(B, { x: px(0), y: y - 6, o: 0 }), 'M-9 -12H15L3 2Z', { fill: col, stroke: 'none' }).parentNode; tw(hd, { o: 1 }, t0 - .1, .1); tw(hd, { x: px(sec) }, t0, sec * sc, lin); popIn(note(B, `${heard(n).length} 筆，${secs(sec)}`, x0 + wd - 130, y + 100, col, { size: 28 }), t0 + sec * sc + .05); });
+    const b2 = bagBot(B, { x: 1130, y: LOW, s: .72, full: 6 }), HOP = { L: [40, 104], R: [30, -4], head: 6 }, HIP = { L: [70, 158], R: [16, -24], head: -6 }; b2.eyes(tR, -.8, -.4); for (let q = 0, t = t0; t < t0 + S2 * sc - .1; q++, t += .24) b2.to(t, q % 2 ? HIP : HOP, .2); b2.to(t0 + S2 * sc, 'rest', .3).face(t0 + S2 * sc, 'happy').live(D); popIn(pill(B, '兩倍的速度', null, { x: 1380, y: 560, bg: BOT, size: 38 }), t0 + S2 * sc + .15); rateBadge(B, [[t0 - .1, t0 + S1 * sc, 1 / sc]]);
+    /* the space key: the slips stop where they are, in the air too; and on again */
+    const Q = some('pausePlay', [0, 'Press SPACE', 'Pausing play.', 'Resuming play.']), kq = rowOf(Q, 'Pausing'), tk = tS + 1, tG = last(m('go', -.1), tk + 1.5) + .3, H = GAP.L, DT = .3, clock = t => t < tk ? t : t < tG ? tk : t - (tG - tk), at = k => tk - .06 + (k - GAP.k + 1) * DT, real = c => c < tk ? c : c + (tG - tk); tw(E, { o: 1 }, tS - .05, .2); tw(B, { o: 0 }, tS + .17, .05);
+    const t1 = term(E, Q, { x: 16, y: 16, w: 860 }, { rows: Q.length, size: 22, title: '播放的終端機', o: 1 }); feed(t1, Q, [[0, kq], [tk, kq + 1], [tG, Q.length]], D, l => /Pausing|Resuming/.test(l) ? SCREENS.str : null); tw(boxIn(t1, Q, 'SPACE'), { o: 1 }, tS + .25, .2);
+    const t2 = term(E, H, { x: 900, y: 16, w: 684 }, { rows: 7, size: 22, title: 'listener 的終端機', o: 1 }), ks = []; for (let k = GAP.k - 7; k < H.length; k++) if (real(at(k)) < D + .6) ks.push(k); feed(t2, H, [[0, ks[0]], ...ks.map(k => [real(at(k)), k + 1])], D);
+    const b3 = bagBot(E, { x: 1000, y: LOW, s: .85, full: 6 }), M = b3.mouth(), hs = heard('pauseListener'); fly(E, D, ks.map(k => ({ n: hs[k], pts: [[at(k) - .8, M[0], M[1] + 6], [at(k) - .35, 1168, 470, 0, fast], [at(k), 1168, 318]] })), { clock });
+    const sp = key(E, '空白鍵', 470, 520, 420, 1.1); put(sp, { o: 1 }); [tk, tG].forEach(t => { tw(sp, { y: 532 }, t - .08, .08); tw(sp, { y: 520 }, t + .16, .1); }); b3.eyes(tS, .8, -.5).freeze(tk, tG).face(tG, 'happy').hop(tG + .02, 8).live(D);
+    const pz = G(E, { x: 1330, y: 560, o: 0 }), go = G(E, { x: 1330, y: 560, o: 0 }); [pz, go].forEach(g => mk('circle', { r: 86, fill: '#fffdf8', stroke: BOT, 'stroke-width': 8 }, g)); path(pz, 'M-22 -34V34M22 -34V34', { stroke: BOT, 'stroke-width': 20 }); path(go, 'M-24 -40L42 0L-24 40Z', { fill: BOT, stroke: BOT, 'stroke-width': 6 }); T(pz, '暫停', { y: 132, size: 36, weight: 700, fill: BOT, anchor: 'middle' }); T(go, '繼續', { y: 132, size: 36, weight: 700, fill: BOT, anchor: 'middle' }); popIn(pz, tk + .08, .3); gone(pz, tG, .08); popIn(go, tG + .06, .3); rateBadge(E, [[tS + .2, tk, .1 / DT], [tG + .1, null, .1 / DT]]); bot.live(D); Object.assign(S.again, { t1, t2, pz, go, sp });
+  }, { lead: false }],
+
+  ['q2', '小測驗：忽大忽小', (m, D) => {
+    const p = panel(0); lobby(p, { floor: LOW }); const tN = last(m('num', 0), 1.4), tW = m('why', 0), H = heardLines('mixedListener').slice(MIX0 - 2, MIX0 + 6), dt = Math.max(.3, (tW - tN - .3) / 7); runTag(p, '另外一次播放', null, 16, 36);
+    const tp = term(p, H, { x: 16, y: 66, w: 830 }, { rows: 8, size: 25, title: 'listener 的終端機', o: 1 }); slideIn(tp, .1, { dy: -60 }); feed(tp, H, [[0, 0], ...H.map((_, i) => [i < 1 ? tN - dt : tN + (i - 1) * dt, i + 1])], D);
+    /* where they come from is behind a curtain, which hangs still: every slip comes out of it the same way, with the same edge */
+    const y = TY + 16, tube = overhead(p, { x0: 60, x1: 560, drops: [{ x: 560 }], y, plateX: 420, plateY: TY + 88 }), ls = named(p, 'listener', { x: 694, y: LOW, s: RS, pose: 'upL' }), back1 = G(p, { o: 0 }), cv = G(p); [['talker', 90], ['bag', 246]].forEach(([w, x]) => (w === 'bag' ? bagBot(back1, { x, y: LOW, s: .56, full: 6 }) : named(back1, w, { x, y: LOW, s: .56 })).live(D));
+    mk('rect', { x: 16, y: 484, width: 316, height: LOW - 484, fill: '#a39a8c' }, cv); [58, 121, 184, 247, 300].forEach(x => path(cv, `M${x} 490V${LOW}`, { stroke: '#8f8677', 'stroke-width': 10 })); mk('rect', { x: 6, y: 474, width: 336, height: 20, rx: 10, fill: '#6b6358' }, cv); T(cv, '?', { x: 174, y: 672, size: 150, weight: 800, fill: '#fffdf8', anchor: 'middle' });
+    const nums = numsOf(H); fly(tube.inside, D, nums.map((n, i) => { const a = i < 1 ? tN - dt : tN + (i - 1) * dt; catchAt(ls, 'L', a, Math.min(1, dt / .5)); return { n, pts: [[a - .85, 356, y], [a - .4, 560, y], [a, 560, HAND_Y + 6, 0, slowIn]] }; }));
+    ls.eyes(0, -.6, -.7).eyes(tN + dt, .1, -.9).face(tN + dt * 2, 'o').eyes(last(tW, tN + 6 * dt), -.8, .1).to(last(tW, tN + 6 * dt + .4), { ...ROBOT_POSE.upL, head: 10 }, .4).live(D); rateBadge(p, [[tN - dt, tN + 6 * dt + .2, .05 / dt]]); S.q2 = { cv, back: back1, tp, ls };
+  }, { lead: false, ask: done => quiz(Q_CARD, [Q2], done, bi('小測驗', 'Quick check')) }],
+
+  ['mixed', 'talker 忘了關', (m, D) => {
+    const p = panel(0), Z = stageOf(p, D, { full: 6 }), { tube, tk, bot, ls } = Z, V = 560, OR = ROBOT.talker.dark, BL = ROBOT.bag.body, tTw = last(m('two', -.1), 1.2), tSa = last(m('same', -.1), tTw + 1), tMi = last(m('mix', -.1), tSa + .8), tOf = last(m('off', -.1), tMi + 1.8);
+    /* two senders, one tube: talker's slips have an orange edge, the bag's a dark blue one; each every dt, half a step apart. A
+       line is printed as its slip reaches listener's hand */
+    const i0 = MIX0 - 1, dt = 1.3, arrive = i => .15 + (i >> 1) * dt + (i % 2) * dt / 2, list = [], keys = [[0, i0]], H = heardLines('mixedListener'), M = bot.mouth(), A = G(p), PASS = { L: [38, 100], R: [22, -66], head: 0 };
+    for (let i = 0; i < MIXN.length && arrive(i) < tOf + 2.6; i++) { const bag = i % 2, xa = bag ? R_S : T_S, a = arrive(i) - .8 - Math.abs(L_S - xa) / V, pr = route(a, xa, L_S, V); if (a > tOf - .1) continue; list.push({ n: MIXN[i], line: bag ? BL : OR, pts: bag ? [[a - .34, M[0], M[1] + 6], [a, R_S, HAND_Y, 10, ease2], ...pr.slice(1)] : pr }); if (bag) { if (a > .5) { bot.to(a - .44, 'outBag', .14).to(a - .27, PASS, .2).to(a - .04, 'tossL', .13).to(a + .14, 'upL', .2); plop(bot.bag, a - .4); } } else toss(tk, 'R', a); if (arrive(i) < tOf) keys.push([arrive(i), i0 + i + 1]); if (arrive(i) < tOf) catchAt(ls, 'L', arrive(i), .8); }
+    const tp = term(A, H, { x: 890, y: 16, w: 694 }, { rows: 8, size: 22, title: 'listener 的終端機', o: 1 }), src = l => { const v = +l.match(/world (\d+)/)[1]; return v > LAST + 5 ? ROBOT.talker.body : '#5f8fd6'; }, ink = (l, i) => i >= i0 - 8 ? src(l) : null; feed(tp, H, keys, D, ink); fly(A, D, list); bot.to(0, 'upL', .01); rateBadge(p, [[.2, tOf - .2, .1 / dt]]);
+    const fg = pill(p, 'talker 忘了關', null, { x: 138, y: 408, bg: OR, size: 28 }); popIn(fg, .35); thump(fg, 1, 1.1, 1); gone(fg, tOf);
+    const X = some('mixedEnds', [0, 'Publisher count: 2', ...['Node name: talker', 'Node name: rosbag2_player'].sort((u, v) => C.mixedEnds.indexOf(u) - C.mixedEnds.indexOf(v))], true), te = term(A, X, { x: 16, y: 16, w: 560 }, { rows: X.length, size: 22, title: TERM, o: 1 }), [s0, e0] = typing(tTw + .1, 0, X[0], 60); slideIn(te, tTw - .15, { dx: -120 }); runTerm(te, X, [[0, 0], s0, [e0, 1], [e0 + .1, X.length]], D); tw(boxIn(te, X, 'Publisher count: 2'), { o: 1 }, e0 + .3, .15); popIn(note(A, '兩邊都在送', 726, 70, '#a0740c', { size: 28 }), e0 + .4);
+    /* one topic: both spouts are on the same tube */
+    [0, 1].forEach(k => { const d = tube.drops[k]; tw(put(d, { s: 1 }), { s: 1.16 }, tSa + k * .22, .15, out); tw(d, { s: 1 }, tSa + .2 + k * .22, .25, back); }); tw(put(tube.plate, { s: 1 }), { s: 1.35 }, tSa + .5, .2, back); tw(tube.plate, { s: 1 }, tSa + 1.3, .3);
+    [['新的', OR, 1], ['舊的', BL, 0]].forEach(([w, c, k]) => { const e = pill(A, w, k ? 'talker 送的' : '袋子送的', { x: 726, y: k ? 180 : 240, bg: c, size: 26 }); popIn(e, tMi + (k ? 0 : .35)); }); ls.eyes(tTw, .1, -.9).face(tMi, 'o').eyes(tMi + .6, -.6, -.8);
+    /* first turn talker off, then play: the run from before, in order again */
+    const t0 = tOf + .95, dq = .36, V2 = 900, go = k => t0 + k * dq, arr = k => timeTo(go(k), R_S, L_S, V2) + .4, L1 = heardOf('playListener'), B = G(p, { o: 0 }), kq = [[0, 1]]; tw(A, { o: 0 }, tOf - .05, .2); tw(B, { o: 1 }, tOf + .15, .2); ctrlC(B, tOf + .3, 170, 400, .9); tk.face(tOf + .3, 'o').to(tOf + .45, 'rest', .3).sleep(tOf + .55); popIn(pill(B, '先關掉 talker，再播放', null, { x: 446, y: 130, bg: BOT, size: 44 }), tOf + .4); runTag(B, '前面那一次播放', null, 16, 36);
+    fly(B, D, [...Array(12)].map((_, k) => { const g = go(k), pr = route(g, R_S, L_S, V2); kq.push([arr(k), k + 2]); if (g < D + .4) { bot.to(g - .16, { L: [38, 100], R: [26, -30], head: 3 }, .13).to(g - .02, { L: [70, 158], R: [16, -24], head: -5 }, .1); } if (arr(k) < D + .5) catchAt(ls, 'L', arr(k), .55); return { n: NUMS[k], line: BL, pts: [[g - .22, M[0], M[1] + 6], [g, R_S, HAND_Y, 10, ease2], ...pr.slice(1)] }; }));
+    const t2 = term(B, L1, { x: 890, y: 16, w: 694 }, { rows: 8, size: 22, title: 'listener 的終端機', o: 1 }); feed(t2, L1, kq, D); popIn(note(B, '只有袋子在送：號碼照順序', 446, 214, CL.good, { size: 30 }), arr(1) + .1); ls.eyes(tOf + .3, -.6, -.6).face(arr(1), 'happy'); rateBadge(p, [[t0 - .1, null, .1 / dq]]);
+    [tk, bot, ls].forEach(r => r.live(D)); S.mixed = { tp, tk, bot, t2, B };
+  }, { lead: false }],
+
+  ['typo', '名字少一個字母', (m, D) => {
+    const p = panel(0), A = G(p), B = G(p, { o: 0 }); lobby(A, { floor: LOW }); runTag(A, '另外一次錄製', null, 16, 36);
+    const L = some('typoRecord', [0, 'Press SPACE', 'Starting recording', 'Recording...']), tp = term(A, L, { x: 16, y: 70, w: 1080 }, { rows: L.length, size: 25, title: '錄的終端機', o: 1 }), [s0, e0] = typing(.5, 0, L[0], 30), t9 = e0 + .4; runTerm(tp, L, [[0, 0], s0, [e0, 1], ...L.slice(1).map((_, i) => [t9 + i * .12, i + 2])], D); tw(termBox(tp, 0, L[0], BADTOPIC, { stroke: '#ff8a7a' }), { o: 1 }, e0 + .05, .15); popIn(note2(A, '少一個 t', tp.x + 38 + screensWidth(L[0], tp.size), tp.y + 44 + tp.lineH / 2, CL.bad, { size: 24 }), e0 + .2);
+    const tN = last(m('nomsg', -.1), t9 + .7), nm = pill(A, '沒有錯誤訊息', null, { x: 1346, y: 110, bg: ROOMS.ink, size: 40 }); popIn(nm, tN + .1);
+    /* the real tube overhead: talker sends, listener hears, all the time */
+    const y = 442, XA = 230, XB = 1390, V = 520, dt = .9, tube = overhead(A, { x0: XA, x1: XB, y, drops: [{ x: XA }, { x: XB }], plateX: 400, plateY: y + 66 }), tk = named(A, 'talker', { x: 100, y: LOW, s: .68, pose: 'upR' }), ls = named(A, 'listener', { x: 1510, y: LOW, s: .68, pose: 'upL' }), bot = bagBot(A, { x: 1120, y: LOW, s: .78 }), leave = i => -2.8 + i * dt, by = i => leave(i) + .4 + (940 - XA) / V, stub = G(A, { o: 0 });
+    fly(tube.inside, D, [...Array(26)].map((_, i) => { const a = leave(i), z = a + .8 + (XB - XA) / V; if (a > .25) toss(tk, 'R', a, .8); if (z < D + .5) catchAt(ls, 'L', z, .8); return { n: PASSING[i], pts: route(a, XA, XB, V).map(([t, x, yy, ...r]) => [t, x, yy === TY ? y : yy, ...r]) }; })); rateBadge(A, [[.2, null, .1 / dt]]);
+    /* the tube it asked for: nobody sends into it. It comes, takes hold of its end, and waits */
+    const tS = last(m('stand', -.1), tN + .7), tw9 = bot.walk(tS - .5, 940, 420); path(stub, 'M560 620H820', { stroke: CL.greyDk, 'stroke-width': 52 }); path(stub, 'M560 620H820', { stroke: '#f1ece0', 'stroke-width': 43 }); path(stub, 'M560 594V646', { stroke: CL.greyDk, 'stroke-width': 7, 'stroke-dasharray': '9 7' }); put(pill(stub, BADTOPIC, null, { x: 690, y: 552, bg: '#6d675f', size: 30, font: MONO, point: 12 }), { o: 1 }); tw(stub, { o: 1 }, tS - .15, .2); popIn(note(A, '沒有人送', 440, 620, CL.greyDk, { size: 32 }), tw9 + .35); T(stub, '空的', { x: 690, y: 629, size: 25, weight: 700, fill: CL.greyDk, anchor: 'middle' });
+    swing(bot, D, tw9); bot.eyes(.2, -.3, -.8).eyes(tN, .5, -.8).eyes(tS - .5, -.9, .1).to(tw9 - .1, 'reachL', .35).face(tw9 + .3, 'smile').face(tw9 + 1.3, 'flat');
+    /* waiting: it looks into its own tube, then at the messages that go by over it, and back */
+    const tK0 = last(m('look', -.1), m('zero', -.1) + 2.2, tw9 + 3.2); for (let i = 0; i < 26; i++) { const t = by(i); if (t < tw9 + .9 || t > tK0 || i % 2) continue; bot.eyes(t - .35, .1, -.95, .2).eyes(t + .3, .8, -.8, .3).eyes(t + .75, -.9, .1, .25); } [0, 1, 2].forEach(k => { const t = tw9 + 1.1 + k * 2.1; if (t < tK0 - .8) bot.to(t, { ...ROBOT_POSE.reachL, head: -9 }, .4).to(t + .7, 'reachL', .4); });
+    /* nothing in the bag */
+    const tZ = last(m('zero', -.1), tw9 + 1.3), I = some('typoInfo', [0, 'Messages:'], true); ctrlC(A, tZ + .1, 1346, 240, .9); const cc = A.lastChild; gone(cc, tZ + .5, .15); const ti = term(A, I, { x: 1116, y: 160, w: 468 }, { rows: I.length, size: 24, title: TERM, o: 1 }), [s2, e2] = typing(tZ + .75, 0, I[0], 60); put(ti, { o: 0 }); tw(ti, { o: 1 }, tZ + .62, .15); runTerm(ti, I, [[0, 0], s2, [e2, 1], [e2 + .1, I.length]], D); tw(boxIn(ti, I, 'Messages:', C.typoInfo.find(l => l.startsWith('Messages:'))), { o: 1 }, e2 + .25, .15); popIn(note(A, '袋子是空的', 1186, 690, CANVAS.dark, { size: 32 }), e2 + .4); tw(put(bot.bag, { x: st(bot.bag).x }), { x: st(bot.bag).x + 5 }, e2 + .3, .08); tw(bot.bag, { x: st(bot.bag).x - 4 }, e2 + .38, .1); tw(bot.bag, { x: st(bot.bag).x }, e2 + .48, .1);
+    /* the two runs side by side: only one has the line */
+    const tK = last(tK0, e2 + 1.2), tL = last(m('line', -.1), tK + 1.1); lobby(B, { floor: LOW }); tw(B, { o: 1 }, tK, .25); tw(A, { o: 0 }, tK + .27, .05); const keys = [0, 'Starting recording', 'Recording...'], G1 = some('record', [...keys, SUB], true), W1 = some('typoRecord', keys);
+    [[W1, 24, '名字打錯', CL.bad], [G1, 336, '名字寫對', CL.good]].forEach(([ls0, y0, w, c], i) => { const n9 = ls0.length - (i ? 2 : 0), tq = term(B, ls0, { x: 16, y: y0, w: 1130 }, { rows: i ? ls0.length : ls0.length + 1, size: 25, title: '錄的終端機', o: 1 }), rx = 1170, ry = y0 + 44 + (ls0.length - (i ? 1.5 : -.5)) * tq.lineH; feed(tq, ls0, [[0, n9], ...(i ? [[tL, ls0.length - 1], [tL + .08, ls0.length]] : [])], D); popIn(pill(B, w, null, { x: 1350, y: y0 + 74, bg: c, size: 38 }), tK + .25 + i * .2); if (i) { const bx = boxIn(tq, ls0, SUB); tw(bx, { o: 1 }, tL + .2, .15); tw(bx, { 'a_stroke-width': 7 }, tL + .35, .12); tw(bx, { 'a_stroke-width': 3 }, tL + .5, .25); popIn(note2(B, '有這一行，才放心', rx, ry, c, { size: 30 }), tL + .4); for (let t = tL + 1.9; t < D - .7; t += 1.3) { tw(bx, { 'a_stroke-width': 8 }, t, .2); tw(bx, { 'a_stroke-width': 3 }, t + .3, .35); } } else { const h = put(mk('rect', { x: tq.x + 10, y: tq.y + 44 + ls0.length * tq.lineH, width: tq.w - 20, height: tq.lineH - 2, rx: 6, fill: 'none', stroke: '#ff8a7a', 'stroke-width': 3, 'stroke-dasharray': '10 8' }, tq), { o: 0 }); tw(h, { o: 1 }, tL + .75, .2); popIn(note2(B, '沒有訂閱成功的那一行', rx, ry, c, { size: 30 }), tL + .9); for (let t = tL + 2.5; t < D - .7; t += 1.3) { tw(h, { 'a_stroke-width': 7 }, t, .2); tw(h, { 'a_stroke-width': 3 }, t + .3, .35); } } });
+    [bot, tk, ls].forEach(r => r.live(D)); S.typo = { bot, tk, stub, ti, B };
+  }, { lead: false }],
+
+  ['when', '第十三週會用到', (m, D) => {
+    const p = panel(0); lobby(p, { floor: LOW }); const tM = last(m('map', -.1), 1.4); popIn(pill(p, '第十三週', '預告', { x: 140, y: 44, bg: CL.week, size: 36 }), .1); const q = robotSay(p, '什麼時候會用到？', { x: 1120, y: 300, to: [920, 420], size: 46, o: 0 }); put(q, { s: .6 }); tw(q, { o: 1, s: 1 }, .2, .35, back); gone(q, tM - .1, .2);
+    const bot = bagBot(p, { x: 800, y: LOW, s: 1.05, full: 0 });
+    /* the map to be drawn: a sketch, drawing itself */
+    const mp = G(p, { x: 1090, y: 110, o: 0 }); mk('rect', { x: -8, y: -8, width: 446, height: 296, rx: 10, fill: '#fffdf8', stroke: '#c9b48c', 'stroke-width': 4 }, mp); drawMap(G(mp), 430, 280, tM + .25, 1.3); T(mp, '示意圖', { x: 40, y: 60, size: 24, weight: 700, fill: ROOMS.dim }); tw(mp, { o: 1 }, tM, .2); const lab = note(p, '畫地圖', 1304, 412, CL.week, { size: 34 }); popIn(lab, tM + .3);
+    /* the room and the robot's two rounds: a sketch */
+    const tL = last(m('lap', -.1), tM + 1.7), tR = last(m('rec', -.1), tL + 1.5), tA = last(m('all', -.1), tR + 2.6), tP = last(m('pc', -.1), tA + 1.5), fx0 = 30, fy = 92, W = 560, Hh = 330, fl = G(p, { o: 0 }); mk('rect', { x: fx0, y: fy, width: W, height: Hh, rx: 12, fill: '#efe6d4', stroke: '#c9b48c', 'stroke-width': 4 }, fl); T(fl, '示意圖', { x: fx0 + 16, y: fy + 34, size: 26, weight: 700, fill: ROOMS.dim }); [[fx0 + 205, fy + 150], [fx0 + 370, fy + 170]].forEach(([x, y]) => mk('rect', { x: x - 30, y: y - 30, width: 60, height: 60, rx: 6, fill: '#8d877d' }, fl)); tw(fl, { o: 1 }, tL - .1, .25);
+    const cx = fx0 + W / 2, cy = fy + 176, at = u => { const a = 2 * Math.PI * u - Math.PI; return [cx + 215 * Math.cos(a), cy + 106 * Math.sin(a)]; }; mk('ellipse', { cx, cy, rx: 215, ry: 106, fill: 'none', stroke: CL.week, 'stroke-width': 5, 'stroke-dasharray': '4 13' }, fl); const car = G(fl); mk('rect', { x: -24, y: -20, width: 48, height: 40, rx: 11, fill: '#3d4249' }, car); mk('circle', { r: 11, fill: '#d9a441' }, car); [-1, 1].forEach(k => mk('rect', { x: -12, y: k * 24 - 5, width: 24, height: 10, rx: 4, fill: '#22262b' }, car));
+    const tl0 = tL + .2, tl9 = tA - .15, lap = t => 2 * soft(clamp01((t - tl0) / (tl9 - tl0))); clockRun(t => { const u = lap(t), [x, y] = at(u), [x2, y2] = at(u + .004); put(car, { x: Math.round(x * 2) / 2, y: Math.round(y * 2) / 2, r: Math.round(Math.atan2(y2 - y, x2 - x) * 57.3) }); }, D, { tail: true }); popIn(note(fl, '模擬的機器人，繞兩圈', cx, fy + Hh + 2, CL.week, { size: 28 }), tL + .2);
+    /* recorded into one bag, the course's own: what the robot sends goes in while it drives */
+    [mp, lab].forEach(e => gone(e, tR - .15, .2)); const bag = bagArt(p, { x: 780, y: 424, s: 2, full: 0, loops: true, label: cmdOf(C.w13Info).split(' ').at(-1), o: 0 }), wk = bot.walk(tR - .5, 1900, 1500); tw(bag, { o: 1 }, tR, .15); setDown(bag, tR, { h: 80 }); tw(bot, { o: 0 }, wk - .1, .1); const a1 = arrowTo(p, [600, 300], [642, 300], CL.week, { w: 8 }); tw(a1, { o: 1 }, tR + .3, .15); const nS = Math.max(6, Math.floor((tl9 - tR - .6) / .32));
+    for (let k = 0; k < nS; k++) { const t = tR + .35 + k * .32, [x, y] = at(lap(t)), e = miniSlip(p, { x, y }); tw(e, { o: 1 }, t, .05); carry(e, D, [[0, [x, y]], [t, [780, 226], .55, 60]]); tw(e, { o: 0 }, t + .5, .06); if (k < 6) bag.slip(k, t + .54); plop(bag, t + .54, 424); }
+    /* what is in it: how long, then the topics one after another */
+    const I = some('w13Info', [0, 'Duration:', '/odom', '/scan', '/tf ', '/tf_static']), tp = term(p, I, { x: 16, y: 458, w: 1568 }, { rows: I.length, size: 22, title: TERM, o: 1 }), tI = tR + .7, [s0, e0] = typing(tI + .1, 0, I[0], 70); put(tp, { y: 360, o: 0 }); tw(tp, { o: 1 }, tI - .35, .1); tw(tp, { y: 0 }, tI - .35, .4, soft); runTerm(tp, I, [[0, 0], s0, [e0, 1], [e0 + .1, I.length]], D, { until: e0 + .3 }); tw(boxIn(tp, I, 'Duration:', infoOf('w13Info', 'Duration:')), { o: 1 }, e0 + .35, .15); W13_TOPICS.forEach((w, i) => tw(termBox(tp, rowOf(I, `Topic: ${w} `), I[rowOf(I, `Topic: ${w} `)], w, { stroke: '#cdbdf4' }), { o: 1 }, e0 + .6 + i * .16, .12));
+    /* everybody plays the same one: a line to each computer, then its map draws itself */
+    popIn(pill(p, '同一個 bag，每個人自己播', null, { x: 1250, y: 104, bg: BOT, size: 32 }), tA); const sk = T(p, '示意圖', { x: 1540, y: 178, size: 24, weight: 700, fill: ROOMS.dim, anchor: 'middle', o: 0 }); tw(sk, { o: 1 }, tA + .3, .2);
+    const pcs = [0, 1, 2].map(k => { const x = 1070 + k * 198, t = tA + .25 + k * .38, g0 = tP + .15 + k * .2, c = laptop(p, { x, y: 384, s: .74, o: 0, fill: (g, w, h) => { mk('rect', { x: w * .05, y: h * .07, width: w * .9, height: h * .86, fill: '#fff' }, g); drawMap(g, w, h, g0, 1.1); } }); put(c, { y: 414 }); tw(c, { o: 1 }, t, .12); tw(c, { y: 384 }, t, .35, back); const a = path(p, `M${902} ${236 - k * 14}C${930 + k * 70} ${190 - k * 12} ${x - 20} 165 ${x} ${262}`, { stroke: BOT, 'stroke-width': 5 }, { d: 0 }); draw(a, t + .3, .4, soft);
+      /* the messages go over as long as it plays */
+      const B4 = [[902, 236 - k * 14], [930 + k * 70, 190 - k * 12], [x - 20, 165], [x, 262]], on = tP + k * .2, sl = [0, 1].map(() => miniSlip(p)), T1 = 1.5; clockRun(t => sl.forEach((e, j) => { const q = (t - on) / T1 - j * .5, u = q < 0 ? -1 : q % 1; if (u < 0) return put(e, { o: 0, x: 902, y: 236 }); const v = 1 - u, w = [v * v * v, 3 * v * v * u, 3 * v * u * u, u * u * u], at = d => Math.round(w.reduce((n, c, i) => n + c * B4[i][d], 0) * 2) / 2; put(e, { o: Math.round(Math.min(1, u * 8, v * 8) * 20) / 20, x: at(0), y: at(1) }); }), D, { tail: true });
+      return c; }); popIn(note(p, '不用跑模擬，也能畫地圖', 1268, 430, CL.good, { size: 28 }), tP + 1.3);
+    bot.eyes(.3, .3, -.2).to(.3, 'tiltR', .4).to(tM - .1, 'rest', .3).eyes(tM, .8, -.7).eyes(tL, -.8, -.7).live(D); S.when = { car, pcs, bag, tp, mp };
+  }, { lead: false }],
+
+  ['wrap', '整理', (m, D) => {
+    const p = panel(0); plain(p); const cells = [[24, 20], [812, 20], [24, 402], [812, 402]], CW = 764, CH = 366, ks = ['w1', 'w2', 'w3', 'w4'], gs = cells.map(([x, y], i) => { const g = G(p); mk('rect', { x, y, width: CW, height: CH, rx: 18, fill: '#fffdf8', stroke: '#e0d8c6', 'stroke-width': 3 }, g); slideIn(g, m(ks[i], -.15), { dy: 50 }); return g; }); const hd = pill(p, 'rosbag', '錄一次，播很多次', { x: 800, y: 390, bg: BOT, size: 60 }); popIn(hd, .1); gone(hd, m('w1', -.35), .25); S.wrap = {};
+    { const [x, y] = cells[0], g = gs[0], L = [lineWith(T_('record'), SUB).replace(SUB, '').trimEnd(), SUB], tp = term(g, L, { x: x + 16, y: y + 84, w: CW - 32 }, { rows: 2, size: 24, title: '錄的終端機', o: 1 }), t1 = m('w1', .75), t = last(m('w1b', 0), t1 + .4); feed(tp, L, [[0, 0], [t1, 2]], D); tw(termBox(tp, 1, L[1], SUB), { o: 1 }, t1 + .2, .15); const bot = bagBot(g, { x: x + 230, y: y + CH - 10, s: .4, pose: 'upL' }), M = bot.mouth(); bot.face(t, 'happy').hop(t, 12).eyes(t, .9, 0).live(D);
+      [0, 1, 2].forEach(i => { const e = slipCard(g, { n: NUMS[i], t: DUMP[i][0], x: x + 420 + i * 116, y: y + 288, o: 0 }), at = [x + 420 + i * 116, y + 288]; carry(e, D, [[0, [at[0], at[1] - 60]], [t + .1 + i * .3, at, .3, 0, slowIn]]); tw(e, { o: 1 }, t + .1 + i * .3, .1); e.stamp(t + .5 + i * .3); bot.bag.slip(i, t + .6 + i * .3); plop(bot.bag, t + .6 + i * .3); }); S.wrap.bot = bot; }
+    { const [x, y] = cells[1], g = gs[1], tk = m('w2', .8); ctrlC(g, tk, x + 190, y + 190, 1.7); popIn(tickMark(g, x + 190, y + 300, 34), tk + .35); const t = last(m('w2b', -.1), tk + .7), cx = x + 550, cy = y + 200, w = G(g, { x: cx, y: cy, o: 0 }); mk('rect', { x: -150, y: -84, width: 300, height: 176, rx: 10, fill: SCREENS.term }, w); mk('rect', { x: -150, y: -84, width: 300, height: 40, rx: 10, fill: SCREENS.termBar }, w); const xb = G(w, { x: 122, y: -64 }); mk('rect', { x: -22, y: -15, width: 44, height: 30, rx: 6, fill: '#ece6da' }, xb); path(xb, 'M-7 -7L7 7M7 -7L-7 7', { stroke: '#2a2a2a', 'stroke-width': 4.5 }); T(w, '直接關視窗', { y: 34, size: 32, weight: 700, fill: '#ece6da', anchor: 'middle' }); popIn(w, t); const cu = pointer(g, cx + 190, cy + 110); put(cu, { o: 0 }); tw(cu, { o: 1 }, t + .1, .15); tw(cu, { x: cx + 126, y: cy - 60 }, t + .2, .55, soft); popIn(cross(g, cx, y + 322, 30), t + .8); [8, -8, 5, 0].forEach((d, i) => tw(w, { x: cx + d }, t + .8 + i * .06, .06)); }
+    { const [x, y] = cells[2], g = gs[2], L = [C.info[0], SKIP, C.info.find(l => l.startsWith('Messages:'))], tp = term(g, L, { x: x + 16, y: y + 90, w: 500 }, { rows: 3, size: 26, title: TERM, o: 1 }), [s0, e0] = typing(m('w3', .5), 0, L[0], 45), t = last(m('w3b', -.1), e0 + .4); runTerm(tp, L, [[0, 0], s0, [e0, 1], [e0 + .15, 3]], D, { until: e0 + .3 }); tw(termBox(tp, 2, L[2], L[2]), { o: 1 }, t, .15); const bg = bagArt(g, { x: x + 640, y: y + CH - 26, s: 1.7, full: 6, loops: true, label: BAG }); plop(bg, t + .1); popIn(pill(g, `${COUNT} 筆`, null, { x: x + 266, y: y + 306, bg: '#a0740c', size: 38 }), t + .2); }
+    { const [x, y] = cells[3], g = gs[3], tk = named(g, 'talker', { x: x + 110, y: y + CH - 12, s: .62 }), t = m('w4', .7), t2 = last(m('w4b', -.1), t + 1); tk.face(t - .1, 'o').sleep(t + .1).live(D); popIn(note(g, '先關掉', x + 270, y + 128, ROBOT.talker.dark, { size: 30 }), t + .15); const L = [C.againPlay[0]], tp = term(g, L, { x: x + 210, y: y + 178, w: CW - 230 }, { rows: 1, size: 24, title: '播放的終端機', o: 1 }), [s0, e0] = typing(t2 + .05, 0, L[0], 60); put(tp, { o: 0 }); tw(tp, { o: 1 }, t2 - .15, .15); runTerm(tp, L, [[0, 0], s0, [e0, 1]], D); tw(termBox(tp, 0, L[0], '-d 5'), { o: 1 }, e0 + .1, .15); popIn(note(g, '先等 5 秒再送', x + 480, y + 316, BOT, { size: 30 }), e0 + .3); S.wrap.tk = tk; }
+    [['看到訂閱成功，才是真的開始錄', '#a0740c'], ['錄完按 Ctrl-C', CL.slate], ['錄好先看一下，有幾筆', CANVAS.dark], ['播放前：關掉 talker，加 -d 5', BOT]].forEach(([w, c], i) => { const [x, y] = cells[i]; popIn(stepTag(p, i + 1, w, { x: x + 48, y: y + 46, color: c, size: 30 }), m(ks[i], .1)); });
+  }, { lead: false }],
+
+  ['final1', '本章練習', () => { panel(0); }, { ask: done => quiz(SCREEN, PRACTICE, done, bi('本章練習', 'Chapter practice')) }],
+  ['finish', '完成', () => { panel(0); }, { ask: finishCard }],
+].map(([id, title, run, extra]) => ({ id, title, run, ...extra }));
+
+/* ---------- questions: every option and every explanation from the captures ---------- */
+/* Card texts are bi(Chinese, English); the English is a draft for the user to review. */
+const nowrap = str => { const e = h('span', '', [str]); e.style.whiteSpace = 'nowrap'; return e; };   /* a phrase kept on one line */
+const RUN3 = NUMS.slice(0, 3), MIX5 = MIXN.slice(0, 5), START = `Starting recording to '${BAG}'`, BADSTART = lineWith(C.typoRecord, 'Starting recording').match(/Starting.*$/)[0];
+const Q1 = { id: 'c-first-in-bag', prompt: [bi([`talker 已經送到 ${Q1_LAST} 號，畫面才出現 `, nowrap(SUB), '。', nowrap('袋子裡的第一張，會是幾號？')], [`talker had already sent number ${Q1_LAST} when the screen showed `, nowrap(SUB), '. Which number is the first message in the bag?'])],
+  build: choice([[bi('0 號，前面的會從頭補上', 'Number 0: the bag also gets the messages sent earlier')], [bi(`${Q1_FIRST} 號左右`, `About number ${Q1_FIRST}`)], [bi('袋子是空的，要先開始錄，再開 talker', 'None: the bag is empty, because recording must start before talker')]], 1,
+    bi(`訂閱成功之後送的才會進袋子。這一次，第一張是 ${Q1_FIRST} 號。`, `Only messages sent after it subscribed go into the bag. In this run the first one is number ${Q1_FIRST}.`),
+    [bi(`訂閱之前送的，它沒有收到，也補不回來。這個袋子從 ${Q1_FIRST} 號開始。`, `It never received what was sent before it subscribed, and cannot get those messages back. This bag starts at number ${Q1_FIRST}.`), null, bi(`talker 先開也錄得到：這一次錄到 ${Q1_DUMP.length} 筆。`, `It records even when talker starts first: this run has ${Q1_DUMP.length} messages.`)],
+    () => { fx(S.q1.q, { o: 0 }, 0, .2); fx(S.q1.ans, { o: 1 }, .15, .3); }) };
+const Q2 = { id: 'c-mixed-numbers', prompt: [bi([`播放 bag 的時候，listener 收到的號碼是 ${MIX5.join('、')}……`, nowrap('最可能是什麼原因？')], [`While a bag is playing, the listener receives ${MIX5.join(', ')}, and so on. What is the most likely reason?`])],
+  build: choice([[bi('bag 壞掉了', 'The bag is damaged')], [bi('播放的時候，號碼本來就會亂', 'It is normal for the numbers to be out of order when a bag plays')], [bi('talker 還開著，和播放的混在一起', 'talker is still running, and its messages mix with those from the bag')]], 2,
+    bi(`${MIX5[0]}、${MIX5[2]}、${MIX5[4]} 是 talker 現在送的；${MIX5[1]}、${MIX5[3]} 是袋子裡的。`, `${MIX5[0]}, ${MIX5[2]} and ${MIX5[4]} come from talker now; ${MIX5[1]} and ${MIX5[3]} come from the bag.`),
+    [bi(`bag 沒有壞：同一個 bag 單獨播放，收到的是 ${RUN3.join('、')}……照順序。`, `The bag is fine: played alone, the same bag gives ${RUN3.join(', ')} and so on, in order.`), bi(`播放會照錄下來的順序送。同一個 bag 單獨播放，是 ${RUN3.join('、')}……`, `Playing keeps the recorded order. Played alone, the same bag gives ${RUN3.join(', ')} and so on.`), null],
+    () => { fx(S.q2.cv, { o: 0 }, .1, .4); fx(S.q2.back, { o: 1 }, .1, .4); }) };
+
+/* ---------- chapter practice (full screen) ---------- */
+const PRACTICE = [
+  { id: 'p-missed-start', prompt: [bi([`bag info 說有 ${COUNT} 筆，播放時 listener 只收到 ${EARLY.length} 筆，少的是開頭 ${MISSED} 筆。`, nowrap('怎麼辦？')], [`bag info says ${COUNT} messages. When the bag plays, the listener receives only ${EARLY.length}: the first ${MISSED} are missing. What should you do?`])],
+    build: choice([[bi('播放時加上 -d 5', 'Add -d 5 when playing')], [bi('重新錄一次', 'Record it again')], [bi('用 -r 2 播快一點', 'Play it faster with -r 2')]], 0,
+      bi(`先等五秒再送，listener 已經接上了。這樣播，${COUNT} 筆都收到。`, `It waits five seconds before sending, so the listener is connected by then. Played this way, all ${COUNT} arrive.`),
+      [null, bi(`袋子裡 ${COUNT} 筆都在，不用重錄。少的是播放時漏掉的。`, `All ${COUNT} are in the bag, so there is no need to record again. They were missed during playback.`), bi('-r 2 只是播得比較快，還是一開始就送，不會等 listener 接上。', '-r 2 only plays faster. It still sends at once and does not wait for the listener to connect.')]) },
+  { id: 'p-which-line', prompt: [bi([`執行 `, nowrap(cmdOf(C.record)), '。', nowrap('看到哪一行，才確定真的在錄？')], ['You run ', nowrap(cmdOf(C.record)), '. Which line tells you that it is really recording?'])],
+    build: choice([[START], [SUB], ['Recording...']], 1,
+      bi(`訂閱成功，${TOPIC} 的訊息才會進袋子。`, `Once it has subscribed, messages on ${TOPIC} go into the bag.`),
+      [bi(`名字打錯的那一次，也印了 ${BADSTART}，結果 0 筆。`, `The run with the misspelt name also printed ${BADSTART}, and recorded 0 messages.`), null, bi('名字打錯的那一次，也印了 Recording...，結果 0 筆。', 'The run with the misspelt name also printed Recording..., and recorded 0 messages.')]) },
+  { id: 'p-which-command', prompt: [bi('這三件事，各要用 ros2 bag 的哪一個？', 'Which ros2 bag command does each of these jobs?')],
+    build: grid([
+      { parts: [bi('看錄了幾筆', 'See how many messages were recorded')], ans: ['info'], why: bi(`ros2 bag info：Messages 那一行，${COUNT} 筆。`, `ros2 bag info: the Messages line says ${COUNT}.`) },
+      { parts: [bi('沒有 talker，也讓 listener 收到訊息', 'Let the listener receive messages without talker')], ans: ['play'], why: bi('ros2 bag play：把袋子裡的訊息，送回同一個 topic。', 'ros2 bag play: it sends the messages in the bag to the same topic again.') },
+      { parts: [bi('把訊息存起來', 'Save the messages')], ans: ['record'], why: bi('ros2 bag record：訂閱 topic，把收到的存進袋子。', 'ros2 bag record: it subscribes to the topic and saves what it receives in the bag.') },
+    ], [['record', 'record', CANVAS.dark], ['info', 'info', CL.slate], ['play', 'play', BOT]], { multi: false, text: true }) },
+];
+boot();
+</script>
+</body>
+</html>
