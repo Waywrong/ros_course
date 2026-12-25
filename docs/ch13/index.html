@@ -1,0 +1,623 @@
+<!doctype html>
+<html lang="zh-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TF2：同一個點，換個角度看</title>
+<link rel="stylesheet" href="../lib/engine.css">
+<link rel="expect" href="#bar" blocking="render"><!-- hold the first frame until the player exists, so the page transition can run -->
+</head>
+<body>
+<script src="../lib/engine.js"></script>
+<script src="../lib/rooms.js"></script>
+<script src="../lib/robots.js"></script>
+<script src="../lib/screens.js"></script>
+<script src="captured.js"></script>
+<script src="audio/zh-TW/timings.js"></script>
+<script src="captions.en.js"></script>
+<script>
+'use strict';
+/* Chapter 13, tier 2: TF2. Every part has a ruler pair of its own, red x forward and green y left, that turns with it; the
+   rope between a child and its parent carries a tag (how far, how many degrees); the ropes joined up are the tree. The cast is
+   the course's small car (my_robot.urdf, seen from above, its real measures) and turtlesim's two turtles.
+   Geometry: every position on a map is computed here from the numbers in the captured commands (CAR, LIDAR, BOX) and checked
+   against what tf2_echo answered; the turtles stand where /turtleN/pose said (POSES). Where the car is drawn larger than the
+   map it stands on, a label says so.
+   Motion: every action starts at its mark, or when what must come first is over, whichever is later (last(...)): the voice
+   can be exchanged. The helpers that move things return the moment they are over. */
+const CHAPTER = { number: 13, title: 'TF2：同一個點，換個角度看', minutes: 7, language: 'zh-TW', languages: ['en'], lead: false };   /* every opening is timed by hand */
+
+/* ---------- marks heard too early ----------
+   In these clips the aligner began a word that opens a sentence or a clause inside the pause before it, 0.2 to 1.15 s before the
+   voice. [the time in timings.js, where the voice begins (measured: the end of that pause, tools' notes in chapters/ch13.md)].
+   A pair counts only while timings.js still holds the first number, so another import or voice is left as it is. */
+{
+  const HEARD = { open: { hit: [2.642, 3.06] },
+    rope: { car: [18.389, 19.54], left: [24.124, 24.72] },
+    tree: { move: [1.302, 1.76], tobase: [9.018, 9.49], tomap: [10.705, 11.16], any: [21.111, 22.05] },
+    static: { num: [15.026, 15.67], names: [17.46, 17.69] },
+    echo: { ab: [5.897, 6.32] },
+    moving: { bc: [7.263, 7.68], name: [13.013, 13.58], rate: [15.668, 16.58] },
+    follow: { ang: [4.7, 5.12] },
+    typo: { loop: [10.424, 10.84] },
+    stale: { go: [7.292, 7.82], same: [10.365, 10.86], fool: [16.678, 17.13], time: [22.06, 22.92], stuck: [24.492, 25.1] },
+    next: { urdf: [17.057, 17.78], rviz: [22.84, 23.36] },
+    wrap: { two: [5.172, 5.66], five: [20.275, 20.98] } };
+  for (const [b, m] of Object.entries(HEARD)) for (const [k, [was, is]] of Object.entries(m)) { const t = TIMINGS[b]; if (Math.abs(t.marks[k] - was) > .002) continue; t.marks[k] = is; t.cues.forEach(c => { if (Math.abs(c[0] - was) < .15) c[0] = is - .1; }); }
+}
+
+/* ---------- the real terminal output, source lines and positions (captured.js) ---------- */
+const C = CAPTURED, SKIP = '⋮', MONO = ROOMS.mono;
+const shortTs = l => l.replace(/\[\d+\.\d+\]/, '[…]');
+const tsOf = l => +l.match(/\[(\d+\.\d+)\]/)[1];
+const lineWith = (lines, s) => { const l = lines.find(x => x.includes(s)); if (l == null) throw new Error(`ch13: no line with ${s}`); return l; };
+const cmdOf = n => C[n][0].replace(/^\$ /, '');
+const xyzOf = l => l.match(/\[(.*)\]/)[1].split(',').map(Number);
+const transOf = n => xyzOf(lineWith(C[n], '- Translation')), degOf = n => xyzOf(lineWith(C[n], '(degree)'))[2];
+const argOf = (n, k) => { const m = cmdOf(n).match(new RegExp(`--${k} (\\S+)`)); return m ? m[1] : 0; };
+const nf = v => String(+(+v).toFixed(2));
+/* a source line, found by its text; what follows it as a comment is left off (the panel's title says 節錄) */
+const code = (f, s) => { const l = SOURCE[f].find(x => x.trim().startsWith(s)); if (l == null) throw new Error(`ch13: ${f} has no ${s}`); return l.replace(/\s+#.*$/, ''); };
+
+/* ---------- geometry: [x, y, angle] of a child in its parent, joined along the tree ---------- */
+const join2 = ([x, y, a], [u, v, b]) => [x + u * Math.cos(a) - v * Math.sin(a), y + u * Math.sin(a) + v * Math.cos(a), a + b];
+const inv2 = ([x, y, a]) => [-x * Math.cos(a) - y * Math.sin(a), x * Math.sin(a) - y * Math.cos(a), -a];
+const poseIn = n => [+argOf(n, 'x'), +argOf(n, 'y'), +argOf(n, 'yaw')];
+const CAR = poseIn('car'), CAR0 = poseIn('turnCar'), LIDAR = poseIn('static'), BOX = poseIn('box');
+const LIDAR_MAP = join2(CAR, LIDAR), BOX_BASE = join2(LIDAR, BOX), BOX_MAP = join2(CAR, BOX_BASE), BOX_MAP0 = join2(CAR0, BOX_BASE), MAP_LIDAR = inv2(LIDAR_MAP);
+const pt = ([x, y]) => `(${nf(x)}, ${nf(y)})`, deg = a => Math.round(a * 180 / Math.PI);
+const ODOM = poseIn('brokenOdom'), FIX = poseIn('brokenFix'), LIDAR_BROKEN = join2(join2(ODOM, FIX), poseIn('brokenLidar'));
+const T1 = transOf('askW1'), T2 = transOf('askW2'), ASK = transOf('askEcho');
+const FO = POSES.follow, MV = POSES.moving;
+const poseAt = (L, t) => { let i = 0; while (i < L.length - 1 && L[i + 1][0] <= t) i++; const a = L[i], b = L[Math.min(i + 1, L.length - 1)], q = b[0] > a[0] ? Math.max(0, Math.min(1, (t - a[0]) / (b[0] - a[0]))) : 0; let d = b[3] - a[3]; d -= 2 * Math.PI * Math.round(d / 2 / Math.PI); return [a[1] + (b[1] - a[1]) * q, a[2] + (b[2] - a[2]) * q, a[3] + d * q]; };
+const DRIVE0 = FO.turtle1.find(p => p[1] !== FO.turtle1[0][1])[0] - .1;                     /* turtle1 drives off again after its broadcaster was closed */
+const STALE = C.staleEcho.map((l, i) => l.startsWith('At time') ? [l, C.staleEcho[i + 1]] : null).filter(Boolean), STUCK = STALE.at(-1)[0], NLIVE = STALE.findIndex(s => s[0] === STUCK);
+const SPAWN_T = tsOf(lineWith(C.follow, 'spawned')), QUIET = tsOf(lineWith(C.follow, 'extrapolation')) - SPAWN_T - FO.stop;    /* seconds after the stop in which the follower printed no complaint */
+const T1_END = FO.turtle1.at(-1), T2_END = FO.turtle2.at(-1), HZ = +C.movingHz.filter(l => l.startsWith('average rate')).at(-1).split(': ')[1];
+{
+  const near = (a, b, e = .0011) => Math.abs(a[0] - b[0]) < e && Math.abs(a[1] - b[1]) < e, th = (n, a) => Math.abs(degOf(n) - deg(a)) < .5;
+  const ok = near(transOf('lidarBox'), BOX) && near(transOf('baseBox'), BOX_BASE) && near(transOf('mapBox'), BOX_MAP) && near(transOf('turnMapBox'), BOX_MAP0) && near(transOf('baseLidar'), LIDAR)
+    && near(transOf('echoAB'), LIDAR_MAP) && near(transOf('echoBA'), MAP_LIDAR) && th('echoAB', CAR[2]) && th('echoBA', -CAR[2]) && near(transOf('broken'), LIDAR_BROKEN)
+    && near(ASK, [T1[0] - T2[0], T1[1] - T2[1]], .002) && FO.log[0][1] > 2 && FO.log[7][1] < .1 && HZ > 60 && HZ < 65
+    && NLIVE >= 2 && STALE.length - NLIVE > 8 && T1_END[1] - transOf('staleEcho')[0] > 1.5 && Math.hypot(T2_END[1] - T1[0], T2_END[2] - T1[1]) < .1 && QUIET > 8 && !C.staleNew.some(l => l.includes('Translation')) && !C.staticClosed.some(l => l.includes('Translation'))
+    && FRAMES.w12.base_footprint === 'odom' && FRAMES.w12.base_link === 'base_footprint' && FRAMES.w12.base_scan === 'base_link' && !FRAMES.w12.odom && FRAMES.w13.odom === 'map' && FRAMES.w14.odom === 'map';
+  if (!ok) throw new Error('ch13: the captures changed');
+}
+
+/* ---------- colours ---------- */
+const CL = { wall: '#f3ebdd', wallLo: '#ece1cf', bad: '#e0503f', good: '#3f8a4d', grey: '#b3ada3', greyDk: '#8d877d', week: '#a87820', slate: '#4a5f78', ts: '#4556ff', tsChrome: '#d9d3c8' };
+const RED = '#d23c2c', GREEN = '#2f8f45', ROPE = '#a9824a', ROPEDK = '#7a5a2c';
+const FRC = { map: '#4a5f78', base_link: '#2f5fb3', lidar_link: '#b8620f', box: '#7d5a2e', odom: '#7a4a8c', base_footprint: '#4c6b8f', base_scan: '#b8620f', world: '#4a5f78', turtle1: '#33702c', turtle2: '#8a5c22' };
+const Q_CARD = { x: 870, y: 24, w: 700, cls: 'side', maxH: 840 };
+
+/* ---------- small helpers (as in ch04-ch12) ---------- */
+const clamp01 = q => Math.max(0, Math.min(1, q));
+const ease2 = q => q < .5 ? 2 * q * q : 1 - 2 * (1 - q) * (1 - q);
+const popIn = (e, t, d = .45) => { put(e, { o: 0, s: .6 }); tw(e, { o: 1, s: 1 }, t, d, back); return e; };
+const fadeIn = (e, t, d = .4) => { put(e, { o: 0 }); tw(e, { o: 1 }, t, d); return e; };
+function pill(p, main, sub, { x, y, bg, ink = '#fff', size = 28, point = 0, side = 'down', px = 0, line, font = UI } = {}) {
+  const g = G(p, { x, y, o: 0 });
+  ctx2d.font = `700 ${size}px ${font}`; const w1 = ctx2d.measureText(main).width;
+  ctx2d.font = `500 ${size * .82}px ${font}`; const w2 = sub ? ctx2d.measureText(' ' + sub).width : 0;
+  const w = w1 + w2 + size * 1.1, h = size * 1.55, k = side === 'up' ? -1 : 1, attrs = { fill: bg, stroke: line || 'none', 'stroke-width': 3 };
+  const sx = side === 'right' ? -1 : 1;
+  if (point) path(g, side === 'left' || side === 'right' ? `M${sx * (-w / 2 + 4)} ${px - 12}L${sx * (-w / 2 - point)} ${px}L${sx * (-w / 2 + 4)} ${px + 12}Z`
+    : `M${px - 13} ${k * (h / 2 - 2)}L${px} ${k * (h / 2 + point)}L${px + 13} ${k * (h / 2 - 2)}Z`, attrs);
+  mk('rect', { x: -w / 2, y: -h / 2, width: w, height: h, rx: h / 2, ...attrs }, g);
+  if (point && line) path(g, side === 'left' || side === 'right' ? `M${sx * (-w / 2 + 5.5)} ${px - 10}V${px + 10}` : `M${px - 11} ${k * (h / 2 - 1.5)}H${px + 11}`, { stroke: bg, 'stroke-width': 4 });
+  const t = put(mk('text', { 'font-size': size, 'font-weight': 700, 'font-family': font, fill: ink }, g), { x: -w / 2 + size * .55, y: size * .36 });
+  t.textContent = main; t.style.whiteSpace = 'pre';
+  if (sub) { const ts = mk('tspan', { 'font-size': size * .82, 'font-weight': 500 }, t); ts.textContent = ' ' + sub; }
+  return Object.assign(g, { w, h });
+}
+const note = (p, words, x, y, color = ROOMS.ink, o = {}) => pill(p, words, null, { x, y, bg: '#fffdf8', ink: ROOMS.ink, line: color, size: 26, ...o });
+function stepTag(p, k, words, { x, y, color = ROOMS.ink, size = 32, side = 'right', o = 0 }) {
+  const g = G(p, { x, y, o }), r = size * .95;
+  const pl = pill(g, words, null, { x: 0, y: 0, bg: '#fffdf8', ink: ROOMS.ink, line: color, size });
+  put(pl, { o: 1, x: (side === 'left' ? -1 : 1) * (pl.w / 2 + r * .7) });
+  mk('circle', { r, fill: color, stroke: '#fffdf8', 'stroke-width': 4 }, g);
+  T(g, String(k), { y: size * .36, size: size * 1.05, weight: 800, fill: '#fff', anchor: 'middle' });
+  return Object.assign(g, { pill: pl });
+}
+const tokenBox = (p, x, y, w, size, stroke) => { const top = y - .78 * size - 4, bot = y + .24 * size + 6; return put(mk('rect', { x: x - 4, y: top, width: w + 8, height: bot - top, rx: 6, fill: 'none', stroke, 'stroke-width': 3 }, p), { o: 0 }); };
+// a box around `str` in a terminal's screen row `row` that shows `line` (o 0)
+function termBox(tp, row, line, str, { stroke = SCREENS.str, nth = 0 } = {}) {
+  let k = -1; for (let i = 0; i <= nth; i++) k = line.indexOf(str, k + 1);
+  return tokenBox(tp, tp.x + 14 + screensWidth(line.slice(0, k), tp.size), tp.y + 34 + 10 + (row + .7) * tp.lineH, screensWidth(str, tp.size), tp.size, stroke);
+}
+// the middle of `str` in a terminal row, on the stage (where a slip leaves from)
+const dim = (list, t0, o = .35, d = .4) => list.forEach(e => e && tw(e, { o }, t0, d));
+const term = (p, lines, at, { rows = 4, size = 22, title, o = 0, y } = {}) => termPanel(p, lines, { ...at, ...(y != null ? { y } : {}), rows, size, title, titleSize: 22, o });
+const gone = (e, t, d = .3) => tw(e, { o: 0 }, t, d);
+const note2 = (p, words, x, y, color, o = {}) => { const e = note(p, words, 0, y, color, o); put(e, { x: x + e.w / 2 }); return e; };   // placed by its left edge
+const plain = p => mk('rect', { x: -400, y: -100, width: 2400, height: 1100, fill: CL.wall }, p);
+const arrowTo = (p, [ax, ay], [bx, by], color, { w = 6, dash, o = 0 } = {}) => {
+  const a = Math.atan2(by - ay, bx - ax), h = 8 + w * 1.6, g = G(p, { o });
+  path(g, `M${ax} ${ay}L${bx} ${by}`, { stroke: color, 'stroke-width': w, ...(dash ? { 'stroke-dasharray': dash } : {}) });
+  path(g, `M${bx - h * Math.cos(a - .5)} ${by - h * Math.sin(a - .5)}L${bx} ${by}L${bx - h * Math.cos(a + .5)} ${by - h * Math.sin(a + .5)}`, { stroke: color, 'stroke-width': w }); return g;
+};
+const cross = (p, x, y, r = 16, o = 0) => { const g = G(p, { x, y, o }); mk('circle', { r, fill: CL.bad, stroke: '#fffdf8', 'stroke-width': 4 }, g); path(g, `M${-r * .4} ${-r * .4}L${r * .4} ${r * .4}M${r * .4} ${-r * .4}L${-r * .4} ${r * .4}`, { stroke: '#fff', 'stroke-width': 4.5 }); return g; };
+const tickMark = (p, x, y, r = 16, o = 0) => { const g = G(p, { x, y, o }); mk('circle', { r, fill: CL.good, stroke: '#fffdf8', 'stroke-width': 4 }, g); path(g, `M${-r * .45} 0L${-r * .1} ${r * .38}L${r * .48} ${-r * .34}`, { stroke: '#fff', 'stroke-width': 4.5 }); return g; };
+const last = (...ts) => Math.max(...ts);                                                             /* the latest of these times: a mark, and the end of what must come first */
+/* 放慢 / 快轉 with its rate to one decimal; none where the picture runs at real speed */
+function rateBadge(p, spans) { spans.forEach(([t0, t1, rate]) => { if (Math.abs(rate - 1) < .08) return; const slow = rate < 1, k = slow ? 1 / rate : rate, b = pill(p, slow ? '放慢' : '快轉', `${+k.toFixed(1)} 倍`, { x: 0, y: 852, bg: '#3d3833', ink: '#fff', size: 24 }); put(b, { x: 1584 - b.w / 2 }); tw(b, { o: .92 }, t0, .3); if (t1 != null) tw(b, { o: 0 }, t1, .3); }); }
+function ctrlC(p, t, x, y, s = 1) {
+  const g = G(p, { x, y, s });
+  [['Ctrl', -52, 92], ['C', 48, 60]].forEach(([w, kx, kw], k) => { const e = G(g, { x: kx }); mk('rect', { x: -kw / 2, y: -24, width: kw, height: 56, rx: 10, fill: '#c9c0ae' }, e); const cap = G(e); mk('rect', { x: -kw / 2, y: -30, width: kw, height: 56, rx: 10, fill: '#fffdf8', stroke: ROOMS.ink, 'stroke-width': 4 }, cap); T(cap, w, { y: 8, size: 28, weight: 700, fill: ROOMS.ink, anchor: 'middle' }); tw(cap, { y: 7 }, t + k * .08, .08); tw(cap, { y: 0 }, t + .35, .1); });
+  return popIn2(g, t - .35, s, .3);
+}
+const popIn2 = (e, t, s, d = .45) => { put(e, { o: 0, s: s * .6 }); tw(e, { o: 1, s }, t, d, back); return e; };
+function runTerm(tp, lines, plan, D, { until = Infinity } = {}) {
+  const cur = put(mk('rect', { x: 0, y: -tp.size * .82, width: tp.size * .56, height: tp.size * 1.06, fill: '#ece6da' }, tp), { o: 0 });
+  clockRun(t => {
+    let q = null; for (const s of plan) if (t >= s[0]) q = s;
+    if (!q) { tp.show(0); return put(cur, { o: 0, x: tp.x, y: tp.y }); }
+    const [t0, n, k0, k1, cps = 40] = q, ty = k1 != null, k = ty ? Math.min(k1, k0 + Math.max(0, Math.floor((t - t0) * cps))) : 0; tp.show(n, k);
+    const all = n + (k ? 1 : 0), used = Math.min(all, tp.rows), end = ty || used >= tp.rows, str = !all ? '' : ty ? lines[n].slice(0, k) : end ? lines[all - 1] : '', w = str ? screensWidth(str, tp.size) : 0, busy = ty && k > k0 && k < k1;
+    put(cur, { x: Math.round(tp.x + 14 + (str ? w + 3 : 0)), y: Math.round(tp.y + 44 + ((end ? Math.max(1, used) - 1 : used) + .7) * tp.lineH), o: t < until && (busy || t % 1 < .55) && w < tp.w - 26 - tp.size * .56 ? .85 : 0 });
+  }, D, { tail: true });
+  return tp;
+}
+const typeLen = (k0, k1, cps = 40) => (k1 - k0) / cps + .05;
+/* one command typed from t: [plan step, when it is complete] */
+const typing = (t, n, line, cps = 40) => [[t, n, 2, line.length, cps], t + typeLen(2, line.length, cps)];
+function feed(tp, lines, keys, D, ink = () => null) {
+  let was = -1;
+  clockRun(t => {
+    let n = 0; for (const [t0, k] of keys) if (t >= t0) n = k; if (n === was) return; was = n; tp.show(n); const first = Math.max(0, n - tp.rows);
+    for (let r = 0; r < tp.rows; r++) { const i = first + r, c = i < n ? ink(lines[i], i) : null, b = tp.bar(r); put(b, { o: c ? 1 : 0 }); if (c) { b.setAttribute('fill', c); b.setAttribute('fill-opacity', .42); } }
+  }, D, { tail: true });
+  return tp;
+}
+/* ---------- motion: every helper takes the moment it starts and returns the moment it is over, so the next step can wait for it ---------- */
+const lerp = (a, b, q) => [a[0] + (b[0] - a[0]) * q, a[1] + (b[1] - a[1]) * q], r1 = v => Math.round(v * 10) / 10;
+const setD = (e, d) => { if (e.getAttribute('d') !== d) e.setAttribute('d', d); };
+const pops = (e, t, d = .4) => { popIn(e, t, d); return t + d; };
+/* a line (beam, dotted) that runs from a to b */
+const grow = (g, a, b, t, d = .4) => { put(g, { o: 0 }); tw(g, { o: 1 }, t, .02); prog(q => { const c = lerp(a, b, q).map(r1); g.querySelectorAll('path').forEach(e => setD(e, `M${a[0]} ${a[1]}L${c[0]} ${c[1]}`)); }, t, d, soft); return t + d; };
+const headD = ([x, y], n, h) => `M${r1(x - h * Math.cos(n - .5))} ${r1(y - h * Math.sin(n - .5))}L${r1(x)} ${r1(y)}L${r1(x - h * Math.cos(n + .5))} ${r1(y - h * Math.sin(n + .5))}`;
+/* an arrow that is drawn from a to b */
+function arrowGrow(p, a, b, color, t, { w = 6, d = .35 } = {}) {
+  const g = arrowTo(p, a, b, color, { w }), n = Math.atan2(b[1] - a[1], b[0] - a[0]), [s, e] = g.querySelectorAll('path'); tw(g, { o: 1 }, t, .02);
+  prog(q => { const c = lerp(a, b, Math.max(.06, q)); setD(s, `M${a[0]} ${a[1]}L${r1(c[0])} ${r1(c[1])}`); setD(e, headD(c, n, 8 + w * 1.6)); }, t, d, soft); g.end = t + d; return g;
+}
+/* a tag let go on its rope: it swings and comes to rest */
+const hang = (e, t) => { put(e, { o: 0, r: -16 }); tw(e, { o: 1 }, t, .12); tw(e, { r: 9 }, t, .22, soft); tw(e, { r: -4 }, t + .22, .2, soft); tw(e, { r: 0 }, t + .42, .2, soft); return t + .45; };
+const shake = (e, t, dx = 7) => { const x = st(e).x || 0; [dx, -dx, dx * .6, 0].forEach((v, i) => tw(e, { x: x + v }, t + i * .07, .07)); return t + .28; };
+const thump = (e, t, k = 1.12) => { tw(e, { s: k }, t, .12, out); tw(e, { s: 1 }, t + .12, .25); return t + .37; };
+/* a word or a number that leaves one place and goes to another */
+function flyWord(p, str, a, b, t, { color, d = .5, size = 28, font = MONO } = {}) { const e = pill(p, str, null, { x: a[0], y: a[1], bg: color, size, font }); tw(e, { o: 1 }, t, .06); tw(e, { x: b[0], y: b[1] }, t + .04, d, soft); tw(e, { o: 0 }, t + d, .1); return t + d; }
+/* a point of light along a way: at(q) is where it is, q from 0 to 1 */
+function lightRun(p, at, t, d, { color = '#ffb300', r = 13, back = false } = {}) { const g = G(p, { o: 0 }), a = at(0); mk('circle', { r: r * 1.8, fill: color, 'fill-opacity': .28 }, g); mk('circle', { r, fill: color, stroke: '#fffdf6', 'stroke-width': 4 }, g); put(g, { x: a[0], y: a[1] }); tw(g, { o: 1 }, t, .06); prog(q => { const [x, y] = at(back ? (q < .7 ? q / .7 : 1 - .16 * Math.sin((q - .7) / .3 * Math.PI)) : q); put(g, { x: r1(x), y: r1(y) }); }, t, d, soft); tw(g, { o: 0 }, t + d + .15, .2); g.end = t + d; return g; }
+const along = (...pts) => { const L = pts.slice(1).map((q, i) => Math.hypot(q[0] - pts[i][0], q[1] - pts[i][1])), sum = L.reduce((a, b) => a + b, 0); return q => { let s = q * sum, i = 0; while (i < L.length - 1 && s > L[i]) s -= L[i++]; return lerp(pts[i], pts[i + 1], L[i] ? Math.min(1, s / L[i]) : 1); }; };
+/* the lines of a terminal by the clock; lit(line, i, t) is the colour behind a line, or null */
+function feedLit(tp, lines, keys, D, lit) { let was = ''; clockRun(t => { let n = 0; for (const [t0, k] of keys) if (t >= t0) n = k; const first = Math.max(0, n - tp.rows), c = [...Array(tp.rows)].map((_, r) => first + r < n ? lit(lines[first + r], first + r, t) : null), id = n + c.join(); if (id === was) return; was = id; tp.show(n); c.forEach((v, r) => { const b = tp.bar(r); put(b, { o: v ? 1 : 0 }); b.setAttribute('fill', v || SCREENS.str); b.setAttribute('fill-opacity', .42); }); }, D, { tail: true }); return tp; }      /* a hidden bar goes back to its own colour, so a seek and a play-through leave the same */
+/* a voice that takes its time: f(t, k) again and again between a and b (what is spoken of lights up once more), never close to b */
+const fill = (a, b, every, f) => { for (let t = a + every, k = 0; t < b - .6; t += every, k++) f(t, k); };
+/* a moment inside a stretch of speech: q of the way from mark a to mark b (or to the end), for words that have no mark of their own */
+const part = (a, b, q) => a + (b - a) * q;
+/* thump for something drawn at scale s */
+const thumpAt = (e, t, s, k = 1.15) => { tw(e, { s: s * k }, t, .12, out); tw(e, { s }, t + .12, .25); };
+const throb = (e, t, w) => { tw(e, { 'a_stroke-width': w * 2.4 }, t, .15); tw(e, { 'a_stroke-width': w }, t + .2, .25); };
+const once = v => Math.max(0, Math.min(1, v));
+/* open eyes that blink, each creature at its own times */
+const lidAt = (t, k = 0) => { const q = (t + .7 + k * 1.3) % 3.1; return q < .16 ? Math.max(.12, Math.abs(q / .08 - 1)) : 1; };
+
+const term22 = (p, lines, at, o = {}) => { const tp = term(p, lines, at, { rows: lines.length, size: 23, o: 1, ...o }); if (tp.size < 21.9) throw new Error(`ch13: terminal type ${tp.size}: ${lines[0]}`); return tp; };
+/* chosen lines of a capture by their index, in its order, with ⋮ wherever lines with text are left out between them (and at the end, when tail) */
+const lines_ = (n, ks, tail = false) => { const L = C[n].map(shortTs), out = [], text = (a, b) => L.slice(a, b).some(l => l.trim()); ks.forEach((k, i) => { if (i && text(ks[i - 1] + 1, k)) out.push(SKIP); out.push(L[k]); }); if (tail && text(ks.at(-1) + 1, L.length)) out.push(SKIP); return out; };
+const idx_ = (n, s, from = 0) => { const i = C[n].findIndex((l, k) => k >= from && l.includes(s)); if (i < 0) throw new Error(`ch13: ${n} has no ${s}`); return i; };
+/* a code panel whose title (the file) can be read: 22 px, where the shared one has 19 */
+const codeP = (p, src, o) => { const cp = codePanel(p, src, { ...o, title: '' }); T(cp, o.title, { x: o.x + 18, y: o.y + 27, size: 22, weight: 700, fill: o.tint, font: MONO }); if (cp.size < 21.9) throw new Error('ch13: code size ' + cp.size); return cp; };
+/* a captured line folded so that it fits n columns; the rest of it is indented by two (trace_lines.py joins them again) */
+const fold = (l, n) => { const out = []; let r = l; while (r.length > n) { let k = r.lastIndexOf(' ', n); if (k < 12) k = n; out.push(r.slice(0, k)); r = '  ' + r.slice(k + 1); } out.push(r); return out; };
+/* the floor, or a map: paper with a line every metre, k px to the metre, (0, 0) at stage (x0, y0) */
+function sheet(p, { x0, y0, k, w, h, name = '地圖', numbers = true, o = 1, fill = '#fffdf6', half = true, pad = 44 }) {
+  const g = G(p, { o }), at = (x, y) => [x0 + x * k, y0 - y * k];
+  mk('rect', { x: x0 - pad, y: y0 - h * k - 14, width: w * k + pad + 14, height: h * k + 14 + pad, rx: 12, fill, stroke: '#d9cdb4', 'stroke-width': 4 }, g);
+  let d1 = '', d2 = '';
+  for (let i = 0; i <= w * 2; i++) { const s = `M${x0 + i * k / 2} ${y0}V${y0 - h * k}`; if (i % 2) d2 += s; else d1 += s; }
+  for (let i = 0; i <= h * 2; i++) { const s = `M${x0} ${y0 - i * k / 2}H${x0 + w * k}`; if (i % 2) d2 += s; else d1 += s; }
+  if (half) path(g, d2, { stroke: '#eee6d4', 'stroke-width': 2 });
+  path(g, d1, { stroke: '#d9cfba', 'stroke-width': 2.5 });
+  if (numbers) { for (let i = 1; i <= w; i++) T(g, String(i), { x: x0 + i * k, y: y0 + 32, size: 22, fill: ROOMS.dim, anchor: 'middle' }); for (let i = 1; i <= h; i++) T(g, String(i), { x: x0 - 22, y: y0 - i * k + 8, size: 22, fill: ROOMS.dim, anchor: 'middle' }); }
+  if (name) T(g, name, { x: x0 + w * k - 10, y: y0 - h * k + 30, size: 24, weight: 700, fill: FRC.map, anchor: 'end' });
+  return Object.assign(g, { at, k });
+}
+/* a ruler pair: red x forward, green y left; r is the way it faces (radians, to the left). turn(a, t, d) turns it, letters upright */
+function ruler(p, { x, y, r = 0, lx = 150, ly = lx, w = 20, words = false, letters = true, size = 28, o = 1 }) {
+  const g = G(p, { x, y, r: -deg(r), o }), arm = (len, color, dir, letter, word) => {
+    const a = G(g), [ux, uy] = dir, h = w * 1.05, horiz = ux !== 0;
+    mk('rect', horiz ? { x: 0, y: -w / 2, width: len, height: w, rx: 3, fill: color } : { x: -w / 2, y: -len, width: w, height: len, rx: 3, fill: color }, a);
+    path(a, horiz ? `M${len - 1} ${-h}L${len + h * 1.3} 0L${len - 1} ${h}Z` : `M${-h} ${-len + 1}L0 ${-len - h * 1.3}L${h} ${-len + 1}Z`, { fill: color, stroke: color, 'stroke-width': 3, 'stroke-linejoin': 'round' });
+    let d = ''; for (let q = 18; q < len - 8; q += 18) d += horiz ? `M${q} ${-w / 2 + 2}v${w * .38}` : `M${-w / 2 + 2} ${-q}h${w * .38}`;
+    path(a, d, { stroke: '#fff', 'stroke-width': 2.5, 'stroke-opacity': .85 });
+    const off = len + h * 1.3 + size * .75, l = G(a, { x: ux * off, y: uy * off, r: deg(r) });
+    if (letters) { const lt = T(l, letter, { y: size * .34, size: size * 1.15, weight: 800, fill: color, anchor: 'middle', font: MONO }); lt.setAttribute('stroke', '#fffdf6'); lt.setAttribute('stroke-width', 7); lt.setAttribute('paint-order', 'stroke'); lt.setAttribute('stroke-linejoin', 'round'); }
+    if (word) { const pw = pill(l, word, null, { x: 0, y: 0, bg: color, size: size * .95 }); put(pw, { o: 1, x: horiz ? 26 + pw.w / 2 : -26 - pw.w / 2 }); a.word = pw; }
+    return Object.assign(a, { l });
+  };
+  g.y = arm(ly, GREEN, [0, -1], 'y', words && '往左'); g.x = arm(lx, RED, [1, 0], 'x', words && '往前');
+  mk('circle', { r: w * .62, fill: '#fffdf6', stroke: ROOMS.ink, 'stroke-width': Math.max(3, w * .2) }, g);
+  /* the arms come out of the origin: x at t, y at ty */
+  g.grow = (t, ty = t + .15) => { put(g, { o: 0 }); tw(g, { o: 1 }, t, .05); [[g.x, t], [g.y, ty]].forEach(([a, t0]) => { put(a, { s: .02, o: 0 }); tw(a, { o: 1 }, t0, .05); tw(a, { s: 1 }, t0, .4, back); }); return ty + .4; };
+  g.turn = (a, t, d) => { tw(g, { r: -deg(a) }, t, d, soft); [g.x.l, g.y.l].forEach(e => tw(e, { r: deg(a) }, t, d, soft)); return g; };
+  return g;
+}
+/* the course's car from above, every measure from my_robot.urdf (metres): body, two wheels, the lidar on its head with a face */
+const URDF = (() => {
+  const S = SOURCE.urdf, after = (name, re) => { let i = S.findIndex(l => l.includes(`name="${name}"`)); while (!re.test(S[i])) i++; return S[i].match(re)[1].split(' ').map(Number); };
+  return { body: after('base_link', /box size="([^"]+)"/), wheel: after('left_wheel_joint', /origin xyz="([^"]+)"/), wr: after('left_wheel_link', /radius="([^"]+)"/)[0], ww: after('left_wheel_link', /length="([^"]+)"/)[0], lidar: after('lidar_joint', /origin xyz="([^"]+)"/), lr: after('lidar_link', /radius="([^"]+)"/)[0] };
+})();
+function car(p, { x, y, u, r = 0, o = 1 }) {          /* u: px to the metre of the car itself */
+  const g = G(p, { x, y, r: -deg(r), o }), [L, B] = URDF.body.map(v => v * u), [wx, wy] = URDF.wheel.map(v => v * u), sw = Math.max(2.5, u * .006);
+  [-1, 1].forEach(s => { mk('rect', { x: wx - URDF.wr * u, y: s * wy - URDF.ww * u / 2, width: 2 * URDF.wr * u, height: URDF.ww * u, rx: u * .008, fill: '#2b2f36' }, g); });
+  mk('rect', { x: -L / 2, y: -B / 2, width: L, height: B, rx: u * .035, fill: '#3f73c9', stroke: '#27498a', 'stroke-width': sw }, g);
+  mk('rect', { x: -L * .42, y: -B * .36, width: L * .42, height: B * .72, rx: u * .02, fill: '#6f9be0' }, g);
+  [-1, 1].forEach(s => mk('rect', { x: L / 2 - u * .016, y: s * B * .33 - u * .014, width: u * .012, height: u * .028, rx: u * .005, fill: '#ffe79a' }, g));
+  const h = G(g, { x: URDF.lidar[0] * u, y: 0 }), R = URDF.lr * u; g.head = h;
+  mk('circle', { r: R, fill: '#ee9433', stroke: '#a65a10', 'stroke-width': sw }, h);
+  const eyes = [-1, 1].flatMap(s => [mk('ellipse', { cx: R * .38, cy: s * R * .4, rx: R * .27, ry: R * .27, fill: '#fff' }, h), mk('ellipse', { cx: R * .47, cy: s * R * .4, rx: R * .13, ry: R * .13, fill: '#2a2a2a' }, h)]);
+  g.turn = (a, t, d) => { tw(g, { r: -deg(a) }, t, d, soft); return t + d; };
+  /* it blinks (its lids close along the way it looks); look(t): the lidar's own turn, degrees */
+  g.live = (D, look = null, k = 0) => { let was = ''; clockRun(t => { const l = Math.round(lidAt(t, k) * 20) / 20, a = look ? Math.round(look(t) * 2) / 2 : null, id = l + ' ' + a; if (id === was) return; was = id; eyes.forEach((e, i) => e.setAttribute('rx', R * (i % 2 ? .13 : .27) * l)); if (a !== null) put(h, { r: a }); }, D, { tail: true }); return g; };
+  return g;
+}
+/* the box, from above */
+function boxArt(p, { x, y, s = 1, o = 1, ghost = false }) {
+  const g = G(p, { x, y, s, o });
+  mk('rect', { x: -26, y: -26, width: 52, height: 52, rx: 5, fill: ghost ? 'none' : '#cf9f63', stroke: ghost ? CL.greyDk : '#85602f', 'stroke-width': 4, ...(ghost ? { 'stroke-dasharray': '8 7' } : {}) }, g);
+  if (!ghost) { mk('rect', { x: -24, y: -6, width: 48, height: 12, fill: '#ecd3a5' }, g); path(g, 'M-24 -6H24M-24 6H24', { stroke: '#b98d52', 'stroke-width': 2 }); }
+  return g;
+}
+const beam = (p, a, b, o = 1) => { const g = G(p, { o }); path(g, `M${a[0]} ${a[1]}L${b[0]} ${b[1]}`, { stroke: '#f0a24a', 'stroke-width': 16, 'stroke-opacity': .3 }); path(g, `M${a[0]} ${a[1]}L${b[0]} ${b[1]}`, { stroke: '#dd7415', 'stroke-width': 5, 'stroke-dasharray': '16 10' }); return g; };
+/* a length: a strip with a stop at each end and its number on a pill */
+function span(p, a, b, color, words, { size = 30, w = 9, at = .5, dx = 0, dy = 0, o = 1 } = {}) {
+  const g = G(p, { o }), n = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, nx = -(b[1] - a[1]) / n * 14, ny = (b[0] - a[0]) / n * 14;
+  const tick = q => `M${r1(q[0] - nx)} ${r1(q[1] - ny)}L${r1(q[0] + nx)} ${r1(q[1] + ny)}`, e1 = path(g, `M${a[0]} ${a[1]}L${b[0]} ${b[1]}`, { stroke: color, 'stroke-width': w, 'stroke-linecap': 'butt' }), e2 = path(g, tick(a) + tick(b), { stroke: color, 'stroke-width': 5 });
+  /* measured out from a to b, then its number */
+  g.run = (t, d = .5) => { put(g, { o: 0 }); tw(g, { o: 1 }, t, .04); prog(q => { const c = lerp(a, b, q).map(r1); setD(e1, `M${a[0]} ${a[1]}L${c[0]} ${c[1]}`); setD(e2, tick(a) + tick(c)); }, t, d, soft); if (g.label) popIn(g.label, t + d - .05, .3); return t + d + .2; };
+  if (words) { const l = pill(g, words, null, { x: a[0] + (b[0] - a[0]) * at + dx, y: a[1] + (b[1] - a[1]) * at + dy, bg: color, size, font: MONO }); put(l, { o: 1 }); g.label = l; }
+  return g;
+}
+const dotted = (p, a, b, color = CL.greyDk, o = 1) => { const g = G(p, { o }); path(g, `M${a[0]} ${a[1]}L${b[0]} ${b[1]}`, { stroke: color, 'stroke-width': 3, 'stroke-dasharray': '3 9' }); return g; };
+/* the rope between a child and its parent, and the tag on it */
+function rope(p, a, b, { bend = 40, o = 1, w = 9, cut = false } = {}) {
+  const g = G(p, { o }), mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2, n = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, c = [mx - (b[1] - a[1]) / n * bend, my + (b[0] - a[0]) / n * bend], d = `M${a[0]} ${a[1]}Q${c[0]} ${c[1]} ${b[0]} ${b[1]}`;
+  const e1 = path(g, d, { stroke: cut ? CL.bad : ROPEDK, 'stroke-width': w, ...(cut ? { 'stroke-dasharray': '4 16', 'stroke-linecap': 'round' } : {}) }), e2 = cut ? null : path(g, d, { stroke: '#d6b37c', 'stroke-width': w * .5, 'stroke-dasharray': '10 7' });
+  if (!cut) [a, b].forEach(q => mk('circle', { cx: q[0], cy: q[1], r: w * .85, fill: '#d6b37c', stroke: ROPEDK, 'stroke-width': 3 }, g));
+  g.mid = [(a[0] + 2 * c[0] + b[0]) / 4, (a[1] + 2 * c[1] + b[1]) / 4];
+  g.at = q => lerp(lerp(a, c, q), lerp(c, b, q), q);
+  /* the rope goes out from one end (a, or b with rev) and is tied at the other */
+  g.run = (t, d = .45, rev = false) => { const A = rev ? b : a, B = rev ? a : b, k = g.querySelectorAll('circle'); put(g, { o: 0 }); tw(g, { o: 1 }, t, .04); prog(q => { const c1 = lerp(A, c, q), e = lerp(c1, lerp(c, B, q), q), s = `M${A[0]} ${A[1]}Q${r1(c1[0])} ${r1(c1[1])} ${r1(e[0])} ${r1(e[1])}`; [e1, e2].forEach(x => x && setD(x, s)); if (k.length) [[k[rev ? 1 : 0], A], [k[rev ? 0 : 1], e]].forEach(([x, v]) => { x.setAttribute('cx', r1(v[0])); x.setAttribute('cy', r1(v[1])); }); }, t, d, soft); return t + d; };
+  g.move = (a, b) => { const m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], n = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, c = [m[0] - (b[1] - a[1]) / n * bend, m[1] + (b[0] - a[0]) / n * bend], d = `M${a[0].toFixed(1)} ${a[1].toFixed(1)}Q${c[0].toFixed(1)} ${c[1].toFixed(1)} ${b[0].toFixed(1)} ${b[1].toFixed(1)}`; [e1, e2].forEach(e => e && e.setAttribute('d', d)); const k = g.querySelectorAll('circle'); [a, b].forEach((q, i) => { k[i].setAttribute('cx', q[0].toFixed(1)); k[i].setAttribute('cy', q[1].toFixed(1)); }); return [(a[0] + 2 * c[0] + b[0]) / 4, (a[1] + 2 * c[1] + b[1]) / 4]; };
+  return g;
+}
+function ropeTag(p, lines, { x, y, size = 25, o = 1, color = ROPEDK, w = null }) {
+  const g = G(p, { x, y, o }); ctx2d.font = `700 ${size}px ${UI}`; const W = w || Math.max(...lines.map(s => ctx2d.measureText(s).width)) + 56, H = lines.length * size * 1.3 + 16;
+  path(g, `M${-W / 2 + 16} ${-H / 2}H${W / 2}V${H / 2}H${-W / 2 + 16}L${-W / 2} ${H / 2 - 16}V${-H / 2 + 16}Z`, { fill: '#fff6da', stroke: color, 'stroke-width': 3.5, 'stroke-linejoin': 'round' });
+  mk('circle', { cx: -W / 2 + 14, cy: 0, r: 5, fill: CL.wall, stroke: color, 'stroke-width': 2.5 }, g);
+  const ts = lines.map((s, i) => T(g, s, { x: 10, y: -H / 2 + 8 + size * (1.3 * i + 1), size, weight: 700, fill: ROOMS.ink, anchor: 'middle' }));
+  return Object.assign(g, { ts, w: W, h: H });
+}
+/* what a tag says: how far, how many degrees */
+const turnWords = a => { const d = deg(a); return d === 0 ? '沒有轉' : `向${d > 0 ? '左' : '右'}轉 ${Math.abs(d)} 度`; };
+const tagOf = ([x, y, a], lidar = false) => [lidar ? `往前 ${nf(x)} 公尺` : `x ${nf(x)}、y ${nf(y)}`, turnWords(a)];
+/* a coordinate frame's name, in its colour */
+const nameTag = (p, name, x, y, o = {}) => pill(p, name, null, { x, y, bg: FRC[name], size: 28, font: MONO, ...o });
+const on = e => put(e, { o: 1 });
+/* turtlesim, drawn: its field (0 to twice turtle1's start), turtles of our own (as ch08) */
+const FIELD = 2 * T1[0];
+function turtlesimWin(p, { x, y, size }) {
+  const g = G(p); mk('rect', { x: x - 8, y: y - 40, width: size + 16, height: size + 48, rx: 10, fill: CL.tsChrome }, g);
+  T(g, 'TurtleSim', { x: x + size / 2, y: y - 12, size: 22, weight: 700, fill: '#57524b', anchor: 'middle' });
+  mk('rect', { x, y, width: size, height: size, fill: CL.ts }, g);
+  return { g, pen: G(g), crit: G(g), top: G(g), at: (tx, ty) => [x + tx / FIELD * size, y + size - ty / FIELD * size], x, y, size, k: size / FIELD };
+}
+function turtle(p, { x, y, th = 0, s = 1.25, who = 'turtle1', o = 1 }) {
+  const g = G(p, { x, y, s, o, r: -th * 180 / Math.PI }), skin = '#b7dc8f', line = '#2c4d26', shell = who === 'turtle1' ? '#6fae5d' : '#c49a55';
+  const legs = [[11, 13], [11, -13], [-11, 13], [-11, -13]].map(([lx, ly]) => { const l = G(g, { x: lx, y: ly }); mk('ellipse', { cx: 0, cy: Math.sign(ly) * 3, rx: 7, ry: 6, fill: skin, stroke: line, 'stroke-width': 2 }, l); return l; });
+  const tail = G(g, { x: -19, y: 0 }), head = G(g, { x: 0, y: 0 }); path(tail, 'M0 -3L-12 0L0 3Z', { fill: skin, stroke: line, 'stroke-width': 2 });
+  mk('circle', { cx: 24, cy: 0, r: 8, fill: skin, stroke: line, 'stroke-width': 2 }, head); const eyes = [-3.5, 3.5].map(ey => mk('ellipse', { cx: 27, cy: ey, rx: 1.8, ry: 1.8, fill: '#26331f' }, head));
+  /* its legs go by the way it has made (in field units); standing, it blinks and moves its head a little */
+  g.live = (D, way = () => 0, k = 0) => { let was = ''; clockRun(t => { const w = way(t), a = Math.round(20 * Math.sin(w * 9)), l = Math.round(lidAt(t, k) * 10) / 10, h = Math.round(Math.sin(t * 1.9 + k * 2) * 14) / 10, id = [a, l, h].join(); if (id === was) return; was = id; legs.forEach((e, i) => put(e, { r: (i === 0 || i === 3 ? 1 : -1) * a })); put(head, { x: h }); put(tail, { r: Math.round(h * 7) }); eyes.forEach(e => e.setAttribute('rx', 1.8 * l)); }, D, { tail: true }); return g; };
+  mk('ellipse', { rx: 20, ry: 16, fill: shell, stroke: line, 'stroke-width': 3 }, g);
+  path(g, 'M-7 -6L7 -6L11 0L7 6L-7 6L-11 0Z M-7 -6L-12 -13M7 -6L12 -13M-7 6L-12 13M7 6L12 13', { stroke: line, 'stroke-width': 2, fill: 'none' });
+  return g;
+}
+/* the pen's line up to time u of a pose list */
+const trail = (W, L, u0, u1) => 'M' + L.filter(q => q[0] >= u0 && q[0] <= u1).concat([[u1, ...poseAt(L, u1)]]).map(q => W.at(q[1], q[2]).map(v => v.toFixed(1)).join(' ')).join('L');
+/* one row of a terminal: the row (0 = the first) whose text holds s */
+const rowOf = (lines, s, from = 0) => { const i = lines.findIndex((l, k) => k >= from && l.includes(s)); if (i < 0) throw new Error(`ch13: no row with ${s}`); return i; };
+const boxIn = (tp, lines, s, str = s, o = {}) => termBox(tp, rowOf(lines, s, o.from), lines[rowOf(lines, s, o.from)], str, o);
+/* the answer card of a coordinate frame: its name, x in red, y in green */
+function answerCard(p, name, [x, y], { x: cx, y: cy, w = 324, o = 0, sub = '' }) {
+  const g = G(p, { x: cx, y: cy, o }); mk('rect', { x: -w / 2, y: -58, width: w, height: 132, rx: 16, fill: '#fffdf8', stroke: FRC[name], 'stroke-width': 5 }, g);
+  on(nameTag(g, name, 0, -58)); if (sub) T(g, sub, { y: -6, size: 23, fill: ROOMS.dim, anchor: 'middle', weight: 700 });
+  const t = put(mk('text', { 'font-size': 42, 'font-weight': 800, 'font-family': MONO, 'text-anchor': 'middle', fill: ROOMS.ink }, g), { x: 0, y: 48 });
+  [['(', null], [nf(x), RED], [', ', null], [nf(y), GREEN], [')', null]].forEach(([s, f]) => { const e = mk('tspan', f ? { fill: f } : {}, t); e.textContent = s; }); t.style.whiteSpace = 'pre';
+  return g;
+}
+const scaleNote = (p, words, x, y) => T(p, words, { x, y, size: 22, weight: 600, fill: ROOMS.dim });
+const bigQ = (p, x, y, size = 120, color = CL.bad) => { const g = G(p, { x, y, o: 0 }); mk('circle', { r: size * .62, fill: '#fffdf8', stroke: color, 'stroke-width': 6 }, g); T(g, '?', { y: size * .36, size, weight: 800, fill: color, anchor: 'middle' }); return g; };
+/* how far a turtle has come by time u of its recording */
+const wayOf = L => { const c = [0]; for (let i = 1; i < L.length; i++) c.push(c[i - 1] + Math.hypot(L[i][1] - L[i - 1][1], L[i][2] - L[i - 1][2])); return u => { let i = 0; while (i < L.length - 1 && L[i + 1][0] <= u) i++; const n = Math.min(i + 1, L.length - 1), q = L[n][0] > L[i][0] ? once((u - L[i][0]) / (L[n][0] - L[i][0])) : 0; return c[i] + (c[n] - c[i]) * q; }; };
+/* a small slip that says a relation (how far, how many degrees), on its way to a topic */
+const slipArt = (p, x = 0, y = 0, o = 0) => { const g = G(p, { x, y, o }); mk('rect', { x: -19, y: -13, width: 38, height: 26, rx: 4, fill: '#fff6da', stroke: ROPEDK, 'stroke-width': 3 }, g); path(g, 'M-10 -3H10M-10 5H4', { stroke: ROPE, 'stroke-width': 3 }); return g; };
+
+/* ---------- views used by more than one beat ---------- */
+const K = 190, MAPA = { x0: 110, y0: 702, k: K, w: 5.6, h: 3.4 };          /* the wide map: 190 px to the metre */
+const Z = 3, ZOOMED = `車子放大 ${Z} 倍畫，位置照比例`;
+/* the car on a map sheet, Z times its size, its middle exactly at `at` */
+const carOn = (p, M, [x, y, r], z = Z, o = 1) => car(p, { x: M.at(x, y)[0], y: M.at(x, y)[1], u: M.k * z, r, o });
+const headOf = (M, [x, y, r], z = Z) => M.at(x + Math.cos(r) * LIDAR[0] * z, y + Math.sin(r) * LIDAR[0] * z);       /* the lidar as drawn */
+const TW = { x: 40, y: 78, size: 580 };                                    /* turtlesim's window */
+const RXW = 650, RWW = 934;                                                 /* the column beside it */
+const PLUM = '#8a4fb0', OCHRE = '#8a6a14';
+/* a scan: the lidar looks from side to side, then straight ahead from t9 on */
+const scan = (t9, a = 26, T = 1.7) => t => t < t9 ? a * Math.sin(t / T * 2 * Math.PI) * Math.min(1, (t9 - t) / .4) : 0;
+
+const BEATS = [
+  ['open', '雷射看到東西了', (m, D) => {
+    const p = panel(0); plain(p); const k = 330, y = 452, u = 2 * k, x = 190, hx = x + LIDAR[0] * u, bx = hx + BOX[0] * k, tH = m('hit', -.45);
+    mk('rect', { x: 36, y: 250, width: 990, height: 404, rx: 16, fill: '#efe4d0', stroke: '#dccdb4', 'stroke-width': 4 }, p); scaleNote(p, '從上面往下看，車子放大畫', 60, 634);
+    const c = car(p, { x, y, u }), b = beam(p, [hx + URDF.lr * u, y], [bx - 30, y], 0), bo = boxArt(p, { x: bx, y, s: 1.25 }), nb = note(p, '箱子', bx, y + 66, FRC.box, { size: 28 }); on(pill(p, '雷射', null, { x: hx + 6, y: y - 112, bg: FRC.lidar_link, size: 28, point: 14 })); c.live(D, scan(tH));
+    /* the light goes out and meets the box; only then is the distance known */
+    const t1 = grow(b, [hx + URDF.lr * u, y], [bx - 30, y], tH, .5); tw(bo, { x: bx + 9 }, t1, .07, out); tw(bo, { x: bx }, t1 + .07, .25); const s = span(p, [hx, y + 118], [bx, y + 118], RED, `前面 ${nf(BOX[0])} 公尺`), t3 = s.run(last(t1 + .2, part(m('hit'), m('ask'), .18)), .6), t2 = last(t3, part(m('hit'), m('ask'), .6)); popIn(nb, t2); thumpAt(bo, t2, 1.25);
+    /* on the map: where? */
+    const tA = last(m('ask', -.3), t2 + .3), M = sheet(p, { x0: 1124, y0: 640, k: 82, w: 5, h: 3.5, numbers: false, o: 0 }); put(M, { x: 70 }); tw(M, { o: 1 }, tA, .2); tw(M, { x: 0 }, tA, .4, soft); const bc = boxArt(p, { x: bx, y, s: 1.25, o: 0 }); tw(bc, { o: .85 }, tA + .5, .05); tw(bc, { x: 1330, y: 470, s: 1 }, tA + .55, .8, soft); const q = bigQ(p, 1330, 470, 130); fill(t3 - .3, t2 + .6, 1.1, t => lightRun(p, v => [hx + 30 + (bx - hx - 64) * v, y], t, .6, { r: 9 })); fill(tA + 2.6, m('own'), 1.3, t => thump(q, t)); tw(bc, { o: 0 }, tA + 1.45, .15); popIn(q, tA + 1.4); popIn(note(p, '要標在哪裡？', 1330, 268, CL.bad, { size: 34 }), tA + 1.5); thump(q, tA + 2.4);
+    const tO = last(m('own', -.1), tA + 2.8), sayL = robotSay(p, '我只知道自己的前面', { x: 420, y: 178, to: [hx + 4, y - 150], size: 34, o: 0 }); put(sayL, { s: .6 }); tw(sayL, { o: 1, s: 1 }, tO, .35, back); [0, 1].forEach(i => lightRun(p, q => [hx + 30 + (bx - hx - 64) * q, y], tO + .5 + i * .7, .6, { r: 9 }));
+    const tU = last(m('unknown', -.1), tO + 1); tw(q, { o: 0, s: .6 }, tU, .2); const c2 = car(M, { x: 1330, y: 500, u: 480, o: 0 }), ring = put(mk('rect', { x: 1240, y: 420, width: 180, height: 160, rx: 22, fill: 'none', stroke: CL.bad, 'stroke-width': 5, 'stroke-dasharray': '12 10' }, M), { o: 0 }); tw(c2, { o: .4 }, tU + .1, .3); tw(ring, { o: 1 }, tU + .1, .3);
+    const c3 = G(M); c3.append(c2, ring); [[-52, 26], [44, -14], [0, 0]].forEach(([dx, dy], i) => tw(c3, { x: dx, y: dy }, tU + .8 + i * .55, .45, soft)); const sy = robotSay(p, '我在地圖的哪裡？', { x: 1320, y: 372, to: [1340, 430], size: 32, o: 0 }); put(sy, { s: .6 }); tw(sy, { o: 1, s: 1 }, tU + .4, .35, back); S.open = { b, s, M, q, c3 };
+  }],
+
+  ['ruler', '每個零件一把尺', (m, D) => {
+    const p = panel(0); plain(p); const u = 1000, x = 520, y = 470, A = Math.PI / 2;
+    const gh = car(p, { x, y, u, o: 0 }), c = car(p, { x, y, u }), R = ruler(p, { x, y, lx: 330, ly: 290, w: 26, words: true, size: 32 }); c.live(D);
+    /* its parts, one after another: each gets the place its ruler will start from */
+    const parts = [[0, 0], [LIDAR[0] * u, 0], [URDF.wheel[0] * u, -URDF.wheel[1] * u], [URDF.wheel[0] * u, URDF.wheel[1] * u]].map(([dx, dy], i) => { const e = G(p, { x: x + dx, y: y + dy, o: 0 }); mk('circle', { r: 14, fill: '#fffdf6', stroke: ROOMS.ink, 'stroke-width': 5 }, e); return e; }); thump(c, .5, 1.04); const tX = last(m('x', -.15), 2.9); parts.forEach((e, i) => popIn(e, part(1, tX - .5, i / 4))); parts.forEach(e => gone(e, tX - .05, .2)); const tY = last(m('y', -.15), tX + .45); R.grow(tX, tY);
+    /* it has a name; the lidar and the map have one of their own */
+    const tF = last(m('frame', -.1), tY + .6); const fp = pill(p, '座標系', 'frame', { x: 1290, y: 130, bg: ROOMS.ink, size: 46 }), tP = last(tF + .4, part(m('frame'), m('turn'), .42)); popIn(note(p, '每個零件自己的一把尺', 1290, 218, ROOMS.ink, { size: 30 }), tF); popIn(fp, tP);
+    const rl = ruler(c.head, { x: 0, y: 0, lx: 100, ly: 100, w: 13, size: 24 }), nb = nameTag(p, 'base_link', 300, 690, { size: 32 }), nl = nameTag(p, 'lidar_link', 800, 690, { size: 32 }); popIn(nb, tF + .6); thump(R, tF + .6, 1.05); const tl = rl.grow(tF + 1.1); popIn(nl, tF + 1.25);
+    [['車身', 300, .7], ['雷射', 800, 1.35]].forEach(([w, tx, d]) => fadeIn(T(p, w, { x: tx, y: 758, size: 28, weight: 700, fill: ROOMS.dim, anchor: 'middle', o: 0 }), tF + d, .25));
+    const tMp = tl + .1, M = sheet(p, { x0: 1110, y0: 640, k: 96, w: 4, h: 3, numbers: false, o: 0 }), rm = ruler(M, { x: 1110, y: 640, lx: 130, ly: 130, w: 18, size: 26 }); tw(M, { o: 1 }, tMp, .25); rm.grow(tMp + .2); popIn(nameTag(M, 'map', 1300, 520, { size: 32 }), tMp + .5); fadeIn(T(M, '地圖也有一把', { x: 1300, y: 590, size: 26, weight: 700, fill: ROOMS.dim, anchor: 'middle' }), tMp + .6, .25);
+    /* the car turns: its rulers with it, the map's not */
+    const tT = last(m('turn', .1), tMp + 1, tP + .8); fill(last(tMp + .5, tP), tT, 1.1, (t, k) => { thump(fp, t, 1.06); thump([R, rm, rl][k % 3], t, 1.06); }); const t9 = c.turn(A, tT, 1.1); R.turn(A, tT, 1.1); [rl.x.l, rl.y.l].forEach(e => tw(e, { r: 90 }, tT, 1.1, soft)); tw(gh, { o: .16 }, tT, .4); popIn(note(p, '車子轉彎，尺跟著轉', 830, 172, FRC.base_link, { size: 32 }), t9); const tN = t9 + .7; popIn(note(p, '地圖的尺不動', 1310, 742, FRC.map, { size: 28 }), tN); thump(rm, tN + .1, 1.08); fill(tN + .8, D, 1.3, (t, k) => thump(k % 2 ? rm : R, t, 1.04)); S.ruler = { c, R, rl, rm };
+  }],
+
+  ['same', '同一個箱子，三個答案', (m, D) => {
+    const p = panel(0); plain(p); const M = sheet(p, MAPA), at = M.at, L = LIDAR_MAP, B = BOX_MAP; scaleNote(p, ZOOMED, 770, 775);
+    const c = carOn(p, M, CAR), h = headOf(M, CAR), bm = beam(p, [h[0], h[1] - URDF.lr * K * Z], [at(...B)[0], at(...B)[1] + 26], 0), bo = boxArt(p, { x: at(...B)[0], y: at(...B)[1] }); c.live(D); const tb = grow(bm, [h[0], h[1] - URDF.lr * K * Z], [at(...B)[0], at(...B)[1] + 26], .15, .45); thump(bo, tb, 1.15);
+    /* each one measures from its own place: to scale, beside the car, from the true place of each origin */
+    const X1 = at(3.88, 0)[0], X2 = at(4.7, 0)[0], g1 = G(p), g2 = G(p), g3 = G(p), yB = at(...B)[1], xB = at(...B)[0], o = at(0, 0);
+    const tL = last(m('lidar', -.1), tb + .2), d1 = dotted(g1, [xB + 28, yB], [X1, yB], CL.greyDk, 0), d2 = dotted(g1, [xB + 30, at(...L)[1]], [X1, at(...L)[1]], FRC.lidar_link, 0), n1 = nameTag(g1, 'lidar_link', X1, at(...L)[1] + 38, { size: 24 }), s1 = span(g1, [X1, at(...L)[1]], [X1, yB], RED, nf(BOX[0]), { at: .55 });
+    popIn(n1, tL); grow(d2, [xB + 30, at(...L)[1]], [X1, at(...L)[1]], tL + .15, .25); const e1 = s1.run(tL + .4, .6); grow(d1, [xB + 28, yB], [X1, yB], e1 - .5, .3);
+    const tB = last(m('base', -.1), e1 + 1), d3 = dotted(g2, [xB + 30, at(...CAR)[1]], [X2, at(...CAR)[1]], FRC.base_link, 0), d4 = dotted(g2, [X1 + 20, yB], [X2, yB], CL.greyDk, 0), n2 = nameTag(g2, 'base_link', X2, at(...CAR)[1] + 84, { size: 24 }), s2 = span(g2, [X2, at(...CAR)[1]], [X2, yB], RED, nf(BOX_BASE[0]), { at: .4 }); popIn(n2, tB); dim([g1], tB, .3); grow(d3, [xB + 30, at(...CAR)[1]], [X2, at(...CAR)[1]], tB + .15, .3); const e2 = s2.run(last(tB + .5, part(m('base'), m('map'), .33)), .65); grow(d4, [X1 + 20, yB], [X2, yB], e2 - .5, .3);
+    const tM = last(m('map', -.1), e2 + 1), n3 = nameTag(g3, 'map', o[0] + 90, o[1] - 40, { size: 24 }), s3 = span(g3, o, [xB, o[1]], RED, nf(B[0]), { w: 14 }), s4 = span(g3, o, [o[0], yB], GREEN, nf(B[1]), { w: 14 }), d5 = dotted(g3, [xB, o[1]], [xB, yB + 30], RED, 0), d6 = dotted(g3, [o[0], yB], [xB - 30, yB], GREEN, 0); popIn(n3, tM); dim([g2], tM, .3);
+    const tX = last(m('both', -.2), tM + .4), e3 = s3.run(tX, .55); grow(d5, [xB, o[1]], [xB, yB + 30], e3 - .1, .35); const e4 = s4.run(e3 + .2, .55); grow(d6, [o[0], yB], [xB - 30, yB], e4 - .1, .35);
+    const cards = [['lidar_link', BOX, 118, e1, '雷射說', [X1, (at(...L)[1] + yB) / 2]], ['base_link', BOX_BASE, 318, e2, '車身說', [X2, 330]], ['map', B, 518, e4 + .25, '地圖說', [o[0] + 60, 400]]].map(([n, v, y, t, s, from], i) => { const e = answerCard(p, n, v, { x: 1406, y, sub: s }); popIn(e, i < 2 ? flyWord(p, nf(v[0]), from, [1380, y + 32], t, { color: RED }) : t); return e; });
+    /* all three are right */
+    const tR = last(m('right', -.1), e4 + .7); dim([g1, g2], tR, 1); cards.forEach((e, i) => thump(e, tR + .15 + i * .22, 1.06)); popIn(pill(p, '三個都對', null, { x: 1406, y: 668, bg: CL.good, size: 40 }), tR + .8); popIn(note(p, '箱子沒有動', 1406, 736, FRC.box, { size: 28 }), tR + 1.5); thump(bo, tR + 1.6, 1.2); fill(tR + 2, D, 1.05, (t, k) => { thump(cards[k % 3], t, 1.05); thump([s1, s2, s4][k % 3].label, t, 1.2); }); S.same = { cards, s1, s2, s3, s4 };
+  }],
+
+  ['rope', '差多遠，轉幾度', (m, D) => {
+    const p = panel(0); plain(p); const M = sheet(p, { x0: 84, y0: 690, k: 158, w: 4.5, h: 3.4 }), at = M.at, c = carOn(p, M, CAR), O = at(0, 0), A = at(...CAR); c.live(D); scaleNote(p, ZOOMED, 470, 764);
+    const r00 = ruler(p, { x: O[0], y: O[1], lx: 120, ly: 120, w: 16, size: 24 }), nm = on(nameTag(p, 'map', 156, 716, { size: 24 })), nbl = on(nameTag(p, 'base_link', A[0] + 168, A[1] + 46, { size: 24 })); thump(r00, 1.2, 1.1); thump(nm, 1.2, 1.15); thump(c, 2, 1.12); thump(nbl, 2, 1.15);      /* from here, to here */
+    /* what a transform is: two things */
+    const q = G(p); mk('rect', { x: 880, y: 28, width: 696, height: 226, rx: 18, fill: '#fffdf8', stroke: ROOMS.ink, 'stroke-width': 4 }, q); const w1 = pill(q, '差多遠', null, { x: 1050, y: 92, bg: ROPEDK, size: 40 }), w2 = pill(q, '轉幾度', null, { x: 1406, y: 92, bg: PLUM, size: 40 }), pl = T(q, '＋', { x: 1228, y: 107, size: 44, weight: 800, fill: ROOMS.ink, anchor: 'middle', o: 0 }), w3 = pill(q, 'transform', null, { x: 1228, y: 196, bg: ROOMS.ink, size: 42, font: MONO });
+    const tD = m('dist', -.05), tR = last(m('rot', -.05), tD + .5), tT = last(m('tf', -.05), tR + .6); [[1050, 92, 170], [1406, 92, 170], [1228, 196, 270]].forEach(([sx, sy, sw], i) => { const e = put(mk('rect', { x: sx - sw / 2, y: sy - 30, width: sw, height: 60, rx: 30, fill: 'none', stroke: '#c9bfa9', 'stroke-width': 4, 'stroke-dasharray': '10 9' }, q), { o: 0 }); q.insertBefore(e, w1); tw(e, { o: 1 }, .5 + i * .6, .25); gone(e, [tD, tR, tT + .25][i], .2); });
+    const far = dotted(p, O, A, ROPEDK, 0), gt = car(p, { x: A[0], y: A[1], u: M.k * Z, r: 0, o: 0 }); far.querySelector('path').setAttribute('stroke-width', 7); p.insertBefore(gt, c); grow(far, O, A, tD + .2, .7); tw(gt, { o: .35 }, tR + .15, .15); tw(gt, { r: -deg(CAR[2]) }, tR + .4, .9, soft); tw(gt, { o: 0 }, tR + 1.4, .2);
+    popIn(w1, tD); popIn(w2, tR); tw(pl, { o: 1 }, tR + .2, .2); [w1, w2].forEach(e => thump(e, tT, 1.08)); popIn(w3, tT + .25); fill(tT + .8, m('lidar', -.4), 1.1, (t, k) => thump([w1, w2, w3][k % 3], t, 1.08));
+    /* the lidar on the car: close up, no part of it out of scale */
+    const u = 1300, g = G(p, { o: 0 }), bx = 1150, by = 560, lx = bx + LIDAR[0] * u, tL = last(m('lidar', -.4), tT + 1); gone(far, tL - .1, .25); mk('rect', { x: 880, y: 280, width: 696, height: 494, rx: 18, fill: '#efe4d0', stroke: '#dccdb4', 'stroke-width': 4 }, g); const cu = car(g, { x: bx, y: by, u }); cu.live(D, null, 1); T(g, '靠近看（照比例）', { x: 900, y: 314, size: 22, weight: 600, fill: ROOMS.dim }); put(g, { y: 50 }); tw(g, { o: 1 }, tL, .2); tw(g, { y: 0 }, tL, .4, soft);
+    const rb = ruler(g, { x: bx, y: by, lx: 60, ly: 60, w: 12, letters: false }), r1_ = rope(g, [bx, by], [lx, by], { bend: -90, o: 0 }), tg = ropeTag(g, tagOf(LIDAR, true), { x: (bx + lx) / 2 + 20, y: 398, size: 28 }), nb = nameTag(g, 'base_link', bx - 120, 734, { size: 26 }), nl = nameTag(g, 'lidar_link', lx + 160, 734, { size: 26 }), d1 = dotted(g, [bx - 100, 712], [bx, by + 14], FRC.base_link, 0), d2 = dotted(g, [lx + 120, 712], [lx + 8, by + 30], FRC.lidar_link, 0);
+    rb.grow(tL + .3, tL + .3); popIn(nb, tL + .45); grow(d1, [bx - 100, 712], [bx, by + 14], tL + .55, .25); popIn(nl, tL + .75); grow(d2, [lx + 120, 712], [lx + 8, by + 30], tL + .85, .25); const tr = r1_.run(last(tL + 1.15, part(m('lidar'), m('car'), .42)), .45), tg9 = hang(tg, tr);
+    /* the car on the map: first how far, then the turn */
+    const tC = last(m('car', -.1), tg9 + .4), r0 = rope(p, O, A, { bend: 60, o: 0 }), rc = ruler(p, { x: A[0], y: A[1], r: CAR[2], lx: 130, ly: 130, w: 14, size: 24 }), tagM = ropeTag(p, tagOf(CAR), { x: 236, y: 536, size: 28 }); const t1 = r0.run(tC, .6), tx = last(t1 + .2, part(m('car'), m('left'), .42)), t2 = hang(tagM, tx - .2); [0, 1].forEach(i => put(tagM.ts[i], { o: 0 })); tw(tagM.ts[0], { o: 1 }, tx, .2); fill(t1 - .9, m('left'), 1.3, t => lightRun(p, r0.at, t, .8)); fill(tg9, tC, 1.5, t => lightRun(g, r1_.at, t, .6, { r: 10 }));
+    const tF = last(m('left', -.1), t2 + .3, tx + .4), R = 150, lab = pill(p, `${deg(CAR[2])} 度`, null, { x: A[0] + 156, y: A[1] - 128, bg: PLUM, size: 28 }), dl = dotted(p, [A[0] + 90, A[1]], [A[0] + 190, A[1]], PLUM, 0), gc = car(p, { x: A[0], y: A[1], u: M.k * Z, r: 0, o: 0 }), arc = G(p, { o: 0 }), a1 = path(arc, 'M0 0', { stroke: PLUM, 'stroke-width': 7, 'stroke-dasharray': '12 9' }), a2 = path(arc, 'M0 0', { stroke: PLUM, 'stroke-width': 7 }); p.insertBefore(gc, c);
+    /* the arc sweeps from the map's x to where the car faces, a ghost of the car with it */
+    grow(dl, [A[0] + 90, A[1]], [A[0] + 190, A[1]], tF, .2); tw(gc, { o: .35 }, tF, .15); tw(gc, { r: -deg(CAR[2]) }, tF + .2, .9, soft); tw(gc, { o: 0 }, tF + 1.15, .2); tw(arc, { o: 1 }, tF + .2, .02); prog(v => { const n = Math.max(.02, v * CAR[2]), e = [A[0] + R * Math.cos(n), A[1] - R * Math.sin(n)]; setD(a1, `M${A[0] + R} ${A[1]}A${R} ${R} 0 0 0 ${r1(e[0])} ${r1(e[1])}`); setD(a2, headD(e, -n - Math.PI / 2 + .07, 24)); }, tF + .2, .9, soft); popIn(lab, tF + 1.1); tw(tagM.ts[1], { o: 1 }, tF + 1.2, .2); rc.grow(tF + 1.3); thump(tagM, tF + 1.35, 1.08); fill(tF + 1.6, D, 1.2, t => thump(lab, t, 1.1)); S.rope = { r0, tagM, r1: r1_, tg, lab, arc };
+  }],
+
+  ['q1', '小測驗：車子沒有左轉', (m, D) => {
+    const p = panel(0); plain(p); const M = sheet(p, { x0: 74, y0: 690, k: 138, w: 5.4, h: 3.4 }), at = M.at; S.q1 = {}; popIn(note2(p, '另一次：車子沒有左轉', 28, 58, ROOMS.ink, { size: 32 }), .05); scaleNote(p, ZOOMED, 470, 764);
+    const old = at(...BOX_MAP), g = G(p, { o: 0 }); boxArt(g, { x: old[0], y: old[1], ghost: true }); T(g, `剛才 ${pt(BOX_MAP)}`, { x: old[0] + 42, y: old[1] + 8, size: 26, weight: 700, fill: CL.greyDk }); tw(g, { o: 1 }, .3, .3);
+    const c = S.q1.car = carOn(p, M, CAR0), cr = at(...CAR0); /* facing x from the start: the card can be answered at once */ c.live(D); const rx = arrowGrow(p, [cr[0] - 60, cr[1] + 84], [cr[0] + 70, cr[1] + 84], RED, m('turn', -.1), { w: 9 }); fadeIn(T(p, '朝這邊', { x: cr[0] + 92, y: cr[1] + 94, size: 26, weight: 700, fill: RED }), rx.end, .2); ruler(p, { x: at(0, 0)[0], y: at(0, 0)[1], lx: 110, ly: 110, w: 16, size: 24 });
+    const s = robotSay(p, `前面 ${nf(BOX[0])} 公尺`, { x: at(1.5, 0)[0], y: at(0, 1.95)[1], to: [cr[0] + 20, cr[1] - 46], size: 32, o: 0 }); put(s, { s: .6 }); tw(s, { o: 1, s: 1 }, last(m('front', -.1), rx.end + .3), .35, back); S.q1.q = G(p); /* what the answer hides: a group of its own, so an early answer is not undone by the ? still coming in */ const qm = bigQ(S.q1.q, at(1.5, 0)[0], at(0, 2.85)[1], 80); popIn(qm, .4); thump(qm, m('where', .2), 1.2);
+    /* after the answer only: the light, then the box where it meets it */
+    const a = S.q1.ans = G(p, { o: 0 }), h = headOf(M, CAR0), n = at(...BOX_MAP0), A0 = [h[0] + URDF.lr * M.k * Z, h[1]], A1 = [n[0] - 24, n[1]]; S.q1.show = () => { fx(S.q1.q, { o: 0 }, 0, .2); const b = beam(a, A0, A0), bo = boxArt(a, { x: n[0], y: n[1], o: 0 }), l = pill(a, pt(BOX_MAP0), null, { x: n[0] - 34, y: n[1] - 66, bg: CL.good, size: 30, font: MONO }); fx(a, { o: 1 }, .1, .05); fxp(q => { const e = lerp(A0, A1, q).map(r1); b.querySelectorAll('path').forEach(v => setD(v, `M${A0[0]} ${A0[1]}L${e[0]} ${e[1]}`)); }, .15, .6, soft); put(bo, { s: .6 }); fx(bo, { o: 1, s: 1 }, .7, .35, back); put(l, { s: .6 }); fx(l, { o: 1, s: 1 }, 1, .35, back); };
+  }, { ask: done => quiz(Q_CARD, [Q1], done, bi('小測驗', 'Quick check')) }],
+
+  ['tree', '一段一段換算', (m, D) => {
+    const p = panel(0), A = G(p), B = G(p, { o: 0 }); plain(A); const M = sheet(A, MAPA), at = M.at; scaleNote(A, ZOOMED, 770, 775);
+    const old = at(...BOX_MAP), n = at(...BOX_MAP0), h = headOf(M, CAR0), A0 = [h[0] + URDF.lr * K * Z, h[1]]; boxArt(A, { x: old[0], y: old[1], ghost: true }); T(A, `左轉時 ${pt(BOX_MAP)}`, { x: old[0] + 42, y: old[1] + 8, size: 26, weight: 700, fill: CL.greyDk }); ruler(A, { x: at(0, 0)[0], y: at(0, 0)[1], lx: 130, ly: 130, w: 18, size: 26 }); const c = carOn(A, M, CAR0); c.live(D);
+    const tV = m('move', -.2), b = beam(A, A0, A0, 0), t1 = grow(b, A0, [n[0] - 26, n[1]], tV, .5), bo = boxArt(A, { x: n[0], y: n[1] }); popIn(bo, t1); const fn = note(A, '車子朝這邊，前面就在這邊', at(3.9, 0)[0], at(0, 1.72)[1], FRC.base_link, { size: 28 }); popIn(fn, t1 + .3);
+    /* from the lidar to the body to the map: the light goes back along the same way, and each step adds its tag */
+    const Y = [110, 366, 622], tC = last(m('chain', -.1), t1 + .9), card = (i, f, v, s) => answerCard(A, f, v, { x: 1406, y: Y[i], sub: s }), k0 = card(0, 'lidar_link', BOX, '雷射說'), k1 = card(1, 'base_link', BOX_BASE, '換成車身'), k2 = card(2, 'map', BOX_MAP0, '再換成地圖'), step = (i, t, words) => { const a = arrowGrow(A, [1290, Y[i] - 170], [1290, Y[i] - 88], ROPEDK, t, { w: 8, d: .3 }), w = ropeTag(A, [words], { x: 1440, y: Y[i] - 126, size: 24 }); hang(w, t + .1); return a.end + .15; };
+    fill(t1 + .5, tC, 1.3, t => { lightRun(A, v => [A0[0] + (n[0] - 26 - A0[0]) * v, n[1]], t, .8); thump(bo, t + .8, 1.25); thump(fn, t + .3, 1.05); }); popIn(k0, tC); const s1 = step(1, last(m('tobase', -.25), tC + .5), `往前 ${nf(LIDAR[0])}`); popIn(k1, s1); const s2 = step(2, last(m('tomap', -.1), s1 + .5), `x ${nf(CAR0[0])}、y ${nf(CAR0[1])}`); popIn(k2, s2); thump(bo, s2 + .1, 1.25);
+    /* the tree: names, then the ropes from parent to child */
+    const tT = last(m('tree', -.1), s2 + .7); tw(B, { o: 1 }, tT, .3); tw(A, { o: 0 }, tT + .3, .1); plain(B); const N = { map: [420, 96], base_link: [420, 390], lidar_link: [420, 684] }, pics = [G(B), G(B), G(B)]; sheet(pics[0], { x0: 140, y0: 136, k: 30, w: 4, h: 2.6, numbers: false, half: false, name: '', pad: 12 }); const cs = car(pics[1], { x: 190, y: 390, u: 420 }); cs.live(D, null, 2); const hd = G(pics[2], { x: 190, y: 684 }); mk('circle', { r: 36, fill: '#ee9433', stroke: '#a65a10', 'stroke-width': 4 }, hd); [-1, 1].forEach(s => { mk('circle', { cx: 13, cy: s * 14, r: 10, fill: '#fff' }, hd); mk('circle', { cx: 17, cy: s * 14, r: 5, fill: '#2a2a2a' }, hd); });
+    const ropes = [['map', 'base_link', CAR0, false], ['base_link', 'lidar_link', LIDAR, true]].map(([a, b, v, l], i) => { const e = G(B), r = rope(e, [N[a][0], N[a][1] + 32], [N[b][0], N[b][1] - 32], { bend: i ? -26 : 26, o: 0 }), tg = ropeTag(e, tagOf(v, l), { x: 650, y: (N[a][1] + N[b][1]) / 2, size: 30 }); return { r, tg, d: dotted(e, [r.mid[0] + 12, r.mid[1]], [650 - tg.w / 2, r.mid[1]], ROPEDK, 0) }; }), tags = Object.entries(N).map(([k, [x, y]]) => nameTag(B, k, x, y, { size: 38 }));
+    let t = tT + .15; tags.forEach((e, i) => { if (i) { const R = ropes[i - 1], e9 = R.r.run(t + .1, .35); grow(R.d, [R.r.mid[0] + 12, R.r.mid[1]], [650 - R.tg.w / 2, R.r.mid[1]], e9 - .1, .2); hang(R.tg, e9 + .1); t = e9; } popIn(e, t); fadeIn(pics[i], t, .25); t += .25; });
+    /* one parent only: a second rope comes, and is not allowed */
+    const tP = last(m('parent', -.1), t + .5), pr = G(B), r2 = rope(pr, [1090, 312], [566, 380], { bend: 30, cut: true, o: 0 }), pn = pill(pr, '另一個父座標系', null, { x: 1130, y: 280, bg: CL.grey, size: 28 }); popIn(note(B, '每個座標系，只有一個父座標系', 1180, 130, ROOMS.ink, { size: 36 }), tP); popIn(pn, tP + .7); const e2 = r2.run(tP + .9, .5), cx = cross(pr, 820, 372, 30); popIn(cx, e2 + .05); shake(r2, e2 + .05, 8); tw(r2, { o: .35 }, e2 + .5, .3);
+    /* any two on the tree */
+    const tA = last(m('any', -.1), e2 + .9), an = G(B); mk('rect', { x: 870, y: 440, width: 690, height: 300, rx: 18, fill: '#fffdf8', stroke: ROPEDK, 'stroke-width': 4 }, an); on(pill(an, 'TF', '順著繩子幫你算', { x: 1215, y: 440, bg: ROPEDK, size: 32 })); put(an, { y: 40, o: 0 }); tw(an, { o: 1 }, tA, .2); tw(an, { y: 0 }, tA, .35, soft); put(answerCard(an, 'lidar_link', BOX, { x: 1040, y: 580, w: 280 }), { o: 1 }); const kr = answerCard(an, 'map', BOX_MAP0, { x: 1390, y: 580, w: 280 }), up = q => q < .5 ? ropes[1].r.at(1 - q * 2) : ropes[0].r.at(2 - q * 2), L9 = lightRun(B, up, tA + .4, 1.1); arrowGrow(an, [1190, 590], [1236, 590], ROPEDK, L9.end - .3, { w: 9, d: .3 }); popIn(kr, L9.end); fadeIn(T(an, '同一個箱子', { x: 1215, y: 714, size: 28, weight: 700, fill: FRC.box, anchor: 'middle' }), L9.end + .3, .25); fill(L9.end - .9, D - 1, 1.7, t => { const l = lightRun(B, up, t, 1.1); thump(ropes[1].tg, t + .3, 1.08); thump(ropes[0].tg, t + .8, 1.08); thump(kr, l.end, 1.05); }); S.tree = { A, B, bo, cards: [k0, k1, k2], ropes, tags, cx, r2, kr, L9 };
+  }],
+
+  ['static', '固定的關係，講一次就好', (m, D) => {
+    const p = panel(0); plain(p); const u = 1300, x = 800, y = 566, lx = x + LIDAR[0] * u, cmd = C.static[0]; mk('rect', { x: 420, y: 326, width: 760, height: 448, rx: 18, fill: '#efe4d0', stroke: '#dccdb4', 'stroke-width': 4 }, p); const c = car(p, { x, y, u }), rp = rope(p, [x, y], [lx, y], { bend: -90, o: 0 }), dt = dotted(p, [640, 434], [x + 50, y - 46], ROPEDK, 0), tg = ropeTag(p, tagOf(LIDAR, true), { x: 570, y: 396, size: 28 }); c.live(D); const t0 = rp.run(.3, .4); grow(dt, [x + 50, y - 46], [640, 434], t0, .2); hang(tg, t0 + .15);
+    /* bolted on: the lidar pulls, and does not move */
+    let t = last(m('fix', -.2), t0 + .8); const bolts = [[-1, -1], [1, -1], [-1, 1], [1, 1]].map(([a, b], i) => { const g = G(p, { x: lx + a * 48, y: y + b * 48, o: 0, r: -220, s: 1.8 }); mk('circle', { r: 11, fill: '#d8d3c8', stroke: '#5c564c', 'stroke-width': 3 }, g); path(g, 'M-6 0H6M0 -6V6', { stroke: '#5c564c', 'stroke-width': 3 }); tw(g, { o: 1 }, t, .06); tw(g, { r: 0, s: 1 }, t, .35, soft); t += .22; return g; }); t += .2; [2.5, -2.5, 1.5, 0].forEach((v, i) => tw(c.head, { x: LIDAR[0] * u + v }, t + i * .06, .06)); popIn(note(p, '鎖住了，不會動', 1030, 740, FRC.lidar_link, { size: 28 }), t + .1);
+    /* said once: one slip, and no more; but by a program that stays open */
+    const tO = last(m('once', -.05), t + .5), sl = slipArt(p, 570, 440), said = pill(p, '講一次就好', null, { x: 210, y: 470, bg: CL.good, size: 42 }); put(sl, { s: 1.3 }); tw(sl, { o: 1 }, tO, .08); tw(sl, { x: 330, y: 470 }, tO + .05, .4, soft); tw(sl, { o: 0 }, tO + .42, .1); popIn(said, tO + .4); popIn(note(p, '程式要開著', 210, 556, CL.bad, { size: 32 }), tO + 1); fadeIn(T(p, '關掉以後，新開的程式就問不到', { x: 210, y: 622, size: 24, weight: 600, fill: ROOMS.dim, anchor: 'middle' }), tO + 1.3, .3);
+    const tQ = last(m('cmd', -.25), tO + 1.4), L = [cmd], tp = term22(p, L, { x: 16, y: 22, w: 1568 }, { title: '終端機', size: 26 }), [s0, e0] = typing(tQ + .3, 0, cmd, 95); put(tp, { o: 0, y: -40 }); tw(tp, { o: 1 }, tQ, .15); tw(tp, { y: 0 }, tQ, .3, soft); runTerm(tp, L, [[0, 0], s0, [e0, 1]], D);
+    const b1 = termBox(tp, 0, cmd, `--x ${nf(LIDAR[0])} --z ${argOf('static', 'z')}`), b2 = termBox(tp, 0, cmd, '--frame-id base_link', { stroke: '#8db4f5' }), b3 = termBox(tp, 0, cmd, '--child-frame-id lidar_link', { stroke: '#f5b066' }), mid = b => +b.getAttribute('x') + +b.getAttribute('width') / 2;
+    const tN = last(m('num', -.1), e0 + .1), l1 = pill(p, '差多遠', null, { x: mid(b1) - 60, y: 178, bg: OCHRE, size: 32 }), l2 = pill(p, '父座標系', null, { x: mid(b2) - 10, y: 178, bg: FRC.base_link, size: 32 }), l3 = pill(p, '子座標系', null, { x: mid(b3) + 20, y: 178, bg: FRC.lidar_link, size: 32 });
+    const point = (b, l, a, z, col, t) => { tw(b, { o: 1 }, t, .15); popIn(l, t + .1, .3); return arrowGrow(p, a, z, col, t + .3).end; }, n1 = point(b1, l1, [mid(b1) - 70, 208], [600, 354], OCHRE, tN); thump(tg, n1, 1.1); const n2 = point(b2, l2, [mid(b2) - 60, 208], [x + 30, y - 122], FRC.base_link, last(m('names', -.1), n1 + .4)); thump(c, n2, 1.03); const n3 = point(b3, l3, [mid(b3) - 30, 208], [lx + 44, y - 46], FRC.lidar_link, last(part(m('names'), D, .46), n2 + .4)); thump(c.head, n3, 1.12); fill(n3 + .2, D, .95, (t, k) => thump([l1, l2, l3][k % 3], t, 1.1)); fill(tO + 1.6, tQ, 1.3, t => thump(said, t, 1.06)); S.static = { bolts, said, tp, l1, l2, l3 };
+  }],
+
+  ['echo', '問誰在哪裡', (m, D) => {
+    const p = panel(0); plain(p); const mk1 = n => { const a = idx_(n, 'At time'); return lines_(n, [0, a - 1, a, a + 1], true).flatMap(l => fold(l, 66)); }, AB = mk1('echoAB'), BA = mk1('echoBA'), W1 = 936;
+    const t1 = term22(p, AB, { x: 16, y: 16, w: W1 }, { title: '終端機' }), t2 = term22(p, BA, { x: 16, y: 398, w: W1 }, { title: '兩個名字對調', o: 0 }), [s0, e0] = typing(m('cmd', -.6), 0, AB[0], 40), nW = AB.findIndex(l => l.startsWith('At time')), nB = BA.findIndex(l => l.startsWith('At time')); runTerm(t1, AB, [[0, 0], s0, [e0, 1], [e0 + .25, nW], [e0 + 1.1, AB.length]], D, { until: e0 + 1.1 });
+    const M = sheet(p, { x0: 1034, y0: 640, k: 128, w: 4, h: 3.2 }), at = M.at, Q = at(...LIDAR_MAP), O = at(0, 0), c = carOn(p, M, CAR), G1 = G(p), G2 = G(p); c.live(D); scaleNote(p, ZOOMED, 1130, 710);
+    /* two names: the ruler of the first, the place of the second */
+    const cA = lineWith(C.echoAB, 'Translation'), c1 = boxIn(t1, AB, 'tf2_echo', 'map', { stroke: '#a9bdd6' }), c2 = boxIn(t1, AB, 'tf2_echo', 'lidar_link', { stroke: '#f5b066' }), rowY = t1.y + 44 + t1.lineH / 2, bxm = b => +b.getAttribute('x') + +b.getAttribute('width') / 2, tAB = last(m('ab', -.05), e0 + .1); tw(c1, { o: 1 }, tAB, .15); tw(c2, { o: 1 }, tAB + .5, .15);
+    const r1a = ruler(G1, { x: O[0], y: O[1], lx: 90, ly: 90, w: 16, letters: false }), dA = flyWord(p, 'map', [bxm(c1), rowY], [O[0] + 40, O[1] - 60], tAB + .1, { color: FRC.map, size: 26 }); r1a.grow(dA); const ring = put(mk('circle', { r: 40, fill: 'none', stroke: FRC.lidar_link, 'stroke-width': 6 }, G1), { x: Q[0], y: headOf(M, CAR)[1], o: 0, s: 1.6 }), dB = flyWord(p, 'lidar_link', [bxm(c2), rowY], [Q[0], Q[1] - 90], tAB + .6, { color: FRC.lidar_link, size: 26 }); tw(ring, { o: 1, s: 1 }, dB, .3);
+    const tR = last(m('read', -.05), e0 + 1.3, dB + .4), c3 = boxIn(t1, AB, '- Translation', cA.slice(cA.indexOf('['))); tw(c3, { o: 1 }, tR, .2); const sx = span(G1, O, [Q[0], O[1]], RED, nf(LIDAR_MAP[0]), { at: .55, size: 28 }), sy = span(G1, [Q[0], O[1]], Q, GREEN, nf(LIDAR_MAP[1]), { at: .5, dx: 74, size: 28 }), e1 = sx.run(tR + .3, .55), e2 = sy.run(e1 + .05, .4), n1 = note(p, `map 裡，雷射在 ${pt(LIDAR_MAP)}`, 1290, 96, FRC.map, { size: 32 }); popIn(n1, e2 + .1);
+    /* swapped: seen from the lidar, whose x is up and y to the left */
+    const tS = last(m('swap', -.1), e2 + 1.2); [G1, n1].forEach(e => gone(e, tS, .2)); tw(t2, { o: 1 }, tS, .2); const [s2, e3] = typing(tS + .25, 0, BA[0], 80); runTerm(t2, BA, [[0, 0], s2, [e3, 1], [e3 + .15, nB], [e3 + .6, BA.length]], D, { until: e3 + .6 });
+    const r2 = ruler(G2, { x: Q[0], y: Q[1], r: CAR[2], lx: 110, ly: 110, w: 16, size: 24 }), f1 = r2.grow(e3 + .3), ux = span(G2, Q, [Q[0], O[1]], RED, nf(MAP_LIDAR[0]), { at: .55, dx: 74, size: 28 }), uy = span(G2, [Q[0], O[1]], O, GREEN, nf(MAP_LIDAR[1]), { at: .5, size: 28 }), cB = lineWith(C.echoBA, 'Translation'), c4 = boxIn(t2, BA, '- Translation', cB.slice(cB.indexOf('['))); tw(c4, { o: 1 }, last(f1, e3 + .8), .2); const f2 = ux.run(last(f1, e3 + .8) + .1, .4), f3 = uy.run(f2 + .05, .5), n2 = note(p, `雷射裡，map 在 ${pt(MAP_LIDAR)}`, 1290, 96, FRC.lidar_link, { size: 32 }); popIn(n2, f3 + .05);
+    /* the first line is the program waiting */
+    const tW = last(m('wait', -.05), f3 + .4), wb = put(mk('rect', { x: t1.x + 8, y: t1.y + 44 + t1.lineH * (nW - 3) - 1, width: W1 - 16, height: t1.lineH * 3, rx: 8, fill: 'none', stroke: '#9fd6a8', 'stroke-width': 4 }, t1), { o: 0 }); tw(wb, { o: 1 }, tW, .2); [.7, 1.4].forEach(d => { tw(wb, { 'a_stroke-width': 8 }, tW + d, .15); tw(wb, { 'a_stroke-width': 4 }, tW + d + .2, .25); }); popIn(note(p, '還在等，不是錯誤', 1290, 750, CL.good, { size: 32 }), tW + .4); const tK = last(m('ok', -.05), tW + 1.2), okp = pill(p, '答案來了', null, { x: 830, y: t1.y + 44 + t1.lineH * (nW + 1), bg: CL.good, size: 26 }); popIn(okp, tK); tw(c3, { 'a_stroke-width': 7 }, tK + .1, .15); tw(c3, { 'a_stroke-width': 3 }, tK + .3, .3); S.echo = { t1, t2, G1, G2, sx, sy, ux, uy, wb, okp };
+  }],
+
+  ['moving', '會動的，要一直講', (m, D) => {
+    const p = panel(0); plain(p); const W = turtlesimWin(p, TW), O = W.at(0, 0), tW = m('walk', -.1), rate = MV.at(-1)[0] / (D - tW), U = t => Math.max(0, Math.min(MV.at(-1)[0], (t - tW) * rate)), way = wayOf(MV); ruler(W.crit, { x: O[0] + 4, y: O[1] - 4, lx: 84, ly: 84, w: 14, size: 26 }); const pen = path(W.pen, 'M0 0', { stroke: '#c9d2ff', 'stroke-width': 4 }), rp = rope(W.crit, O, W.at(...MV[0].slice(1, 3)), { bend: 46 }), tt = turtle(W.crit, { x: 0, y: 0 }), tg = on(ropeTag(W.top, ['x 00.00、y 00.00', '向左轉 000 度'], { x: 0, y: 0, size: 25 }));
+    rateBadge(p, [[tW, null, rate]]); on(nameTag(W.top, 'world', O[0] + 92, O[1] + 40, { size: 26 })); const n1 = on(nameTag(W.top, 'turtle1', O[0] + 470, O[1] + 40, { size: 26 })); fill(-.3, tW, 1.2, t => { thumpAt(tt, t, 1.25, 1.3); thump(n1, t, 1.12); }); tt.live(D, t => way(U(t)));
+    let key = ''; clockRun(t => { const [x, y, a] = poseAt(MV, U(t)), q = W.at(x, y); put(tt, { x: q[0], y: q[1], r: -a * 180 / Math.PI }); const c = rp.move(O, q); put(tg, { x: c[0] + 70, y: c[1] + 20 }); setD(pen, trail(W, MV, 0, U(t))); const s = [`x ${x.toFixed(2)}、y ${y.toFixed(2)}`, `向左轉 ${(deg(a) + 360) % 360} 度`]; if (s.join() !== key) { key = s.join(); s.forEach((w, i) => { tg.ts[i].textContent = w; }); } }, D, { tail: true });
+    /* who says it, over and over: the line that sends lights up again and again */
+    const src = [code('broadcaster', 'def on_pose'), SKIP, code('broadcaster', 't.transform.translation.x'), code('broadcaster', 't.transform.translation.y'), SKIP, code('broadcaster', 'self.broadcaster.sendTransform')], cp = codeP(p, src, { x: RXW, y: 84, w: RWW, size: 24, title: 'turtle_tf_broadcaster.py（節錄）', tint: '#82c4f5', o: 0 }), tB = last(m('bc', -.2), tW + .8); put(cp, { x: 60 }); tw(cp, { o: 1 }, tB, .2); tw(cp, { x: 0 }, tB, .4, soft); [2, 3].forEach(r => { tw(cp.row(r).bar, { o: 1 }, tB + .6, .15); tw(cp.row(r).bar, { o: 0 }, tB + 1.3, .2); }); const tS = tB + 1.4, bar = cp.row(5).bar; clockRun(t => put(bar, { o: t < tS ? 0 : (t - tS) % .5 < .3 ? 1 : .35 }), D, { tail: true });
+    const nm = pill(p, 'broadcaster', '發布座標關係的程式', { x: RXW + RWW / 2, y: 44, bg: '#2d5f93', size: 34 }), tN = last(m('name', -.05), tS + .3); popIn(nm, tN);
+    const hz = lines_('movingHz', [0, idx_('movingHz', 'average rate')], true), rA = hz.findIndex(l => l.startsWith('average')), tp = term22(p, hz, { x: RXW, y: 384, w: 560 }, { title: '終端機', size: 23, o: 0 }), tR = last(m('rate', -.3), tN + .5), [s0, e0] = typing(tR + .15, 0, hz[0], 60); tw(tp, { o: 1 }, tR, .2); runTerm(tp, hz, [[0, 0], s0, [e0, 1], [e0 + .4, hz.length]], D, { until: e0 + .5 }); tw(termBox(tp, rA, hz[rA], hz[rA].split(': ')[1]), { o: 1 }, e0 + .6, .2); const hp = pill(p, `每秒約 ${Math.floor(HZ)} 次`, null, { x: 1400, y: 474, bg: OCHRE, size: 38 }); popIn(hp, e0 + .75);
+    /* one slip for what is fixed; for what moves, one after another */
+    const t2 = last(m('two', -.1), e0 + 1.3), t3 = last(part(m('two'), D, .43), t2 + 1.2), cards = [['固定的', '講一次', '/tf_static', FRC.lidar_link], ['會動的', '一直講', '/tf', FRC.turtle1]].map(([a, b, c, col], i) => { const g = G(p, { x: RXW + 230 + i * 474, y: 684, o: 0 }), t = i ? t3 : t2; mk('rect', { x: -230, y: -92, width: 460, height: 186, rx: 18, fill: '#fffdf8', stroke: col, 'stroke-width': 5 }, g); T(g, a, { y: -46, size: 30, weight: 700, fill: ROOMS.dim, anchor: 'middle' }); T(g, b, { y: 8, size: 46, weight: 800, fill: col, anchor: 'middle' }); on(pill(g, c, null, { x: 0, y: 56, bg: ROOMS.violet, size: 32, font: MONO })); popIn(g, t); const v = [];
+      for (let k = 0; k < (i ? 3 : 1); k++) { const s = slipArt(g, -200, 56), s0 = t + .5 + k * .4; v.push(s); if (!i) { tw(s, { o: 1 }, s0, .06); tw(s, { x: -124 }, s0, .4, soft); } else clockRun(t => { const q = t < s0 ? -1 : ((t - s0) % 1.2) / 1.2; put(s, { o: q < 0 ? 0 : r1(Math.min(1, q * 8, (1 - q) * 8)), x: q < 0 ? -200 : Math.round(-200 + 145 * q) }); }, D, { tail: true }); } return Object.assign(g, { v }); }); S.moving = { cards, tt, cp, hp, tp, rp, tg, W };
+  }],
+
+  ['ask', '第一隻在我的哪裡', (m, D) => {
+    const p = panel(0); plain(p); const W = turtlesimWin(p, TW), O = W.at(0, 0), P1 = W.at(...T1), P2 = W.at(...T2), r1_ = rope(W.crit, O, P1, { bend: -40, o: 0 }), r2 = rope(W.crit, O, P2, { bend: 30, o: 0 }); ruler(W.crit, { x: O[0] + 4, y: O[1] - 4, lx: 70, ly: 70, w: 13, size: 24 }); const G0 = G(W.crit), t2 = turtle(W.crit, { x: P2[0], y: P2[1], who: 'turtle2', s: 1.4 }), t1 = turtle(W.crit, { x: P1[0], y: P1[1], s: 1.4 }); t1.live(D, undefined, 1); t2.live(D); const n1 = on(nameTag(W.top, 'turtle1', P1[0] + 30, P1[1] - 52, { size: 24 })), n2 = on(nameTag(W.top, 'turtle2', P2[0] - 74, P2[1] + 50, { size: 24 })); fill(-.1, m('want'), .7, (t, k) => { thumpAt(k % 2 ? t2 : t1, t, 1.4, 1.35); thump(k % 2 ? n2 : n1, t, 1.25); }); on(nameTag(W.top, 'world', O[0] + 62, O[1] + 40, { size: 26 }));
+    const tQ = m('want', -.1), sy = robotSay(W.top, '我想追它', { x: P2[0] + 220, y: P2[1] - 70, to: [P2[0] + 44, P2[1] - 12], size: 30, o: 0 }); put(sy, { s: .6 }); tw(sy, { o: 1, s: 1 }, tQ, .35, back); const t0 = last(m('world', -.1), tQ + 1.4); gone(sy, t0 - .15, .15);
+    /* both are tied to world: in the window and as a tree */
+    const e1 = r1_.run(t0, .45), e2 = r2.run(e1 - .15, .4), tr = G(p), N = { world: [1117, 78], turtle1: [890, 210], turtle2: [1344, 210] }, br = ['turtle1', 'turtle2'].map((k, i) => rope(tr, [N.world[0] + (i ? 40 : -40), 100], [N[k][0], 184], { bend: i ? -14 : 14, o: 0 })), nt = Object.entries(N).map(([k, [x, y]]) => nameTag(tr, k, x, y, { size: 34 })); popIn(nt[0], t0); br[0].run(e1 - .2, .3); popIn(nt[1], e1 + .1); br[1].run(e2 - .2, .3); popIn(nt[2], e2 + .1); popIn(note(p, '同一棵樹', 1117, 170, ROPEDK, { size: 28 }), e2 + .5);
+    /* one line of the program */
+    const look = code('follower', 't = self.tf_buffer.lookup_transform'), cp = codeP(p, [look], { x: RXW, y: 280, w: RWW, size: 24, title: 'turtle_follower.py（節錄）', tint: '#e2b06a', o: 0 }), tL = last(m('line', -.2), e2 + .9); put(cp, { x: 60 }); tw(cp, { o: 1 }, tL, .2); tw(cp, { x: 0 }, tL, .4, soft); tw(cp.row(0).bar, { o: 1 }, tL + .5, .2); const cb1 = cp.box(0, "'turtle2'", { stroke: '#f0c27e' }), cb2 = cp.box(0, "'turtle1'", { stroke: '#a9dc9f' }), tq = last(m('q', -.1), tL + .8), qq = pill(p, 'turtle1，在 turtle2 的哪裡？', null, { x: RXW + RWW / 2, y: 428, bg: ROOMS.ink, size: 36 }); tw(cb2, { o: 1 }, tq, .15); popIn(qq, tq + .15); tw(cb1, { o: 1 }, tq + .7, .15);
+    /* the way along the ropes: from turtle1 to world to turtle2; then the answer, in turtle2's own ruler */
+    const L9 = lightRun(W.crit, q => q < .55 ? r1_.at(1 - q / .55) : r2.at((q - .55) / .45), last(tq + 1.1, m('xy', -1.2)), 1), tX = last(m('xy', 0), L9.end + .1), C1 = [P1[0], P2[1]], gx = span(G0, P2, C1, RED, nf(ASK[0]), { at: .5, dx: 20, dy: 42, size: 26 }), gy = span(G0, C1, P1, GREEN, nf(ASK[1]), { at: .5, dx: 58, size: 26 }); [r1_, r2].forEach(r => tw(r, { o: .35 }, tX - .1, .3));
+    const E = lines_('askEcho', [0, idx_('askEcho', 'At time'), idx_('askEcho', '- Translation')], true), tp = term22(p, E, { x: RXW, y: 486, w: 640 }, { title: '同一句，用 tf2_echo 問', o: 0, titleSize: 22 }); tw(tp, { o: 1 }, tX - .15, .2); runTerm(tp, E, [[0, 1], [tX + .15, E.length]], D, { until: 0 }); const tl = E[rowOf(E, '- Translation')]; tw(boxIn(tp, E, '- Translation', tl.slice(tl.indexOf('['))), { o: 1 }, tX + .3, .15);
+    const f1 = gx.run(last(tX + .3, part(m('xy'), m('left'), .48)), .4), px = pill(p, '前面', nf(ASK[0]), { x: 1440, y: 560, bg: RED, size: 36 }); popIn(px, f1); const tY = last(m('left', -.15), f1 + .4), f2 = gy.run(tY, .5), py = pill(p, '左邊', nf(ASK[1]), { x: 1440, y: 640, bg: GREEN, size: 36 }); popIn(py, f2); S.ask = { r1: r1_, r2, cp, qq, gx, gy, px, py, L9, tp };
+  }],
+
+  ['q2', '小測驗：往哪邊轉', (m, D) => {
+    const p = panel(0); plain(p); S.q2 = {}; mk('rect', { x: 36, y: 60, width: 790, height: 690, rx: 14, fill: CL.ts }, p); const x = 520, y = 560, k = 150, g = S.q2.ans = G(p, { o: 0 }), t2 = turtle(p, { x, y, th: Math.PI / 2, s: 3, who: 'turtle2' }); t2.live(D); on(nameTag(p, 'turtle2', x, y + 134, { size: 30 })); S.q2.t2 = t2;
+    const c = G(p, { x: 250, y: 170 }); mk('rect', { x: -170, y: -76, width: 340, height: 152, rx: 18, fill: '#fffdf8', stroke: ROOMS.ink, 'stroke-width': 4 }, c); T(c, 'TF 回答', { y: -34, size: 26, weight: 700, fill: ROOMS.dim, anchor: 'middle' }); const a = T(c, 'x 是 0', { x: -80, y: 38, size: 42, weight: 800, fill: RED, anchor: 'middle', o: 0 }), b = T(c, 'y 是 2', { x: 82, y: 38, size: 42, weight: 800, fill: GREEN, anchor: 'middle', o: 0 }); popIn(a, m('x', -.05)); popIn(b, last(m('y', -.05), m('x', .4)));
+    S.q2.q = G(p); const qm = bigQ(S.q2.q, 640, 158, 90, '#fff'); qm.querySelector('circle').setAttribute('fill', ROOMS.ink); popIn(qm, .3); T(qm, 'turtle1 在哪裡？', { x: 0, y: 92, size: 28, weight: 700, fill: '#fff', anchor: 'middle' }); thump(qm, m('turn', .1), 1.15);
+    /* after the answer only: turtle2's ruler, 2 to the left, turtle1; then the turn */
+    S.q2.show = () => { fx(S.q2.q, { o: 0 }, 0, .2); fx(g, { o: 1 }, .1, .05); const R = ruler(g, { x, y, r: Math.PI / 2, lx: 170, ly: 128, w: 20, size: 32 }), s = span(g, [x, y + 60], [x - 2 * k, y + 60], GREEN, '2', { size: 28, o: 0 }), t1 = turtle(g, { x: x - 2 * k, y, th: 0, s: 2, o: 0 }), n = nameTag(g, 'turtle1', x - 2 * k, y - 66, { size: 26 }); [R.x, R.y].forEach((e, i) => { put(e, { s: .02 }); fx(e, { s: 1 }, .15 + i * .15, .4, back); }); fx(s, { o: 1 }, .65, .25); fx(t1, { o: 1 }, .95, .25); fx(n, { o: 1 }, 1.05, .25); fx(t2, { r: -180 }, 1.4, .8, soft); };
+  }, { ask: done => quiz(Q_CARD, [Q2], done, bi('小測驗', 'Quick check')) }],
+
+  ['follow', '一直問，一直追', (m, D) => {
+    const p = panel(0); plain(p); const W = turtlesimWin(p, TW), U0 = .85, U1 = FO.log[7][0] + .3, tA = 1.6, tZ = last(part(m('catch'), D, .5), tA + 7), rate = (U1 - U0) / (tZ - tA), U = t => U0 + Math.max(0, Math.min(U1 - U0, (t - tA) * rate)), way = wayOf(FO.turtle2), pen = path(W.pen, 'M0 0', { stroke: '#ffd9a0', 'stroke-width': 4 }), ln = path(W.crit, 'M0 0', { stroke: '#fff', 'stroke-width': 3, 'stroke-dasharray': '6 9' }), t1 = turtle(W.crit, { x: W.at(...T1)[0], y: W.at(...T1)[1], s: 1.4 }), t2 = turtle(W.crit, { x: 0, y: 0, who: 'turtle2', s: 1.4 }); t1.live(D, undefined, 1); t2.live(D, t => way(U(t))); rateBadge(p, [[tA, tZ, rate]]);
+    on(nameTag(W.top, 'turtle1', W.at(...T1)[0] + 40, W.at(...T1)[1] - 52, { size: 24 })); const n2 = on(nameTag(W.top, 'turtle2', 0, 0, { size: 24 })); clockRun(t => { const u = U(t), q = poseAt(FO.turtle2, u), a = W.at(q[0], q[1]), b = W.at(...T1); put(t2, { x: a[0], y: a[1], r: -q[2] * 180 / Math.PI }); put(n2, { x: a[0] + 20, y: a[1] + 54 }); setD(pen, trail(W, FO.turtle2, 0, u)); setD(ln, `M${a[0].toFixed(1)} ${a[1].toFixed(1)}L${b[0]} ${b[1]}`); ln.setAttribute('stroke-dashoffset', t < tA ? 0 : -Math.round(t * 40) % 15); }, D, { tail: true });
+    popIn(note(p, 'y 是左邊，所以往左轉', 330, 712, GREEN, { size: 32 }), .3);
+    const src = [code('follower', 'self.timer = self.create_timer'), SKIP, code('follower', 'msg.angular.z'), code('follower', 'msg.linear.x')], cp = codeP(p, src, { x: RXW, y: 38, w: RWW, size: 23, title: 'turtle_follower.py（節錄）', tint: '#e2b06a' }), ts = [m('ang', -.05)]; ts.push(last(m('dist', -.05), ts[0] + 1), 0); ts[2] = last(m('again', -.05), ts[1] + 1); const tC = last(m('catch', -.05), ts[2] + 1), pills = [[2, '偏左就左轉，偏右就右轉'], [3, '越遠走越快'], [0, '每 0.1 秒']].map(([r, w], i) => { const R = cp.row(r), e = pill(p, w, null, { x: 0, y: R.top + cp.lineH / 2, bg: FRC.turtle2, size: 25 }); put(e, { x: RXW + RWW - 20 - e.w / 2 }); tw(R.bar, { o: 1 }, ts[i], .15); popIn(e, ts[i] + .2); tw(R.bar, { o: 0 }, i < 2 ? ts[i + 1] : tC, .2); return e; });
+    const ks = C.follow.map((l, i) => l.includes('distance') ? i : -1).filter(i => i >= 0).slice(0, 8), F = lines_('follow', [0, idx_('follow', 'spawned'), ...ks]), nF = F.findIndex(l => l.includes('distance')), tp = term22(p, F, { x: RXW, y: 276, w: RWW }, { title: '終端機', size: 23 }); feed(tp, F, [[0, nF - 1], ...FO.log.slice(0, 8).map(([u], i) => [tA + (u - U0) / rate, nF + i + 1])], D); const dp = pill(p, '距離越來越小', null, { x: RXW + RWW / 2, y: 752, bg: CL.good, size: 30 }); popIn(dp, tC); const got = pill(W.top, '追到了', null, { x: W.at(...T1)[0] - 130, y: W.at(...T1)[1], bg: CL.good, size: 30 }); popIn(got, tZ + .1); fill(tC, tZ, 1.2, t => thump(dp, t, 1.07)); fill(tZ + .3, D, .9, t => thump(got, t, 1.12)); S.follow = { t1, t2, tp, pills, dp, got, k: W.k };
+  }],
+
+  ['broken', '少了一段', (m, D) => {
+    const p = panel(0); plain(p); const N = { map: [150, 120], odom: [520, 120], base_link: [1010, 120], lidar_link: [1420, 120] }, ed = (a, b, v, l) => { const g = G(p), A = [N[a][0] + (a.length * 11 + 22), 120], B = [N[b][0] - (b.length * 11 + 22), 120], r = rope(g, A, B, { bend: 0 }), tg = on(ropeTag(g, tagOf(v, l), { x: (N[a][0] + N[b][0]) / 2 + (a.length - b.length) * 5, y: 204, size: 24 })); return { r, tg, A, B }; };
+    const E1 = ed('map', 'odom', ODOM, false), E3 = ed('base_link', 'lidar_link', LIDAR, true), E2 = ed('odom', 'base_link', FIX, false); put(E2.r, { o: 0 }); put(E2.tg, { o: 0 }); const way = G(p); /* the light goes behind the names */ Object.entries(N).forEach(([k, [x, y]]) => on(nameTag(p, k, x, y, { size: 32 }))); [['地圖', 150], ['車子出發的地方', 520], ['車身', 1010], ['雷射', 1420]].forEach(([w, x]) => T(p, w, { x, y: 76, size: 24, weight: 600, fill: ROOMS.dim, anchor: 'middle' }));
+    /* the same tf2_echo, left open */
+    const i9 = idx_('broken', 'At time'), R = lines_('broken', [0, i9 - 2, i9 - 1, i9, i9 + 1], true).flatMap(l => fold(l, 112)), nA = R.findIndex(l => l.startsWith('At time')), n1 = R.findIndex((l, i) => i > 2 && l.startsWith('[INFO]')), tp = term22(p, R, { x: 16, y: 404, w: 1568 }, { title: '終端機：一直開著', size: 23 }), s1 = 'not part of the same tree';
+    /* the light comes from the lidar's end and finds no way over */
+    const tG = last(m('gap', -.2), .6), L1 = lightRun(way, along([N.lidar_link[0] - 132, 120], [E3.A[0], 120], [E3.A[0] - 118, 120], [E2.B[0] - 4, 120]), tG, .9, { back: true }), cut = G(p), cr = rope(cut, [590, 120], [885, 120], { bend: 0, cut: true, o: 0 }), cx = cross(cut, 738, 120, 28), nt = note(cut, '沒有人發布車子在哪裡', 750, 312, CL.bad, { size: 32, point: 26, side: 'up' }); fadeIn(cr, L1.end - .35, .15); popIn(cx, L1.end - .1); popIn(nt, L1.end + .15);
+    /* two trees */
+    const tT = last(m('two', -.1), L1.end + .6), two = [[40, 610, '一棵'], [862, 700, '另一棵']].map(([x, w, s], i) => { const g = G(p); mk('rect', { x, y: 42, width: w, height: 208, rx: 24, fill: 'none', stroke: CL.bad, 'stroke-width': 4, 'stroke-dasharray': '14 11' }, g); T(g, s, { x: x + 26, y: 224, size: 28, weight: 800, fill: CL.bad }); fadeIn(g, tT + i * .4, .25); return g; });
+    const tM = last(m('msg', -.1), tT + .8), ns = note(p, '不在同一棵樹上', 1400, 690, CL.bad, { size: 32 }), boxes = R.map((l, r) => r < nA && l.includes(s1) ? termBox(tp, r, l, s1, { stroke: '#ff8a7a' }) : null).filter(Boolean); boxes.forEach((b, i) => tw(b, { o: 1 }, tM + .15 + i * .15, .15)); popIn(ns, tM + .45);
+    /* the missing piece is published: typed, then its rope is there, then the way is open, then the answer */
+    const tF = last(m('fix', -.15), tM + 1.2); [...two, ns].forEach(e => gone(e, tF - .1, .15)); fill(L1.end + .3, tT + .5, 1.5, t => { const l = lightRun(way, along([N.lidar_link[0] - 132, 120], [E3.A[0] - 118, 120], [E2.B[0] - 4, 120]), t - .2, .9, { back: true }); thump(cx, l.end - .2, 1.25); }); fill(tT + .8, tM, 1.2, (t, k) => thump(nt, t, 1.05)); fill(tM + .5, tF, .9, (t, k) => { throb(boxes[k % boxes.length], t, 3); thump(ns, t, 1.09); }); const fx1 = [C.brokenFix[0]], tq = term22(p, fx1, { x: 16, y: 286, w: 1568 }, { title: '另一個終端機：補上那一段', size: 25, o: 0 }), [s0, e0] = typing(tF + .15, 0, fx1[0], 150); gone(nt, tF - .15, .12); tw(tq, { o: 1 }, tF, .15); runTerm(tq, fx1, [[0, 0], s0, [e0, 1]], D);
+    [cr, cx].forEach(e => gone(e, e0 + .1, .15)); const t1 = E2.r.run(e0 + .15, .4), t2 = hang(E2.tg, t1), L2 = lightRun(way, along([E3.B[0], 120], [E1.A[0], 120]), t1 + .25, .8), tO = last(m('ok', -.05), L2.end + .05); feed(tp, R, [[0, 1], [L1.end + .3, n1], [tM, nA], [tO, nA + 2], [tO + .1, R.length]], D); const tr = R[nA + 1]; tw(termBox(tp, nA + 1, tr, tr.slice(tr.indexOf('['))), { o: 1 }, tO + .25, .2); const okp = pill(p, '不用重開，就有答案', null, { x: 860, y: 716, bg: CL.good, size: 32 }); popIn(okp, tO + .45); fill(tO + .8, D, 1.2, t => thump(okp, t, 1.07)); S.broken = { E2, L1, L2, two, tp, tq, okp, cx };
+  }],
+
+  ['typo', '名字打錯', (m, D) => {
+    const p = panel(0); plain(p); const good = 'lidar_link', bad = cmdOf('typo').split(' ').at(-1), k = [...bad].findIndex((c, i) => c !== good[i]);
+    const N = [['map', 150], ['base_link', 480], ['lidar_link', 860]]; [[212, 356], [604, 724]].forEach(([a, b]) => rope(p, [a, 84], [b, 84], { bend: 0 })); const nt = N.map(([n, x]) => on(nameTag(p, n, x, 84, { size: 34 }))); on(note(p, '真的有的名字', 480, 156, FRC.map, { size: 28 }));
+    const L = C.typo.map(shortTs), idx = L.map((l, i) => l.includes(`"${bad}"`) ? i : -1).filter(i => i >= 0), t0 = tsOf(C.typo[1]), R0 = [L[0], ...L.slice(1, idx[4] + 1).flatMap(l => fold(l, 112))], tp = term(p, R0, { x: 16, y: 250, w: 1568 }, { rows: 11, size: 23, title: '終端機', o: 1 }), ends = [1]; L.slice(1, idx[4] + 1).forEach(l => ends.push(ends.at(-1) + fold(l, 112).length));
+    /* typed with one letter wrong; put under the right one */
+    const [s0, e0] = typing(.2, 0, L[0], 40), wd = (s, y, c) => { const e = put(mk('text', { 'font-size': 64, 'font-weight': 800, 'font-family': MONO }, p), { x: 1130, y, o: 0 }); [...s].forEach((ch, i) => { const q = mk('tspan', { fill: i === k ? c : ROOMS.ink }, e); q.textContent = ch; }); return e; }, a = wd(good, 104, CL.good), b = wd(bad, 194, CL.bad), tZ = last(m('z', -.5), e0 + .1); [a, b].forEach((e, i) => { const y = st(e).y; put(e, { y: y + 24 }); tw(e, { o: 1 }, tZ + i * .3, .15); tw(e, { y }, tZ + i * .3, .25, soft); });
+    const cb = termBox(tp, 0, L[0], bad, { stroke: '#ff8a7a' }); tw(cb, { o: 1 }, tZ + .3, .15); const cw = screensWidth(good, 64) / good.length, rb = put(mk('rect', { x: 1130 + k * cw - 3, y: 48, width: cw + 6, height: 168, rx: 10, fill: 'none', stroke: CL.bad, 'stroke-width': 5 }, p), { o: 0 }); popIn(tickMark(p, 1086, 84, 22), tZ + .2); popIn(cross(p, 1086, 174, 22), tZ + .55); const tB = tZ + .7; tw(rb, { o: 1 }, tB, .15); tw(rb, { 'a_stroke-width': 10 }, tB + .2, .15); tw(rb, { 'a_stroke-width': 5 }, tB + .4, .25);
+    /* the message; then it comes again and again */
+    const tM = last(m('msg', -.05), tB + .5), tK = last(m('loop', -.05), tM + 1.2), dk = Math.max(1, Math.min(1.5, (m('long') - tK - .4) / 3)), ks = [tM, tK, tK + dk, tK + 2 * dk], first = Math.min(last(e0 + .4, .1), tM - .1); runTerm(tp, R0, [[0, 0], s0, [e0, 1], [first, ends[1]], ...ks.map((t, i) => [t, ends[i + 2]])], D, { until: e0 + .3 }); ks.forEach((t, i) => { const r = ends[i + 1]; tw(termBox(tp, r, R0[r].replace(`tf2_echo]: Waiting for transform map ->  ${bad}`, v => '#'.repeat(v.length)), `"${bad}"`, { stroke: '#ff8a7a' }), { o: 1 }, t + .1, .12); });
+    const no = note(p, '沒有這個座標系', 1420, 300, CL.bad, { size: 32 }); popIn(no, tM + .4); nt.forEach((e, i) => thump(e, tM + .5 + i * .18, 1.07)); const sec = (tsOf(C.typo[idx[4]]) - t0).toFixed(0), tg = last(m('long', -.05), ks[3] + .4), lg = pill(p, `過了 ${sec} 秒，還是一樣`, null, { x: 700, y: 728, bg: ROOMS.ink, size: 34 }); popIn(lg, tg); fill(tg + .3, m('check'), 1.2, t => thump(lg, t, 1.06)); const tH = last(m('check', -.05), tg + .8), ck = pill(p, '檢查名字', null, { x: 1180, y: 728, bg: CL.bad, size: 40 }); popIn(ck, tH); [cb, rb].forEach(e => { const w = +e.getAttribute('stroke-width'); [0, .7].forEach(d => { tw(e, { 'a_stroke-width': w + 5 }, tH + .2 + d, .15); tw(e, { 'a_stroke-width': w }, tH + .4 + d, .25); }); }); S.typo = { a, b, tp, no, lg, ck };
+  }],
+
+  ['stale', '一直給舊的答案', (m, D) => {
+    const p = panel(0); plain(p); const W = turtlesimWin(p, TW), tS = m('stop', .35), O = W.at(0, 0), P1 = W.at(...T1), after = STALE.length - NLIVE - 1, slow = Math.max(1, (D - tS + .3) / after), tG = last(m('go', -.05), tS + 1.1);
+    /* recorded time u: up to the stop, then (nothing moves meanwhile) from the moment turtle1 drives off again */
+    const U = t => t < tG ? Math.min(DRIVE0, FO.stop + (t - tS) / slow) : DRIVE0 + (t - tG) / slow, tOut = tG + (FO.turtle1.find(q => q[1] > T1_END[1] - .02)[0] - DRIVE0) * slow, way = wayOf(FO.turtle1); rateBadge(p, [[.1, null, 1 / slow]]);
+    ruler(W.crit, { x: O[0] + 4, y: O[1] - 4, lx: 70, ly: 70, w: 13, size: 24 }); on(nameTag(W.top, 'world', O[0] + 62, O[1] + 40, { size: 26 })); on(nameTag(W.top, 'turtle1', O[0] + 260, O[1] + 40, { size: 26 })); on(nameTag(W.top, 'turtle2', O[0] + 470, O[1] + 40, { size: 26 }));
+    const pen = path(W.pen, 'M0 0', { stroke: '#c9d2ff', 'stroke-width': 4 }); rope(W.crit, O, P1, { bend: -44 }); const tg = on(ropeTag(W.top, [`x ${nf(T1[0])}、y ${nf(T1[1])}`], { x: 238, y: 450, size: 25 })), gh = turtle(W.crit, { x: P1[0], y: P1[1], s: 1.4, o: 0 }), t2 = turtle(W.crit, { x: 0, y: 0, who: 'turtle2', s: 1.4 }), t1 = turtle(W.crit, { x: 0, y: 0, s: 1.4 }); tw(gh, { o: .4 }, tG + .6, .3); t1.live(D, t => way(U(t)), 1); t2.live(D);
+    clockRun(t => { const u = U(t); [[t1, FO.turtle1], [t2, FO.turtle2]].forEach(([e, L]) => { const q = poseAt(L, u), a = W.at(q[0], q[1]); put(e, { x: a[0], y: a[1], r: -q[2] * 180 / Math.PI }); }); setD(pen, trail(W, FO.turtle1, DRIVE0 - .1, Math.max(DRIVE0, u))); }, D, { tail: true });
+    /* its broadcaster is closed: no more is said */
+    const B = [C.staleBc[0], shortTs(lineWith(C.staleBc, 'broadcasting')), '^C'], tb = term22(p, B, { x: RXW, y: 18, w: RWW }, { title: 'turtle1 的 broadcaster', size: 23 }); feed(tb, B, [[0, 2], [tS, 3]], D); ctrlC(p, tS, 1330, 164, .8); const off = pill(p, '停了', null, { x: 1500, y: 158, bg: CL.bad, size: 32 }); popIn(off, tS + .35);
+    /* the tool goes on answering, the same; its time is looked at only when it is spoken of */
+    const E = [C.staleEcho[0], SKIP], ends = []; STALE.forEach(([a, t]) => { E.push(a, t, SKIP); ends.push(E.length); }); const tms = STALE.map((_, i) => tS + .15 + (i - NLIVE) * slow), te = term(p, E, { x: RXW, y: 210, w: RWW }, { rows: 12, size: 24, title: '另一個終端機', o: 1 });
+    const tE = last(m('same', -.05), tOut + .1), E9 = W.at(T1_END[1], T1_END[2]), real = pill(W.top, `真的在 x ${T1_END[1].toFixed(2)}`, null, { x: E9[0] - 10, y: E9[1] - 74, bg: FRC.turtle1, size: 26, point: 12 }), told = pill(W.top, `TF 說在 x ${nf(T1[0])}`, null, { x: P1[0] - 70, y: P1[1] - 74, bg: CL.bad, size: 26, point: 12, px: 60 }), ne = note(p, '沒有錯誤', RXW + 760, 344, ROOMS.ink, { size: 28 }); popIn(real, tOut); popIn(ne, tE + .1); popIn(told, tE + .8); thump(tg, tE + .9, 1.1);
+    const tU = last(m('fool', -.05), tE + 1.4), sy = robotSay(W.top, '它就在旁邊', { x: P1[0] + 130, y: P1[1] + 116, to: [P1[0] + 14, P1[1] + 34], size: 28, o: 0 }); put(sy, { s: .6 }); tw(sy, { o: 1, s: 1 }, tU, .35, back);
+    fill(tU + .4, m('time'), 1.4, (t, k) => { thump(sy, t, 1.07); thump(k % 2 ? real : told, t + .5, 1.08); }); const tI = last(m('time', -.05), tU + 1.2), tV = last(m('stuck', -.05), tI + .8), look = pill(p, '看時間：沒有往前走', null, { x: RXW + RWW / 2, y: 724, bg: CL.bad, size: 32 }); feedLit(te, E, [[0, ends[0]], ...tms.map((t, i) => [t, ends[i]]).filter(k => k[0] > 0)], D, (l, i, t) => !l.startsWith('At time') ? null : t >= tI ? (l === STUCK ? '#d23c2c' : '#5b6b52') : tms.some((q, k) => k && t >= q && t < q + .9 && i === ends[k] - 3) ? '#6f7f8f' : null)      /* each new answer lights up as it comes */; popIn(look, tV); fadeIn(T(p, `大約 ${Math.round(QUIET)} 秒之後，追的程式才印 waiting for transform`, { x: RXW + RWW / 2, y: 774, size: 24, weight: 600, fill: ROOMS.dim, anchor: 'middle' }), tV + .7, .3); fill(tV + 1, D, 1, t => thump(look, t, 1.06)); S.stale = { t1, t2, off, real, told, look, te, tb, sy, x0: P1[0] };
+  }],
+
+  ['next', '後面幾週都用得到', (m, D) => {
+    const p = panel(0); plain(p); on(pill(p, '後面幾週', '預告', { x: 1420, y: 46, bg: CL.week, size: 32 })); const ys = { map: 70, odom: 230, base_footprint: 390, base_link: 550, base_scan: 710 }, X = 250, tag = k => nameTag(p, k, X, ys[k], { size: 32 }), up = {}, rp = {};
+    ['base_scan', 'base_link', 'base_footprint', 'odom'].forEach((k, i) => { const t = .15 + i * .55; if (i) { const c = ['base_scan', 'base_link', 'base_footprint'][i - 1]; if (FRAMES.w12[c] !== k) throw new Error('ch13: ' + c); rp[c] = rope(p, [X, ys[k] + 28], [X, ys[c] - 28], { bend: 16, o: 0 }); rp[c].run(t - .3, .3, true); } up[k] = tag(k); popIn(up[k], t); }); [['odom', '出發的地方', 2], ['base_scan', '雷射', .3]].forEach(([k, w, t]) => fadeIn(T(p, w, { x: X + 130, y: ys[k] + 9, size: 26, weight: 600, fill: ROOMS.dim }), t, .3));
+    const card3 = (x, wk, w, t, draw3) => { const g = G(p, { x, y: 88 }); mk('rect', { width: 330, height: 300, rx: 16, fill: '#fffdf8', stroke: CL.week, 'stroke-width': 4 }, g); T(g, '示意圖', { x: 16, y: 34, size: 22, weight: 700, fill: ROOMS.dim }); draw3(g, t + .35); on(pill(g, wk, w, { x: 165, y: 296, bg: CL.week, size: 28 })); put(g, { o: 0, y: 138 }); tw(g, { o: 1 }, t, .2); tw(g, { y: 88 }, t, .4, soft); return g; }, ink = '#3d4249', drive = (c, at, u, D) => clockRun(t => { const a = at(u(t)), b = at(u(t) + .01), z = at(u(t) - .01); put(c, { x: r1(a[0]), y: r1(a[1]), r: Math.round(Math.atan2(b[1] - z[1], b[0] - z[0]) * 57.3) }); }, D, { tail: true });
+    /* week 12: the robot of the simulation drives about */
+    const tI = last(m('sim', -.1), 2), oval = q => [134 + 60 * Math.cos(q * 6.283 + 1.2), 158 + 48 * Math.sin(q * 6.283 + 1.2)]; card3(560, '第十二週', '模擬', tI, (g, t0) => { mk('rect', { x: 40, y: 56, width: 250, height: 180, fill: '#e8dfcd' }, g); path(g, 'M40 56H290V236H40Z', { stroke: ink, 'stroke-width': 7 }); mk('rect', { x: 236, y: 92, width: 34, height: 44, fill: '#8d877d' }, g); const c = car(g, { x: 0, y: 0, u: 200 }); drive(c, oval, t => .1 * Math.max(0, t - t0), D); });
+    /* week 13: the map draws itself along the walls it has seen; map comes on top of the tree */
+    const tL = last(m('slam', -.1), tI + 1.2); let walls; card3(910, '第十三週', '畫地圖', tL, (g, t0) => { mk('rect', { x: 40, y: 56, width: 250, height: 180, fill: '#f0ece2' }, g); const wl = path(g, 'M40 236V56H290V150', { stroke: ink, 'stroke-width': 7 }, { d: 0 }); walls = wl; draw(wl, t0, 2, lin); fadeIn(mk('rect', { x: 190, y: 92, width: 44, height: 44, fill: '#8d877d' }, g), t0 + .9, .3); const rays = path(g, 'M0 0', { stroke: '#dd7415', 'stroke-width': 3, 'stroke-dasharray': '7 6' }), c = car(g, { x: 0, y: 0, u: 200 }), at = q => [92 + 80 * q, 196 - 14 * Math.sin(q * 3)], u = t => .5 - .5 * Math.cos(Math.max(0, t - t0) * .5); drive(c, q => at(q), t => once(u(t)) * .98 + .01, D); clockRun(t => { const [x, y] = at(u(t)); setD(rays, `M${r1(x)} ${r1(y)}L44 ${r1(100 - 30 * u(t))}M${r1(x)} ${r1(y)}L${r1(110 + 60 * u(t))} 60M${r1(x)} ${r1(y)}L212 138`); }, D, { tail: true }); }); rp.odom = rope(p, [X, ys[FRAMES.w13.odom] + 28], [X, ys.odom - 28], { bend: 16, o: 0 }); const tU = rp.odom.run(tL + .5, .35, true); up.map = tag('map'); popIn(up.map, tU);
+    /* week 14: it goes to the flag by itself */
+    const tN = last(m('nav', -.1), tU + .7); card3(1260, '第十四週', '自己走', tN, (g, t0) => { mk('rect', { x: 40, y: 56, width: 250, height: 180, fill: '#fff' }, g); path(g, 'M40 56H290V236H40Z', { stroke: ink, 'stroke-width': 7 }); mk('rect', { x: 150, y: 92, width: 44, height: 44, fill: '#8d877d' }, g); const P0 = [90, 200], P1 = [170, 214], P2 = [252, 204], P3 = [252, 108], at = q => { const v = 1 - q, w = [v * v * v, 3 * v * v * q, 3 * v * q * q, q * q * q]; return [0, 1].map(d => w[0] * P0[d] + w[1] * P1[d] + w[2] * P2[d] + w[3] * P3[d]); }; path(g, `M${P0}C${P1} ${P2} ${P3}`, { stroke: CL.good, 'stroke-width': 5, 'stroke-dasharray': '10 8' }); path(g, 'M264 96V66L284 75L264 84', { stroke: CL.bad, fill: CL.bad, 'stroke-width': 4 }); const c = car(g, { x: 0, y: 0, u: 200 }); drive(c, at, t => .02 + .9 * soft(once((t - t0) / 3.4)), D); });
+    /* the parts in the file; RViz to see them */
+    const S0 = SOURCE.urdf, i0 = S0.findIndex(l => l.includes('name="lidar_joint"')), i1 = S0.findIndex((l, i) => i > i0 && l.includes('</joint>')), cp = codeP(p, S0.slice(i0, i1 + 1), { x: 560, y: 440, w: 620, size: 24, title: 'my_robot.urdf（節錄）', tint: '#c9b48c', o: 0 }), tR = last(m('urdf', -.1), tN + 1.2); put(cp, { y: 40 }); tw(cp, { o: 1 }, tR, .2); tw(cp, { y: 0 }, tR, .4, soft); [1, 2, 3].forEach(r => { tw(cp.row(r).bar, { o: 1 }, tR + .5 + r * .35, .15); tw(cp.row(r).bar, { o: .35 }, tR + .85 + r * .35, .2); }); popIn(note(p, '一條繩子，寫在檔案裡', 870, 726, ROPEDK, { size: 28 }), tR + 2);
+    const tZ = last(m('rviz', -.1), tR + 2.3), g = G(p, { x: 1210, y: 440 }); mk('rect', { width: 374, height: 330, rx: 12, fill: '#4a4a4e' }, g); mk('rect', { width: 374, height: 40, rx: 12, fill: SCREENS.termBar }, g); T(g, 'RViz', { x: 187, y: 28, size: 24, weight: 700, fill: '#ece6da', anchor: 'middle' }); T(g, '示意圖', { x: 14, y: 72, size: 22, weight: 700, fill: '#d8d2c4' }); let d = ''; for (let i = 0; i <= 6; i++) d += `M${37 + i * 50} 90V316M37 ${r1(90 + i * 37.7)}H337`; path(g, d, { stroke: '#77777c', 'stroke-width': 2 }); const cv = car(g, { x: 180, y: 215, u: 520, r: .4 }); cv.live(D); const rv = ruler(g, { x: 180, y: 215, r: .4, lx: 100, ly: 80, w: 11, letters: false }); put(g, { o: 0, y: 480 }); tw(g, { o: 1 }, tZ, .2); tw(g, { y: 440 }, tZ, .4, soft); const t5 = rv.grow(tZ + .5); clockRun(t => { const a = .4 + (t < t5 + .2 ? 0 : .25 * Math.sin((t - t5 - .2) * 1.3)); [cv, rv].forEach(e => put(e, { r: Math.round(-a * 573) / 10 })); }, D, { tail: true }); S.next = { up, rp, cp, g, walls };
+  }],
+
+  ['wrap', '整理', (m, D) => {
+    const p = panel(0); plain(p); const cells = [[16, 16, 512, 372], [544, 16, 512, 372], [1072, 16, 512, 372], [16, 404, 776, 372], [808, 404, 776, 372]], ks = ['one', 'two', 'three', 'four', 'five'], tk = []; ks.forEach((k, i) => tk.push(last(m(k, -.15), i ? tk[i - 1] + 1.2 : 0))); const hd = pill(p, 'TF2', '同一個點，換個角度看', { x: 800, y: 390, bg: FRC.base_link, size: 56 }); popIn(hd, .1); gone(hd, tk[0] - .15, .2);
+    const gs = cells.map(([x, y, w, h], i) => { const g = G(p); mk('rect', { x, y, width: w, height: h, rx: 18, fill: '#fffdf8', stroke: '#e0d8c6', 'stroke-width': 3 }, g); put(g, { o: 0, y: 40 }); tw(g, { o: 1 }, tk[i], .15); tw(g, { y: 0 }, tk[i], .35, soft); popIn(stepTag(g, i + 1, ['每個零件，自己的座標系', '一個接一個，一棵樹', '固定的一次，會動的一直講', '問不到：檢查名字，再看樹', '答案怪怪的：看時間'][i], { x: x + 40, y: y + 44, color: [FRC.base_link, ROPEDK, ROOMS.violet, CL.bad, CL.slate][i], size: 28 }), tk[i] + .15); return g; }); S.wrap = { gs };
+    { const [x, y] = cells[0], c = car(gs[0], { x: x + 190, y: y + 258, u: 620 }); c.live(D); ruler(gs[0], { x: x + 190, y: y + 258, lx: 210, ly: 105, w: 18, size: 28 }).grow(tk[0] + .6, tk[0] + .85); }
+    { const [x, y] = cells[1], g = gs[1], N = [['map', 116], ['base_link', 216], ['lidar_link', 316]]; let t = tk[1] + .5; N.forEach(([n, dy], i) => { if (i) t = rope(g, [x + 256, y + N[i - 1][1] + 24], [x + 256, y + dy - 24], { bend: 8, w: 8, o: 0 }).run(t, .3); popIn(nameTag(g, n, x + 256, y + dy, { size: 30 }), t); t += .25; }); }
+    { const [x, y] = cells[2], g = gs[2]; [['/tf_static', '一次', 160, FRC.lidar_link], ['/tf', '一直講', 270, FRC.turtle1]].forEach(([n, w, dy, c], i) => { const t = i ? last(tk[2] + 1.5, part(tk[2], tk[3], .42)) : tk[2] + .5, y0 = y + dy; popIn(pill(g, n, null, { x: x + 130, y: y0, bg: ROOMS.violet, size: 32, font: MONO }), t); popIn(T(g, w, { x: x + 420, y: y0 + 14, size: 40, weight: 800, fill: c, anchor: 'middle' }), t + .2); for (let k = 0; k < (i ? 2 : 1); k++) { const s = slipArt(g, x + 250, y0), a = t + .4 + k * .5; if (!i) { tw(s, { o: 1 }, a, .05); tw(s, { x: x + 330 }, a, .35, soft); } else clockRun(v => { const q = v < a ? -1 : ((v - a) % 1) / 1; put(s, { o: q < 0 ? 0 : r1(Math.min(1, q * 7, (1 - q) * 7)), x: q < 0 ? x + 250 : Math.round(x + 200 + 130 * q) }); }, D, { tail: true }); } }); }
+    { const [x, y] = cells[3], g = gs[3], t = tk[3] + .5, w = T(g, cmdOf('typo').split(' ').at(-1), { x: x + 60, y: y + 160, size: 46, weight: 800, fill: CL.bad, font: MONO }); fadeIn(w, t, .2); shake(w, t + .3); popIn(T(g, '名字打錯', { x: x + 490, y: y + 156, size: 34, weight: 700, fill: ROOMS.ink, anchor: 'middle' }), t + .4); const u = last(t + 1.3, part(tk[3], tk[4], .48)); fill(t + .6, u, 1.2, v => shake(w, v, 4)); popIn(nameTag(g, 'odom', x + 130, y + 270, { size: 30 }), u); popIn(nameTag(g, 'base_link', x + 570, y + 270, { size: 30 }), u + .1); const e = rope(g, [x + 190, y + 270], [x + 466, y + 270], { bend: 0, cut: true, o: 0 }).run(u + .3, .35); const cw = cross(g, x + 328, y + 270, 24); popIn(cw, e); fill(e + .3, tk[4], 1.1, v => thump(cw, v, 1.25)); popIn(T(g, '樹斷了', { x: x + 328, y: y + 336, size: 34, weight: 700, fill: ROOMS.ink, anchor: 'middle' }), e + .2); }
+    { const [x, y] = cells[4], g = gs[4], L = [STUCK, SKIP, STUCK, SKIP, STUCK], tp = term22(g, L, { x: x + 30, y: y + 96, w: 500 }, { title: '終端機', size: 26 }), t = tk[4] + .5; feed(tp, L, [[0, 0], [t, 1], [t + .5, 3], [t + 1, 5]], D); const bx = [0, 2, 4].map((r, i) => { const b = termBox(tp, r, L[r], STUCK.split(' ').at(-1), { stroke: '#ff8a7a' }); tw(b, { o: 1 }, t + .15 + i * .5, .12); return b; }), no = note(g, '沒有變', x + 640, y + 200, CL.bad, { size: 36 }); popIn(no, t + 1.4); fill(t + 1.8, D, 1, (v, k) => { throb(bx[k % 3], v, 3); thump(no, v, 1.08); }); S.wrap.no = no; }
+  }],
+
+  ['final1', '本章練習', () => { panel(0); }, { ask: done => quiz(SCREEN, PRACTICE, done, bi('本章練習', 'Chapter practice')) }],
+  ['finish', '完成', () => { panel(0); }, { ask: finishCard }],
+].map(([id, title, run, extra]) => ({ id, title, run, ...extra }));
+
+/* ---------- questions: every option and every explanation from the captures ---------- */
+/* Card texts are bi(Chinese, English); the English is a draft for the user to review. */
+const nowrap = str => { const e = h('span', '', [str]); e.style.whiteSpace = 'nowrap'; return e; };
+const Q1 = { id: 'c-not-turned', prompt: [bi([`車子沒有左轉，朝著地圖的 x 方向。箱子一樣在雷射前面 ${nf(BOX[0])} 公尺。`, nowrap(`它在地圖上，還是 ${pt(BOX_MAP)} 嗎？`)], [`This time the car has not turned: it faces the map's x direction. The box is still ${nf(BOX[0])} m in front of the lidar. Is it still at ${pt(BOX_MAP)} on the map?`])],
+  build: choice([[bi(`是，還是 ${pt(BOX_MAP)}`, `Yes, still at ${pt(BOX_MAP)}`)], [bi('算不出來，箱子要自己發布位置', 'It cannot be worked out: the box must publish its own position')], [bi(`不是，變成 ${pt(BOX_MAP0)}`, `No, it is now at ${pt(BOX_MAP0)}`)]], 2,
+    bi(`車子朝哪裡，雷射的前面就在哪裡。車子朝 x 方向，箱子就到了 ${pt(BOX_MAP0)}。`, `What is in front of the lidar depends on where the car faces. With the car facing x, the box is at ${pt(BOX_MAP0)}.`),
+    [bi(`雷射一樣說 ${nf(BOX[0])} 公尺，但是它的「前面」換了方向。${pt(BOX_MAP)} 是車子左轉 ${deg(CAR[2])} 度的時候。`, `The lidar still says ${nf(BOX[0])} m, but its "front" now points another way. ${pt(BOX_MAP)} was for the car turned ${deg(CAR[2])} degrees to the left.`), bi('不用箱子說。知道車子在地圖的哪裡、雷射在車子的哪裡，就能換算。', 'The box does not have to say anything. Where the car is on the map, and where the lidar is on the car, are enough to work it out.'), null],
+    () => S.q1.show()) };
+const Q2 = { id: 'c-which-way', prompt: [bi(['turtle2 問 turtle1 在哪裡，TF 回答 x 是 0、y 是 2。', nowrap('turtle2 要往哪邊轉？')], ['turtle2 asks where turtle1 is. TF answers x is 0 and y is 2. Which way should turtle2 turn?'])],
+  build: choice([[bi('往左轉', 'Left')], [bi('不用轉，直走 2 公尺', 'No turn: go straight for 2 m')], [bi('往右轉', 'Right')]], 0,
+    bi('y 是左邊。x 是 0，表示不在前面也不在後面，所以 turtle1 在正左方。', 'y is to the left. x is 0, so turtle1 is neither ahead nor behind: it is directly to the left.'),
+    [null, bi('往前是 x。這裡 x 是 0，前面沒有 turtle1。', 'Forward is x. Here x is 0, so turtle1 is not ahead.'), bi('y 是正的，表示在左邊。在右邊的話，y 會是負的。', 'A positive y means left. On the right, y would be negative.')],
+    () => S.q2.show()) };
+
+/* ---------- chapter practice (full screen) ---------- */
+const PRACTICE = [
+  { id: 'p-echo-order', prompt: [bi([nowrap(cmdOf('echoAB')), ' ', nowrap('印出來的是什麼？')], ['What does ', nowrap(cmdOf('echoAB')), ' print?'])],
+    build: choice([[bi('地圖在雷射裡的位置', 'Where the map is, seen from the lidar')], [bi('雷射在地圖裡的位置', 'Where the lidar is on the map')], [bi('雷射掃到的東西，在地圖裡的位置', 'Where the thing the lidar detected is on the map')]], 1,
+      bi(`印的是第二個名字在第一個裡的位置。這一章的車子，印出 ${pt(LIDAR_MAP)}。`, `It prints where the second name is, seen from the first. For the car in this chapter it prints ${pt(LIDAR_MAP)}.`),
+      [bi(`那要把兩個名字對調，印出來是 ${pt(MAP_LIDAR)}。`, `For that you swap the two names, and it prints ${pt(MAP_LIDAR)}.`), null, bi(`tf2_echo 只管座標系，不看雷射的資料。箱子在 ${pt(BOX_MAP)}，不是這個答案。`, `tf2_echo is only about frames and does not read the lidar's data. The box is at ${pt(BOX_MAP)}, which is not this answer.`)]) },
+  { id: 'p-two-trees', prompt: [bi(['map 和 lidar_link 都有人發布，tf2_echo 卻一直印 ', nowrap('not part of the same tree'), '。', nowrap('問題出在哪裡？')], ['Both map and lidar_link are being published, but tf2_echo keeps printing ', nowrap('not part of the same tree'), '. What is wrong?'])],
+    build: choice([[bi('再等久一點就好', 'Nothing: just wait longer')], [bi('tf2_echo 後面的名字打錯了', 'A name typed after tf2_echo is misspelt')], [bi('中間少了一段，例如沒有人發布車子在哪裡', 'A link in the middle is missing, for example nobody publishes where the car is')]], 2,
+      bi('少了一段，樹就斷成兩棵。把那一段補上，不用重開就有答案。', 'With a link missing there are two trees. Publish that link and the answer appears, without restarting.'),
+      [bi(`等不會好：同一行一直重複，要有人發布少掉的那一段才會停。`, 'Waiting does not help: the same line repeats until somebody publishes the missing link.'), bi('那裡的名字打錯，印的是 frame does not exist，不是這一行。', 'A misspelt name there gives frame does not exist, not this line.'), null]) },
+  { id: 'p-static-or-not', prompt: [bi('這三個關係，要放在 /tf_static 還是 /tf？', 'Does each of these belong on /tf_static or on /tf?')],
+    build: grid([
+      { parts: [bi('車子在地圖上的位置', 'Where the car is on the map')], ans: ['tf'], why: bi('/tf：車子會走，位置要一直講。', '/tf: the car moves, so its position must be sent all the time.') },
+      { parts: [bi('雷射鎖在車身上', 'The lidar, fixed to the body')], ans: ['static'], why: bi('/tf_static：不會動，講一次就好。', '/tf_static: it does not move, so once is enough.') },
+      { parts: [bi('轉動的輪子', 'A turning wheel')], ans: ['tf'], why: bi('/tf：輪子裝在車上，但是一直在轉，角度一直變。', '/tf: the wheel is fixed to the car, but it keeps turning, so its angle keeps changing.') },
+    ], [['static', '/tf_static', FRC.lidar_link], ['tf', '/tf', FRC.turtle1]], { multi: false, text: true }) },
+];
+boot();
+</script>
+</body>
+</html>

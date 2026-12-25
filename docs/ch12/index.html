@@ -26,7 +26,7 @@
    (DUMP). One bag, chatter_bag, goes from record to again; other runs say so on stage. Every terminal line is real output.
    Motion: every action starts at its mark, or when what must come first is over, whichever is later (last(...)): the voice
    can be exchanged. What a robot does with a slip (caught, stamped, dropped in, taken out, sent) is one set of helpers. */
-const CHAPTER = { number: 12, title: 'rosbag：把訊息錄下來再播', minutes: 6, language: 'zh-TW', languages: ['en'] };   // English: captions.en.js and the cards (bi)
+const CHAPTER = { number: 12, title: 'rosbag：把訊息錄下來再播', minutes: 6, language: 'zh-TW', languages: ['en'], next: '../ch13/' };   // English: captions.en.js and the cards (bi)
 
 /* ---------- the real terminal output (captured.js, generated from the real captures) ---------- */
 const C = CAPTURED;
@@ -652,9 +652,9 @@ const BEATS = [
 const nowrap = str => { const e = h('span', '', [str]); e.style.whiteSpace = 'nowrap'; return e; };   /* a phrase kept on one line */
 const RUN3 = NUMS.slice(0, 3), MIX5 = MIXN.slice(0, 5), START = `Starting recording to '${BAG}'`, BADSTART = lineWith(C.typoRecord, 'Starting recording').match(/Starting.*$/)[0];
 const Q1 = { id: 'c-first-in-bag', prompt: [bi([`talker 已經送到 ${Q1_LAST} 號，畫面才出現 `, nowrap(SUB), '。', nowrap('袋子裡的第一張，會是幾號？')], [`talker had already sent number ${Q1_LAST} when the screen showed `, nowrap(SUB), '. Which number is the first message in the bag?'])],
-  build: choice([[bi('0 號，前面的會從頭補上', 'Number 0: the bag also gets the messages sent earlier')], [bi(`${Q1_FIRST} 號左右`, `About number ${Q1_FIRST}`)], [bi('袋子是空的，要先開始錄，再開 talker', 'None: the bag is empty, because recording must start before talker')]], 1,
+  build: choice([[bi('0 號，前面的會從頭補上', 'Number 0: the bag also gets the earlier messages')], [bi(`${Q1_FIRST} 號左右`, `About number ${Q1_FIRST}`)], [bi('袋子是空的，要先開始錄，再開 talker', 'None: the bag is empty, because recording must start before talker')]], 1,
     bi(`訂閱成功之後送的才會進袋子。這一次，第一張是 ${Q1_FIRST} 號。`, `Only messages sent after it subscribed go into the bag. In this run the first one is number ${Q1_FIRST}.`),
-    [bi(`訂閱之前送的，它沒有收到，也補不回來。這個袋子從 ${Q1_FIRST} 號開始。`, `It never received what was sent before it subscribed, and cannot get those messages back. This bag starts at number ${Q1_FIRST}.`), null, bi(`talker 先開也錄得到：這一次錄到 ${Q1_DUMP.length} 筆。`, `It records even when talker starts first: this run has ${Q1_DUMP.length} messages.`)],
+    [bi(`訂閱之前送的，它沒有收到，也補不回來。這個袋子從 ${Q1_FIRST} 號開始。`, `It never received what was sent before it subscribed, and cannot get those messages back. This bag starts at number ${Q1_FIRST}.`), null, bi(`talker 先開也錄得到：這一次錄到 ${Q1_DUMP.length} 筆。`, `Recording works even when talker starts first: this run has ${Q1_DUMP.length} messages.`)],
     () => { fx(S.q1.q, { o: 0 }, 0, .2); fx(S.q1.ans, { o: 1 }, .15, .3); }) };
 const Q2 = { id: 'c-mixed-numbers', prompt: [bi([`播放 bag 的時候，listener 收到的號碼是 ${MIX5.join('、')}……`, nowrap('最可能是什麼原因？')], [`While a bag is playing, the listener receives ${MIX5.join(', ')}, and so on. What is the most likely reason?`])],
   build: choice([[bi('bag 壞掉了', 'The bag is damaged')], [bi('播放的時候，號碼本來就會亂', 'It is normal for the numbers to be out of order when a bag plays')], [bi('talker 還開著，和播放的混在一起', 'talker is still running, and its messages mix with those from the bag')]], 2,
