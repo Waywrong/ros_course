@@ -5,16 +5,25 @@
 ## A. 學校電腦（Windows 11 + VMware Workstation）
 
 1. **取得 VM 映像**：兩種方式並行。
-   - **提前下載（建議）**：開學前老師會公布 Google Drive 網址。自備筆電的人直接下載到筆電；用教室電腦的人，先在家下載到自己的隨身碟，上課時再複製到下面第 2 點的那一槽。不要等到上課當天：全班同時下載會很慢，雲端硬碟對熱門檔案也有下載配額。
+   - **提前下載（建議）**：從 MEGA 下載 [ros2vm-20261223b.zip](https://mega.nz/file/NZQBjBKR#yGqrmi0MKSQc6nppDUusRA_A4jaOkpSRNEwwBQaOHYk)（約 5 GB）。**要用 Mac（Apple Silicon，M 系列晶片）上課的人不要下載**：這個映像在上面開不起來，請直接看 B。自備筆電的人直接下載到筆電；用教室電腦的人，先在家下載到自己的隨身碟，上課時再複製到下面第 2 點的那一槽。不要等到上課當天：全班同時下載會很慢；MEGA 的免費下載也有流量上限，可能會中途暫停，要等一段時間才能繼續。
    - **隨身碟要多大**：映像壓縮檔約 5 GB，解開後約 13 GB。至少 8 GB（放得下壓縮檔），建議 16 GB。
    - **隨身碟要格式化成 exFAT**：FAT32 放不下超過 4 GB 的檔案，VM 映像會複製失敗；NTFS 在 Mac 上只能讀、不能寫。exFAT 在 Windows 和 Mac 上都能讀寫。
    - **現場複製**：來不及下載的同學，上課時用老師帶的隨身碟複製。
+   - **下載完先核對**：檔名 `ros2vm-20261223b.zip`，大小 5,021,582,791 位元組。在 Windows 的 PowerShell 執行下面這行（先 `cd` 到檔案所在的資料夾），印出的 `Hash` 要和下面的 SHA256 相同（大小寫不同沒關係）。不同就是沒下載完整，請重新下載。
+     ```powershell
+     Get-FileHash .\ros2vm-20261223b.zip
+     ```
+     SHA256：`754b1708bf9ea97719dc827984257e844885a3c27ae6bb5adcdb5839e93c0647`
 2. **放在不會被還原的磁碟**：教室電腦裝有還原卡，重開機會清掉大部分的磁碟。VM 一律放在老師指定、不會被還原的那一槽（上課時說明）。
    **先把壓縮檔複製到這一槽，在這一槽解壓縮**，再做第 3 點。不要在隨身碟上解壓縮（16 GB 放不下壓縮檔加上解開的 VM），也不要直接在壓縮檔裡點 `.vmx`。用自己筆電的人，解壓縮到自己的硬碟就好。
+   解開後會有一個 `ros2vm` 資料夾；用檔案總管的「解壓縮全部」時，外面可能多包一層和壓縮檔同名的資料夾。
    作業請另存到 git 或隨身碟。
-3. **開啟 VM**：VMware → 開啟虛擬機 → 選擇 `.vmx`。
-   第一次開機時，VMware 會問這台 VM 是「移動」還是「複製」來的，**請選「我已複製」（I Copied It）**。
+3. **開啟 VM**：在 VMware 裡選「Open a Virtual Machine」（開啟虛擬機），再選 `ros2vm` 資料夾裡的 **`ros2vm.vmx`**。資料夾裡有幾個名字很像的檔案，所以從 VMware 裡開，不要在資料夾裡找來點。
+   第一次開機時，如果 VMware 問這台 VM 是移動還是複製來的（`This virtual machine might have been moved or copied.`），**請選「I Copied It」（我已複製）**。
    這樣每台 VM 會有不同的網路卡位址，全班才不會互相衝突。
+   如果跳出 `side channel mitigations` 的訊息，意思是能用、會慢一點，關掉這個訊息就好。
+   如果跳出 `Removable Devices` 的提示，意思是 USB 等裝置可以接到這台 VM，按 `OK` 就好。
+   如果 VMware 說 `Intel VT-x is disabled` 或 `AMD-V is disabled`，表示電腦的虛擬化功能沒有打開，要在 BIOS（UEFI）設定裡打開。每個廠牌的位置不同，不會改的話請老師協助。
 4. **VM 設定**：記憶體 4 GB、處理器 2 核以上。2026-12 在 x86 的測試 VM 上，這個設定跑得完整門課的範例，包括第 12–14 週的 Gazebo 和 Nav2；教室電腦的速度等第一堂課確認。
 5. **3D 加速**：映像預設是**關閉**，不要自己打開（教室電腦沒有獨立顯卡）。第一堂課會在教室確認一次。
    如果某個程式的視窗是黑的（例如 RViz、Gazebo），在開那個程式的終端機執行 `export LIBGL_ALWAYS_SOFTWARE=1`，再開一次程式，改用軟體繪圖。這行只對**同一個終端機**有效；每次都需要的話，把它加到 `~/.bashrc` 最後一行。如果開機後整個畫面都是黑的，請老師協助。
@@ -25,9 +34,9 @@
 
 | 你的電腦 | 做法 |
 |---|---|
-| Windows（Intel／AMD） | 安裝 VMware Workstation Pro（17 或更新版，個人使用免費。新版改用年份命名，例如 25H2；下載需要 Broadcom 帳號），然後照 A 的步驟做 |
+| Windows（Intel／AMD） | 安裝 VMware Workstation Pro（17 或更新版，個人使用免費。新版改用年份命名，例如 25H2）。先註冊並登入 Broadcom 帳號，再打開[下載頁](https://support.broadcom.com/group/ecx/productdownloads?subfamily=VMware%20Workstation%20Pro&freeDownloads=true)，然後照 A 的步驟做 |
 | Mac（Apple Silicon，M 系列晶片） | 不能用 A 的映像（架構不同），請看下方「Mac（Apple Silicon）」 |
-| Mac（Intel） | 安裝 VMware Fusion，照 A 的步驟做 |
+| Mac（Intel） | 安裝 VMware Fusion 26H2，macOS 要 15（Sequoia）以上，下載頁見下方「Mac（Apple Silicon）」第 1 點。照 A 的步驟做（核對檔案用 `shasum -a 256 檔名`；開啟 VM 是選單的「File → Open…」）。這門課沒有在 Intel Mac 上測過。官方說下一個大版本起不再支援 Intel Mac，所以裝好 26H2 後不要升級到下一個大版本 |
 | 已經裝好 Ubuntu 24.04 | 照下方「自己安裝的人：取得程式碼」做（執行 `setup_jazzy.sh` 時**不要加 sudo**） |
 
 **硬碟要留 25 GB 以上**，Windows 和 Mac 都一樣：實測 VM 裝好後約佔 13 GB，下載的檔案另外 4～5 GB（Windows 是映像壓縮檔，Mac 是 Ubuntu 安裝檔），VM 用久了還會再變大。
@@ -36,7 +45,7 @@
 
 > 2026-12-22～23 用 **VMware Fusion 26H2** 從頭實測過（Mac mini M4 Pro、macOS 27.3、Ubuntu 24.04.5）。比較舊的 Mac 會慢一些。Mac 沒有現成的映像，請照下面的步驟自己安裝。
 
-1. **虛擬機軟體**：統一用 **VMware Fusion**（個人使用免費，操作和教室的 VMware 一樣；要登入 Broadcom 帳號才能下載，請選最新版，實測用的是 26H2；macOS 27 一定要用 26H2 以上，舊版在中文介面的 macOS 27 上安裝時會當掉）。macOS 要 15（Sequoia）以上，太舊請先更新。UTM、Parallels 等其他虛擬機軟體這門課沒有測過，請不要用。
+1. **虛擬機軟體**：統一用 **VMware Fusion**（個人使用免費，操作和教室的 VMware 一樣；要登入 Broadcom 帳號才能下載，請選最新版（Intel Mac 選 26H2），實測用的是 26H2；macOS 27 一定要用 26H2 以上，舊版在中文介面的 macOS 27 上安裝時會當掉）。macOS 要 15（Sequoia）以上，太舊請先更新。UTM、Parallels 等其他虛擬機軟體這門課沒有測過，請不要用。
    **Fusion 的下載頁在 Broadcom 網站上不好找**：先註冊並登入 Broadcom 帳號，再直接打開 <https://support.broadcom.com/group/ecx/productdownloads?subfamily=VMware%20Fusion&freeDownloads=true>。下載前要先同意條款。
 2. **作業系統映像**：一定要下載 **ARM64（arm64）** 版的 Ubuntu 24.04。ubuntu.com 下載頁預設給的是 x86（amd64）版，用不了。到官方目錄下載（約 4 GB）：
    <https://cdimage.ubuntu.com/releases/noble/release/>
@@ -50,7 +59,7 @@
    sudo reboot
    ```
    在那之前，可以用 VM 裡的 Firefox 打開這份檢查表來複製指令：<https://github.com/Waywrong/ros_course/blob/ros2/docs/environment-checklist.md>
-6. 照下方「自己安裝的人：取得程式碼」做（執行 `setup_jazzy.sh` 時**不要加 sudo**），再做下面 C 的檢查。
+6. 照下方「自己安裝的人：取得程式碼」做（執行 `setup_jazzy.sh` 時**不要加 sudo**），再照「每週上課前：更新程式碼」做一次，最後做 C 的檢查。
 7. **第 12–14 週的 Gazebo**：在 M4 Pro 上用 4 GB、2 核、不開 3D 加速，Gazebo 可以跑：第 12 週開 Gazebo 視窗約是真實時間的 0.9 倍速，第 14 週 Gazebo 視窗、Nav2、RViz 一起開約 0.6 倍速，CPU 滿載，可用記憶體剩約 1.3 GB。覺得慢的話，這幾週開課程的模擬時都可以加上 `gui:=false`，不開 Gazebo 視窗（第 14 週從約 0.6 倍變成約 0.8 倍）：第 12、13 週是 `ros2 launch w12_gazebo avoid.launch.py gui:=false`，第 14 週再多加 `avoid:=false`。TurtleBot3 官方的 `turtlebot3_world.launch.py` 沒有這個參數，加了沒有作用。第 14 週也可以改用不需要 Gazebo 的輕量模擬（`sim:=loopback`），上課時會說明。
 
 ### 自己安裝的人：取得程式碼
@@ -71,7 +80,7 @@ sudo sed -i 's/^Prompt=.*/Prompt=never/' /etc/update-manager/release-upgrades
 
 **跳出「internal error」視窗**：有些程式（例如第 14 週的 Nav2）按 Ctrl-C 關閉時自己會當掉，Ubuntu 就可能跳出這個視窗。不影響已經做完的操作，關掉就好。
 
-裝好之後**開一個新的終端機**，再做下面 C 的檢查。之後每週照「每週上課前：更新程式碼」做。
+裝好之後**開一個新的終端機**，照下面「每週上課前：更新程式碼」做一次（第一次建置課程程式碼），再做 C 的檢查。之後每週上課前也要更新一次程式碼。
 
 ## 每週上課前：更新程式碼
 
@@ -94,6 +103,7 @@ git fetch origin && git reset --hard origin/ros2
 ## C. 開機後的檢查（全部打勾才算完成；烏龜那兩項第 3 週上課時再做也可以）
 
 - [ ] 開一個終端機，執行 `ros2 --help` 有出現說明
+- [ ] 執行 `ros2 pkg prefix w04_pubsub` 有印出路徑（課程程式碼已經建置好）。出現 `Package not found` 的話，照上面「每週上課前：更新程式碼」做一次，再開一個新的終端機
 - [ ] `ros2 run turtlesim turtlesim_node` 有出現烏龜視窗
 - [ ] 另開一個終端機，執行 `ros2 run turtlesim turtle_teleop_key`，用方向鍵可以讓烏龜移動
 - [ ] 設定 `ROS_DOMAIN_ID`，用**老師發給你的號碼**（1–99，每人不同）：
@@ -115,12 +125,17 @@ The course uses **ROS 2 Jazzy** on **Ubuntu 24.04**, always inside a virtual mac
 
 ## A. Classroom PCs (Windows 11 + VMware Workstation)
 1. **Getting the VM image**: two ways, in parallel.
-   - **Download in advance (recommended)**: before the semester the instructor posts a Google Drive link. If you have a laptop, download it there; if you use a classroom PC, download it at home to your own USB stick and copy it to the drive in item 2 in class. Don't wait for class day: a whole class downloading at once is slow, and cloud drives cap downloads of popular files.
+   - **Download in advance (recommended)**: get [ros2vm-20261223b.zip](https://mega.nz/file/NZQBjBKR#yGqrmi0MKSQc6nppDUusRA_A4jaOkpSRNEwwBQaOHYk) (about 5 GB) from MEGA. **If you will use an Apple Silicon Mac (M-series) for the course, don't download it**: this image won't run there; go straight to B. If you have a laptop, download it there; if you use a classroom PC, download it at home to your own USB stick and copy it to the drive in item 2 in class. Don't wait for class day: a whole class downloading at once is slow, and free MEGA downloads have a transfer limit, so yours may pause partway and you have to wait before it continues.
    - **USB stick size**: the compressed image is about 5 GB, and about 13 GB once unpacked. Use at least 8 GB (enough for the compressed file); 16 GB is recommended.
    - **Format the USB stick as exFAT**: FAT32 can't hold files over 4 GB, so copying the VM image fails, and macOS can read NTFS but not write it. exFAT works for reading and writing on both Windows and Mac.
    - **Copy in class**: if you couldn't download it, copy it from the instructor's USB sticks in class.
-2. **Use a drive that isn't restored**: the classroom PCs have restore cards that wipe most drives on reboot. Always keep the VM on the drive the instructor names, which is not restored (explained in class). **Copy the compressed image to that drive first and extract it there**, then do item 3. Don't extract it on the USB stick (16 GB can't hold both the compressed file and the unpacked VM), and don't open the `.vmx` from inside the compressed file. On your own laptop, extract it to your own disk. Keep homework in git or on a USB stick.
-3. **Open the VM**: VMware → Open a Virtual Machine → the `.vmx`. On first boot VMware asks whether the VM was moved or copied: **choose "I Copied It"**, so each VM gets its own network address and the class doesn't collide.
+   - **Check the download first**: the file is `ros2vm-20261223b.zip`, 5,021,582,791 bytes. Run the line below in Windows PowerShell (`cd` to the file's folder first); the `Hash` it prints must match the SHA256 below (upper or lower case doesn't matter). If it differs, the download is incomplete: download it again.
+     ```powershell
+     Get-FileHash .\ros2vm-20261223b.zip
+     ```
+     SHA256: `754b1708bf9ea97719dc827984257e844885a3c27ae6bb5adcdb5839e93c0647`
+2. **Use a drive that isn't restored**: the classroom PCs have restore cards that wipe most drives on reboot. Always keep the VM on the drive the instructor names, which is not restored (explained in class). **Copy the compressed image to that drive first and extract it there**, then do item 3. Don't extract it on the USB stick (16 GB can't hold both the compressed file and the unpacked VM), and don't open the `.vmx` from inside the compressed file. On your own laptop, extract it to your own disk. You get a folder named `ros2vm`; "Extract All" in File Explorer may wrap it in another folder named after the compressed file. Keep homework in git or on a USB stick.
+3. **Open the VM**: in VMware choose "Open a Virtual Machine", then **`ros2vm.vmx`** in the `ros2vm` folder. Several files there have similar names, so open it from VMware instead of clicking a file in the folder. If VMware asks on first boot whether the VM was moved or copied (`This virtual machine might have been moved or copied.`), **choose "I Copied It"**, so each VM gets its own network address and the class doesn't collide. If a message about `side channel mitigations` appears, the VM works but runs a little slower; just close the message. If a `Removable Devices` hint appears, it only says that USB and other devices can be connected to this VM; click `OK`. If VMware says `Intel VT-x is disabled` or `AMD-V is disabled`, the computer's virtualization feature is off and has to be turned on in the BIOS (UEFI) settings. Where to find it depends on the brand; ask the instructor if you are not sure.
 4. **VM settings**: at least 4 GB RAM and 2 cores. In December 2026 this setup ran every example of the course on an x86 test VM, including Gazebo and Nav2 in weeks 12–14; the speed on the classroom PCs is checked in the first class.
 5. **3D acceleration**: the image has it **off**; don't turn it on (the classroom PCs have no discrete GPU). It is checked once in the first class. If a program's window is black (for example RViz or Gazebo), run `export LIBGL_ALWAYS_SOFTWARE=1` in the terminal you start it from, then start it again (software rendering). It only applies to **that terminal**; if you always need it, add it as the last line of `~/.bashrc`. If the whole screen is black after boot, ask the instructor.
 6. **Username and password**: announced in class.
@@ -130,16 +145,16 @@ The course uses **ROS 2 Jazzy** on **Ubuntu 24.04**, always inside a virtual mac
 
 | Laptop | What to do |
 |---|---|
-| Windows (Intel/AMD) | Install VMware Workstation Pro (17 or newer, free for personal use; newer versions are named by year, e.g. 25H2; the download needs a Broadcom account), then follow A |
+| Windows (Intel/AMD) | Install VMware Workstation Pro (17 or newer, free for personal use; newer versions are named by year, e.g. 25H2). Register and log in to a Broadcom account first, then open the [download page](https://support.broadcom.com/group/ecx/productdownloads?subfamily=VMware%20Workstation%20Pro&freeDownloads=true). Then follow A |
 | Mac (Apple Silicon) | The image in A won't run (different architecture); see "Mac (Apple Silicon)" below |
-| Mac (Intel) | Install VMware Fusion, then follow A |
+| Mac (Intel) | Install VMware Fusion 26H2 (macOS 15 Sequoia or later; the download page is in item 1 of "Mac (Apple Silicon)" below), then follow A (check the file with `shasum -a 256 <file>`; open the VM with "File → Open…" in the menu). This course hasn't been tested on an Intel Mac. VMware says Intel Macs are no longer supported from the next major release, so after installing 26H2, don't upgrade to the next major release |
 | Ubuntu 24.04 already installed | Follow "Installing it yourself: get the code" below (run `setup_jazzy.sh` **without sudo**) |
 
 **Keep at least 25 GB of disk free**, on Windows and Mac alike: in our tests the finished VM took about 13 GB, plus 4–5 GB for the download (the compressed image on Windows, the Ubuntu installer on a Mac), and the VM grows with use.
 
 ### Mac (Apple Silicon)
 > Tested from scratch on 2026-12-22 and 23 with **VMware Fusion 26H2** (Mac mini M4 Pro, macOS 27.3, Ubuntu 24.04.5). Older Macs will be slower. There is no ready-made image for Macs, so install it yourself with the steps below.
-1. **VM software**: everyone uses **VMware Fusion** (free for personal use, same workflow as the classroom VMware; the download needs a Broadcom account; pick the newest version, we tested 26H2; on macOS 27 you need 26H2 or later, because older versions crash during installation when the Mac's primary language isn't English). It needs macOS 15 (Sequoia) or later; update first if yours is older. Don't use UTM, Parallels or other VM software: they haven't been tested for this course. **Fusion's download page is hard to find on the Broadcom site**: register and log in to a Broadcom account first, then open <https://support.broadcom.com/group/ecx/productdownloads?subfamily=VMware%20Fusion&freeDownloads=true> directly. You have to agree to the terms before downloading.
+1. **VM software**: everyone uses **VMware Fusion** (free for personal use, same workflow as the classroom VMware; the download needs a Broadcom account; pick the newest version, or 26H2 on an Intel Mac; we tested 26H2; on macOS 27 you need 26H2 or later, because older versions crash during installation when the Mac's primary language isn't English). It needs macOS 15 (Sequoia) or later; update first if yours is older. Don't use UTM, Parallels or other VM software: they haven't been tested for this course. **Fusion's download page is hard to find on the Broadcom site**: register and log in to a Broadcom account first, then open <https://support.broadcom.com/group/ecx/productdownloads?subfamily=VMware%20Fusion&freeDownloads=true> directly. You have to agree to the terms before downloading.
 2. **OS image**: download the **ARM64 (arm64)** Ubuntu 24.04 image. The default download on ubuntu.com is x86 (amd64) and won't work. Get it from the official directory (about 4 GB): <https://cdimage.ubuntu.com/releases/noble/release/>. Pick the file ending in **`-desktop-arm64.iso`** with the highest version (for example `ubuntu-24.04.5-desktop-arm64.iso`), not the Raspberry Pi `.img.xz`. Check it against `SHA256SUMS` on the same page: run `shasum -a 256 <file>` in the Mac's Terminal (newer macOS also has `sha256sum <file>`) and compare with that file's line in `SHA256SUMS`.
 3. **VM settings**: at least 4 GB RAM, 2 cores and 30 GB disk. **Fusion's default disk is only 20 GB, which is not enough**: on the last page of the new-VM assistant, don't click "Finish" yet; click "**Customize Settings**" and set the hard disk to 30 GB and the memory to 4 GB (the default is 6 GB; you can keep that if your Mac has plenty). "Accelerate 3D Graphics" is off by default; leave it off. When you're done (click "Apply" on the hard disk page if there is one), close the settings window and start the VM to install Ubuntu.
 4. **If you installed the Server edition (no desktop)**: run `sudo apt-get -o DPkg::Lock::Timeout=600 install -y ubuntu-desktop-minimal` and reboot first, or the turtle window can't open.
@@ -149,7 +164,7 @@ The course uses **ROS 2 Jazzy** on **Ubuntu 24.04**, always inside a virtual mac
    sudo reboot
    ```
    Until then, open this checklist in the VM's Firefox and copy the commands from there: <https://github.com/Waywrong/ros_course/blob/ros2/docs/environment-checklist.md>
-6. Follow "Installing it yourself: get the code" below (run `setup_jazzy.sh` **without sudo**), then do the checks in C.
+6. Follow "Installing it yourself: get the code" below (run `setup_jazzy.sh` **without sudo**), then "Before each class: update the code" once, then the checks in C.
 7. **Gazebo in weeks 12–14**: on an M4 Pro with 4 GB, 2 cores and 3D acceleration off, Gazebo works: about 0.9x real time in week 12 with the Gazebo window, and about 0.6x in week 14 with the Gazebo window, Nav2 and RViz all open, with the CPU fully loaded and about 1.3 GB of memory left. If it feels slow, add `gui:=false` when you start the course's simulation in these weeks, so the Gazebo window doesn't open (in week 14 this goes from about 0.6x to about 0.8x): `ros2 launch w12_gazebo avoid.launch.py gui:=false` in weeks 12 and 13, plus `avoid:=false` in week 14. TurtleBot3's own `turtlebot3_world.launch.py` has no such option and ignores it. In week 14 you can also use the lightweight simulator that doesn't need Gazebo (`sim:=loopback`), explained in class.
 
 ### Installing it yourself: get the code
@@ -170,7 +185,7 @@ sudo sed -i 's/^Prompt=.*/Prompt=never/' /etc/update-manager/release-upgrades
 
 **An "internal error" window**: some programs (for example Nav2 in week 14) crash while closing after Ctrl-C, and Ubuntu may then show this window. It doesn't affect what you have already done; just close it.
 
-When it finishes, **open a new terminal** and do the checks in C. After that, follow "Before each class: update the code" every week.
+When it finishes, **open a new terminal**, follow "Before each class: update the code" below once (this builds the course code for the first time), then do the checks in C. After that, update the code before each class.
 
 ## Before each class: update the code
 
@@ -192,6 +207,7 @@ git fetch origin && git reset --hard origin/ros2
 
 ## C. Checks after booting (all must pass; the two turtle checks can wait until the week 3 class)
 - [ ] `ros2 --help` prints help
+- [ ] `ros2 pkg prefix w04_pubsub` prints a path (the course code is built). If it says `Package not found`, follow "Before each class: update the code" above once, then open a new terminal
 - [ ] `ros2 run turtlesim turtlesim_node` opens the turtle window
 - [ ] In a second terminal, `ros2 run turtlesim turtle_teleop_key` moves the turtle with the arrow keys
 - [ ] Set `ROS_DOMAIN_ID` to **the number the instructor gives you** (1–99, unique per student):
