@@ -387,7 +387,7 @@ window.TIMINGS = {
    "nomsg": 9.309,
    "trap": 12.231,
    "reg": 17.965,
-   "info": 20.651,
+   "info": 21.69,
    "zero": 24.976
   },
   "cues": [
@@ -404,7 +404,7 @@ window.TIMINGS = {
     "\u7528 ros2 action list \u67e5\uff0c\u4e5f\u770b\u5f97\u5230\u9019\u500b\u540d\u5b57\uff0c\u56e0\u70ba client \u4e5f\u767b\u8a18\u4e86\u5b83\u3002"
    ],
    [
-    20.651,
+    21.69,
     "\u8981\u770b ros2 action info\uff1aAction servers \u662f\u96f6\uff0c\u5c31\u662f\u5de5\u574a\u9084\u6c92\u958b\u3002"
    ]
   ]

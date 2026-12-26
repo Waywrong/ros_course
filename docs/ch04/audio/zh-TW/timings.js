@@ -68,7 +68,7 @@ window.TIMINGS = {
   "marks": {
    "timer": 9.871,
    "ring": 11.539,
-   "call": 16.899,
+   "call": 17.64,
    "new": 21.43,
    "fill": 23.215,
    "send": 26.904,

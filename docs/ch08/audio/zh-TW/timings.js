@@ -310,7 +310,7 @@ window.TIMINGS = {
   "marks": {
    "stream": 6.541,
    "once": 15.628,
-   "action": 23.339
+   "action": 24.12
   },
   "cues": [
    [
@@ -326,7 +326,7 @@ window.TIMINGS = {
     "\u5076\u723e\u505a\u4e00\u6b21\u3001\u8981\u7b49\u7d50\u679c\u7684\u4e8b\uff0c\u50cf\u591a\u653e\u4e00\u96bb\u70cf\u9f9c\u3001\u91cd\u8a2d\uff0c\u7528 service\u3002"
    ],
    [
-    23.339,
+    24.12,
     "\u8981\u505a\u5f88\u4e45\u3001\u9084\u60f3\u77e5\u9053\u9032\u5ea6\u7684\u5de5\u4f5c\uff0c\u7b2c\u5341\u7ae0\u7684 action \u518d\u8b1b\u3002"
    ]
   ]

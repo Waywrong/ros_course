@@ -90,7 +90,7 @@ window.TIMINGS = {
    "line": 8.41,
    "make": 17.963,
    "run": 26.584,
-   "lis": 30.876
+   "lis": 31.57
   },
   "cues": [
    [
@@ -114,7 +114,7 @@ window.TIMINGS = {
     "\u57f7\u884c\u5b83\uff0c\u5c31\u662f\u57f7\u884c talker \u7684 main\u3002"
    ],
    [
-    30.876,
+    31.57,
     "listener \u4e5f\u4e00\u6a23\uff0c\u6709\u81ea\u5df1\u7684\u4e00\u884c\u3002"
    ]
   ]

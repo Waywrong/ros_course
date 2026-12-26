@@ -227,7 +227,7 @@ window.TIMINGS = {
    "sign": 13.57,
    "flow": 22.71,
    "heard": 26.233,
-   "info": 28.851
+   "info": 29.88
   },
   "cues": [
    [
@@ -251,7 +251,7 @@ window.TIMINGS = {
     "cmd_listener \u958b\u59cb\u5370\u51fa heard\u3002"
    ],
    [
-    28.851,
+    29.88,
     "\u518d\u67e5\u4e00\u6b21\uff0cPublisher count \u8b8a\u6210\u4e00\u3002"
    ]
   ]

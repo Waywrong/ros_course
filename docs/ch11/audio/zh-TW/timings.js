@@ -354,7 +354,7 @@ window.TIMINGS = {
    "send": 13.811,
    "again": 16.961,
    "two": 19.312,
-   "check": 22.636,
+   "check": 23.42,
    "kill": 26.811
   },
   "cues": [
@@ -375,7 +375,7 @@ window.TIMINGS = {
     "\u4f60\u6539\u597d\u518d\u958b\u4e00\u6b21\uff0c\u5c31\u6709\u5169\u500b talker \u540c\u6642\u5728\u9001\u3002"
    ],
    [
-    22.636,
+    23.42,
     "\u7528 ros2 node list \u6aa2\u67e5\uff0c\u628a\u591a\u51fa\u4f86\u7684\u95dc\u6389\u3002"
    ]
   ]

@@ -24,3 +24,7 @@
   --bar-edge: #e8e1d2; --hover: #eee8db; --veil: #e6dfcf;
   --ui: "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif;
 }
+
+/* Captions and the feedback of a question card share their words out over the lines, so the last line is never one short
+   word ("am?"). A browser without text-wrap: balance shows them as before. */
+:root .caption, :root .card.quiz .fb { text-wrap: balance; }
