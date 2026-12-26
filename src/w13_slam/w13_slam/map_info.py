@@ -17,8 +17,8 @@ from nav_msgs.msg import OccupancyGrid
 class MapInfo(Node):
     def __init__(self):
         super().__init__('map_info')
-        # slam_toolbox 的 /map 是 transient local（和 /tf_static 一樣）：晚開的訂閱者也收得到最後一張地圖。
-        # 訂閱端也要設 TRANSIENT_LOCAL 才拿得到；用預設（VOLATILE）的話，bag 播完才開就一直等不到
+        # /map 是 transient local（和 /tf_static 一樣）：訂閱端也這樣設，晚開也能一接上就拿到最後一張地圖。
+        # 用預設（VOLATILE）要等下一次發布：slam_toolbox 每 5 秒一次；只發一次的（W14 的 map_server）就等不到
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
                          reliability=ReliabilityPolicy.RELIABLE)
         self.create_subscription(OccupancyGrid, '/map', self.on_map, qos)

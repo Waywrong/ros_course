@@ -29,7 +29,7 @@ GROUP = '239.255.0.1'        # DDS 規定的 multicast 位址
 LISTEN = 5.0                 # 聽幾秒。每 3 秒喊一次，5 秒一定聽得到一次（網路沒有掉封包的話）
 BASHRC = os.path.expanduser('~/.bashrc')
 SETTING = re.compile(r'''^(export\s+)?ROS_DOMAIN_ID=["']?\d*["']?\s*(#.*)?$''')   # 已經設好的行（縮排的不算：可能寫在 if 裡面）
-BLOCK_END = re.compile(r'^\s*(fi|else|elif|done|esac|\})(\s|;|$)')
+BLOCK_END = re.compile(r'^\s*(;;\s*)?(fi|else|elif|done|esac|\}|\))(?!\w)')
 PLACEHOLDER = re.compile(r'^\s*#\s*export ROS_DOMAIN_ID=<')                            # setup_jazzy.sh 留的提示
 
 
@@ -109,7 +109,7 @@ def new_text(old, number):
     odd = [x for x in lines if 'ROS_DOMAIN_ID=' in x and not SETTING.match(x) and not x.lstrip().startswith('#')]
     result = [line if SETTING.match(x) or PLACEHOLDER.match(x) else x for x in lines]   # 只換號碼，不刪行
     last = max((i for i, x in enumerate(result) if 'ROS_DOMAIN_ID=' in x and not x.lstrip().startswith('#')), default=-1)
-    # 最後一個設定不是新的，或後面還有 fi、}（可能寫在 if 或 function 裡面，不一定會執行）：在最後面再加一行
+    # 最後一個設定不是新的，或後面還有 fi、}、) 這類結尾（可能寫在 if、case 或 function 裡面，不一定會執行）：在最後面再加一行
     if last < 0 or result[last] != line or any(BLOCK_END.match(x) for x in result[last + 1:]):
         result.append(line)
     return '\n'.join(result) + '\n', odd

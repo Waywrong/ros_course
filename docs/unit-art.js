@@ -39,5 +39,13 @@
     // W09 launch: one list on a clipboard, and the three nodes on it come out together.
     reset(P('M236 66h112v78h-112Z') + P('M274 60h36v12h-36Z', 'a') + [88, 106, 124].map(y => P(`M250 ${y}h8`, 'a') + P(`M268 ${y}h64`)).join('') +
       [['talker', 74], ['listener', 102], ['my_node04', 130]].map(([n, y]) => P(`M356 ${y === 102 ? 102 : 104}L${440} ${y}M431 ${y - 5}L440 ${y}L431 ${y + 5}`, 'a') + P(`M448 ${y - 12}h136v24h-136Z`) + Tx(516, y + 6, n, 17, '', 'middle')).join('')),
+    // W10 TF2: two frames, each with its x and y, joined by a rope that carries a tag.
+    reset(P('M268 140V84M262 92L268 82L274 92') + P('M268 140H324M316 134L326 140L316 146') + Tx(256, 92, 'y', 18, 'a', 'middle') + Tx(334, 146, 'x', 18, 'a') +
+      P('M288 124Q396 168 486 112', 'a') + P('M500 104L460 66M468 67L459 65L461 74') + P('M500 104L540 66M531 66L541 65L539 74') + Tx(450, 62, 'y', 18, 'a', 'middle') + Tx(552, 66, 'x', 18, 'a') +
+      Tx(268, 166, 'map', 18, '', 'middle') + Tx(508, 130, 'base_link', 18, '', 'middle') + P('M352 84h72v28h-72Z') + Tx(388, 104, '3, 1', 18, '', 'middle')),
+    // W13 SLAM: squared paper with a wall already inked, and the car's beam reaching the next cell of it.
+    reset([0, 1, 2, 3, 4, 5].map(i => P(`M250 ${52 + i * 20}H570`, 'a faint')).join('') + [...Array(17).keys()].map(i => P(`M${250 + i * 20} 52V152`, 'a faint')).join('') +
+      [[250, 112], [250, 92], [270, 72], [290, 52], [310, 52], [330, 52], [350, 52], [370, 52], [390, 52], [410, 52], [430, 52]].map(([x, y]) => `<rect class="t" style="--k:${k++}" x="${x}" y="${y}" width="20" height="20" fill="currentColor" stroke="none"/>`).join('') +
+      P('M404 114h40v26h-40Z') + C(434, 127, 6) + P('M442 122L484 82', 'a') + P('M470 72h20v20h-20Z')),
   ];
 })();

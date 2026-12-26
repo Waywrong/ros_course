@@ -54,7 +54,7 @@ cd ~/ros2_ws && colcon build --symlink-install
 
 ## 動畫講義
 
-**https://waywrong.github.io/ros_course/** ：用動畫說明每週的觀念，有小測驗和練習。目前有 W04～W10 的十章：「訊息怎麼從 talker 到 listener」、「從 colcon build 到 ros2 run」（W04），「一般程式怎麼變成 node」、「兩台電腦怎麼找到彼此」（W05），「service：一問一答」（W06），「parameter：每個 node 自己的設定」（W07），「action：會回報進度、可以取消的工作」（W08），「launch：一次開好幾個 node」、「rosbag：把訊息錄下來再播」（W09），「TF2：同一個點，換個角度看」（W10）。旁白是中文；按 C（手機上按播放列的 CC 鈕）依序切換「關 → 中文 → 英文」字幕，選英文時題目也是英文。用手機看請把手機轉成橫向：iPhone 的 Safari 不支援全螢幕。網頁的原始檔在這個分支的 `docs/`。
+**https://waywrong.github.io/ros_course/** ：用動畫說明每週的觀念，有小測驗和練習。目前有 W04～W10 和 W13 的十一章：「訊息怎麼從 talker 到 listener」、「從 colcon build 到 ros2 run」（W04），「一般程式怎麼變成 node」、「兩台電腦怎麼找到彼此」（W05），「service：一問一答」（W06），「parameter：每個 node 自己的設定」（W07），「action：會回報進度、可以取消的工作」（W08），「launch：一次開好幾個 node」、「rosbag：把訊息錄下來再播」（W09），「TF2：同一個點，換個角度看」（W10），「SLAM：一邊走，一邊畫地圖」（W13）。旁白是中文；按 C（手機上按播放列的 CC 鈕）依序切換「關 → 中文 → 英文」字幕，選英文時題目也是英文。用手機看請把手機轉成橫向：iPhone 的 Safari 不支援全螢幕。網頁的原始檔在這個分支的 `docs/`。
 
 ## 授權
 
@@ -97,7 +97,7 @@ The table above lists each folder, its week and class date, what it covers and i
 
 ## Animated lessons
 
-**https://waywrong.github.io/ros_course/**: each week's ideas as short animations, with quick checks and practice. So far, ten chapters for W04–W10: how a message gets from talker to listener, and from colcon build to ros2 run (W04); how a plain program becomes a node, and how two computers find each other (W05); service: ask and answer (W06); parameter: each node's own settings (W07); action: jobs that report progress and can be cancelled (W08); launch: start several nodes at once, and rosbag: record messages and play them back (W09); and TF2: one point, seen from different places (W10). The narration is in Chinese; press C (on a phone, the CC button in the player bar) to cycle the captions off → Chinese → English; with English, the questions are in English too. On a phone, turn it sideways: Safari on iPhone has no full screen. The site's files are in `docs/` on this branch.
+**https://waywrong.github.io/ros_course/**: each week's ideas as short animations, with quick checks and practice. So far, eleven chapters for W04–W10 and W13: how a message gets from talker to listener, and from colcon build to ros2 run (W04); how a plain program becomes a node, and how two computers find each other (W05); service: ask and answer (W06); parameter: each node's own settings (W07); action: jobs that report progress and can be cancelled (W08); launch: start several nodes at once, and rosbag: record messages and play them back (W09); TF2: one point, seen from different places (W10); and SLAM: drive along and draw the map (W13). The narration is in Chinese; press C (on a phone, the CC button in the player bar) to cycle the captions off → Chinese → English; with English, the questions are in English too. On a phone, turn it sideways: Safari on iPhone has no full screen. The site's files are in `docs/` on this branch.
 
 ## License
 
