@@ -1,0 +1,628 @@
+<!doctype html>
+<html lang="zh-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nav2：點一下，自己走過去</title>
+<link rel="stylesheet" href="../lib/engine.css">
+<link rel="expect" href="#bar" blocking="render"><!-- hold the first frame until the player exists, so the page transition can run -->
+</head>
+<body>
+<script src="../lib/engine.js"></script>
+<script src="../lib/rooms.js"></script>
+<script src="../lib/robots.js"></script>
+<script src="../lib/screens.js"></script>
+<script src="captured.js"></script>
+<script src="audio/zh-TW/timings.js"></script>
+<script src="captions.en.js"></script>
+<script>
+'use strict';
+/* Chapter 15, tier 2: Nav2. The car, the hall and the squared-paper map of chapter 14; inside the car a team of four small robots:
+   amcl (where am I), planner_server (a way), controller_server (drives), bt_navigator (takes the goal, gives the word). Who is spoken of lights up.
+   Everything about the hall is data (captured.js, from tools/ros2/ch15/data.py): the map, the particles, plans, trails, costmaps, laser
+   points and speeds. Nobody drew a path or a costmap. A view V turns metres of the map into stage pixels (x to the right, as in chapter 14; the
+   course's RViz has +x up, and so has the RViz window of `run`; `guess` says it in words). The car is drawn CARZ times as wide as the real one on the whole map, and at its true size in the close views.
+   Two cars: the dark one stands where Gazebo has it: the truth; the pale one where
+   it believes it is. A run's clock u(t) (seconds since the goal) is laid between marks (pw), and the 快轉 / 放慢 badges are worked out from it;
+   the car, its plan, costmap, laser turn and speed of one moment all come from the same second. */
+const CHAPTER = { number: 15, title: 'Nav2：點一下，自己走過去', minutes: 7, language: 'zh-TW', languages: ['en'], lead: false };   /* every opening is timed by hand */
+
+/* ---------- the real terminal output and recordings (captured.js) ---------- */
+const C = CAPTURED, SKIP = '⋮', MONO = ROOMS.mono;
+const shortTs = l => l.replace(/\[\d+\.\d+\]/, '[…]');
+const nf = (v, d = 2) => String(+(+v).toFixed(d)), deg = a => Math.round(a * 180 / Math.PI), deg1 = a => (a * 180 / Math.PI).toFixed(1);
+
+/* one mark of the voice that comes too early: the word heard starts later (tools/common/early_marks.py). [as in timings.js, as heard].
+   It counts only while timings.js still holds the first number, so another import or voice is left as it is. */
+{
+  const HEARD = { box: { add: [4.586, 5.07] }, q2: { map: [8.008, 7.72] } };
+  for (const [b, m] of Object.entries(HEARD)) for (const [k, [was, is]] of Object.entries(m)) { const t = TIMINGS[b]; if (Math.abs(t.marks[k] - was) > .002) continue; t.marks[k] = is; t.cues.forEach(c => { if (Math.abs(c[0] - was) < .15) c[0] = is - .1; }); }
+}
+
+/* ---------- colours ---------- */
+const CL = { wall: '#f3ebdd', wallLo: '#ece1cf', bad: '#e0503f', good: '#3f8a4d', grey: '#b3ada3', greyDk: '#8d877d', week: '#a87820', slate: '#4a5f78' };
+const BLUE = '#2f5fb3', HIT = '#e0342a', PLAN = '#1f8a3b', BOXC = '#a9713a', BOXDK = '#6f4519';
+/* the team: one colour each, the whole chapter through */
+const TEAM = {
+  amcl: { zh: '認路', name: 'amcl', body: '#9a68c4', dark: '#6b3d94', light: '#d8bdea' },
+  plan: { zh: '找路', name: 'planner_server', body: '#58a765', dark: '#2c7440', light: '#b9dfc0' },
+  ctrl: { zh: '開車', name: 'controller_server', body: '#cf5b4a', dark: '#94352a', light: '#f0b9b0' },
+  boss: { zh: '指揮', name: 'bt_navigator', body: '#d5a32c', dark: '#8f6a10', light: '#f3dd9f' },
+};
+Object.entries(TEAM).forEach(([k, v]) => { ROBOT[k] = { body: v.body, dark: v.dark, light: v.light, name: v.zh }; });
+const Q_CARD = { x: 870, y: 24, w: 700, cls: 'side', maxH: 840 };
+
+/* ---------- small helpers (as in ch04-ch13) ---------- */
+const clamp01 = q => Math.max(0, Math.min(1, q));
+const ease2 = q => q < .5 ? 2 * q * q : 1 - 2 * (1 - q) * (1 - q);
+const popIn = (e, t, d = .45) => { put(e, { o: 0, s: .6 }); tw(e, { o: 1, s: 1 }, t, d, back); return e; };
+const fadeIn = (e, t, d = .4) => { put(e, { o: 0 }); tw(e, { o: 1 }, t, d); return e; };
+function pill(p, main, sub, { x, y, bg, ink = '#fff', size = 28, point = 0, side = 'down', px = 0, line, font = UI } = {}) {
+  const g = G(p, { x, y, o: 0 });
+  ctx2d.font = `700 ${size}px ${font}`; const w1 = ctx2d.measureText(main).width;
+  ctx2d.font = `500 ${size * .82}px ${font}`; const w2 = sub ? ctx2d.measureText(' ' + sub).width : 0;
+  const w = w1 + w2 + size * 1.1, h = size * 1.55, k = side === 'up' ? -1 : 1, attrs = { fill: bg, stroke: line || 'none', 'stroke-width': 3 };
+  const sx = side === 'right' ? -1 : 1;
+  if (point) path(g, side === 'left' || side === 'right' ? `M${sx * (-w / 2 + 4)} ${px - 12}L${sx * (-w / 2 - point)} ${px}L${sx * (-w / 2 + 4)} ${px + 12}Z`
+    : `M${px - 13} ${k * (h / 2 - 2)}L${px} ${k * (h / 2 + point)}L${px + 13} ${k * (h / 2 - 2)}Z`, attrs);
+  mk('rect', { x: -w / 2, y: -h / 2, width: w, height: h, rx: h / 2, ...attrs }, g);
+  if (point && line) path(g, side === 'left' || side === 'right' ? `M${sx * (-w / 2 + 5.5)} ${px - 10}V${px + 10}` : `M${px - 11} ${k * (h / 2 - 1.5)}H${px + 11}`, { stroke: bg, 'stroke-width': 4 });
+  const t = put(mk('text', { 'font-size': size, 'font-weight': 700, 'font-family': font, fill: ink }, g), { x: -w / 2 + size * .55, y: size * .36 });
+  t.textContent = main; t.style.whiteSpace = 'pre';
+  if (sub) { const ts = mk('tspan', { 'font-size': size * .82, 'font-weight': 500 }, t); ts.textContent = ' ' + sub; }
+  return Object.assign(g, { w, h });
+}
+const note = (p, words, x, y, color = ROOMS.ink, o = {}) => pill(p, words, null, { x, y, bg: '#fffdf8', ink: ROOMS.ink, line: color, size: 26, ...o });
+function stepTag(p, k, words, { x, y, color = ROOMS.ink, size = 32, side = 'right', o = 0 }) {
+  const g = G(p, { x, y, o }), r = size * .95;
+  const pl = pill(g, words, null, { x: 0, y: 0, bg: '#fffdf8', ink: ROOMS.ink, line: color, size });
+  put(pl, { o: 1, x: (side === 'left' ? -1 : 1) * (pl.w / 2 + r * .7) });
+  mk('circle', { r, fill: color, stroke: '#fffdf8', 'stroke-width': 4 }, g);
+  T(g, String(k), { y: size * .36, size: size * 1.05, weight: 800, fill: '#fff', anchor: 'middle' });
+  return Object.assign(g, { pill: pl });
+}
+const tokenBox = (p, x, y, w, size, stroke) => { const top = y - .78 * size - 4, bot = y + .24 * size + 6; return put(mk('rect', { x: x - 4, y: top, width: w + 8, height: bot - top, rx: 6, fill: 'none', stroke, 'stroke-width': 3 }, p), { o: 0 }); };
+// a box around `str` in a terminal's screen row `row` that shows `line` (o 0)
+function termBox(tp, row, line, str, { stroke = SCREENS.str, nth = 0 } = {}) {
+  let k = -1; for (let i = 0; i <= nth; i++) k = line.indexOf(str, k + 1);
+  return tokenBox(tp, tp.x + 14 + screensWidth(line.slice(0, k), tp.size), tp.y + 34 + 10 + (row + .7) * tp.lineH, screensWidth(str, tp.size), tp.size, stroke);
+}
+const dim = (list, t0, o = .35, d = .4) => list.forEach(e => e && tw(e, { o }, t0, d));
+const term = (p, lines, at, { rows = 4, size = 22, title, o = 0, y } = {}) => termPanel(p, lines, { ...at, ...(y != null ? { y } : {}), rows, size, title, titleSize: 22, o });
+const gone = (e, t, d = .3) => tw(e, { o: 0 }, t, d);
+const note2 = (p, words, x, y, color, o = {}) => { const e = note(p, words, 0, y, color, o); put(e, { x: x + e.w / 2 }); return e; };   // placed by its left edge
+const plain = p => mk('rect', { x: -400, y: -100, width: 2400, height: 1100, fill: CL.wall }, p);
+const arrowTo = (p, [ax, ay], [bx, by], color, { w = 6, dash, o = 0 } = {}) => {
+  const a = Math.atan2(by - ay, bx - ax), h = 8 + w * 1.6, g = G(p, { o });
+  path(g, `M${ax} ${ay}L${bx} ${by}`, { stroke: color, 'stroke-width': w, ...(dash ? { 'stroke-dasharray': dash } : {}) });
+  path(g, `M${bx - h * Math.cos(a - .5)} ${by - h * Math.sin(a - .5)}L${bx} ${by}L${bx - h * Math.cos(a + .5)} ${by - h * Math.sin(a + .5)}`, { stroke: color, 'stroke-width': w }); return g;
+};
+const cross = (p, x, y, r = 16, o = 0) => { const g = G(p, { x, y, o }); mk('circle', { r, fill: CL.bad, stroke: '#fffdf8', 'stroke-width': 4 }, g); path(g, `M${-r * .4} ${-r * .4}L${r * .4} ${r * .4}M${r * .4} ${-r * .4}L${-r * .4} ${r * .4}`, { stroke: '#fff', 'stroke-width': 4.5 }); return g; };
+const tickMark = (p, x, y, r = 16, o = 0) => { const g = G(p, { x, y, o }); mk('circle', { r, fill: CL.good, stroke: '#fffdf8', 'stroke-width': 4 }, g); path(g, `M${-r * .45} 0L${-r * .1} ${r * .38}L${r * .48} ${-r * .34}`, { stroke: '#fff', 'stroke-width': 4.5 }); return g; };
+const last = (...ts) => Math.max(...ts);                                                             /* the latest of these times: a mark, and the end of what must come first */
+/* 放慢 / 快轉 with its rate to one decimal; none where the picture runs at real speed */
+function rateBadge(p, spans) { spans.forEach(([t0, t1, rate]) => { if (Math.abs(rate - 1) < .08) return; const slow = rate < 1, k = slow ? 1 / rate : rate, b = pill(p, slow ? '放慢' : '快轉', `${+k.toFixed(1)} 倍`, { x: 0, y: 852, bg: '#3d3833', ink: '#fff', size: 24 }); put(b, { x: 1584 - b.w / 2 }); tw(b, { o: .92 }, t0, .3); if (t1 != null) tw(b, { o: 0 }, t1, .3); }); }
+function ctrlC(p, t, x, y, s = 1) {
+  const g = G(p, { x, y, s });
+  [['Ctrl', -52, 92], ['C', 48, 60]].forEach(([w, kx, kw], k) => { const e = G(g, { x: kx }); mk('rect', { x: -kw / 2, y: -24, width: kw, height: 56, rx: 10, fill: '#c9c0ae' }, e); const cap = G(e); mk('rect', { x: -kw / 2, y: -30, width: kw, height: 56, rx: 10, fill: '#fffdf8', stroke: ROOMS.ink, 'stroke-width': 4 }, cap); T(cap, w, { y: 8, size: 28, weight: 700, fill: ROOMS.ink, anchor: 'middle' }); tw(cap, { y: 7 }, t + k * .08, .08); tw(cap, { y: 0 }, t + .35, .1); });
+  return popIn2(g, t - .35, s, .3);
+}
+const popIn2 = (e, t, s, d = .45) => { put(e, { o: 0, s: s * .6 }); tw(e, { o: 1, s }, t, d, back); return e; };
+function runTerm(tp, lines, plan, D, { until = Infinity } = {}) {
+  const cur = put(mk('rect', { x: 0, y: -tp.size * .82, width: tp.size * .56, height: tp.size * 1.06, fill: '#ece6da' }, tp), { o: 0 });
+  clockRun(t => {
+    let q = null; for (const s of plan) if (t >= s[0]) q = s;
+    if (!q) { tp.show(0); return put(cur, { o: 0, x: tp.x, y: tp.y }); }
+    const [t0, n, k0, k1, cps = 40] = q, ty = k1 != null, k = ty ? Math.min(k1, k0 + Math.max(0, Math.floor((t - t0) * cps))) : 0; tp.show(n, k);
+    const all = n + (k ? 1 : 0), used = Math.min(all, tp.rows), end = ty || used >= tp.rows, str = !all ? '' : ty ? lines[n].slice(0, k) : end ? lines[all - 1] : '', w = str ? screensWidth(str, tp.size) : 0, busy = ty && k > k0 && k < k1;
+    put(cur, { x: Math.round(tp.x + 14 + (str ? w + 3 : 0)), y: Math.round(tp.y + 44 + ((end ? Math.max(1, used) - 1 : used) + .7) * tp.lineH), o: t < until && (busy || t % 1 < .55) && w < tp.w - 26 - tp.size * .56 ? .85 : 0 });
+  }, D, { tail: true });
+  return tp;
+}
+const typeLen = (k0, k1, cps = 40) => (k1 - k0) / cps + .05;
+/* one command typed from t: [plan step, when it is complete] */
+const typing = (t, n, line, cps = 40) => [[t, n, 2, line.length, cps], t + typeLen(2, line.length, cps)];
+function feed(tp, lines, keys, D, ink = () => null) {
+  let was = -1;
+  clockRun(t => {
+    let n = 0; for (const [t0, k] of keys) if (t >= t0) n = k; if (n === was) return; was = n; tp.show(n); const first = Math.max(0, n - tp.rows);
+    for (let r = 0; r < tp.rows; r++) { const i = first + r, c = i < n ? ink(lines[i], i) : null, b = tp.bar(r); put(b, { o: c ? 1 : 0 }); if (c) { b.setAttribute('fill', c); b.setAttribute('fill-opacity', .42); } }
+  }, D, { tail: true });
+  return tp;
+}
+/* ---------- motion: every helper takes the moment it starts and returns the moment it is over, so the next step can wait for it ---------- */
+const lerp = (a, b, q) => [a[0] + (b[0] - a[0]) * q, a[1] + (b[1] - a[1]) * q], r1 = v => Math.round(v * 10) / 10;
+const setD = (e, d) => { if (e.getAttribute('d') !== d) e.setAttribute('d', d); };
+const pops = (e, t, d = .4) => { popIn(e, t, d); return t + d; };
+/* a line (beam, dotted) that runs from a to b */
+const grow = (g, a, b, t, d = .4) => { put(g, { o: 0 }); tw(g, { o: 1 }, t, .02); prog(q => { const c = lerp(a, b, q).map(r1); g.querySelectorAll('path').forEach(e => setD(e, `M${a[0]} ${a[1]}L${c[0]} ${c[1]}`)); }, t, d, soft); return t + d; };
+const headD = ([x, y], n, h) => `M${r1(x - h * Math.cos(n - .5))} ${r1(y - h * Math.sin(n - .5))}L${r1(x)} ${r1(y)}L${r1(x - h * Math.cos(n + .5))} ${r1(y - h * Math.sin(n + .5))}`;
+/* an arrow that is drawn from a to b */
+function arrowGrow(p, a, b, color, t, { w = 6, d = .35 } = {}) {
+  const g = arrowTo(p, a, b, color, { w }), n = Math.atan2(b[1] - a[1], b[0] - a[0]), [s, e] = g.querySelectorAll('path'); tw(g, { o: 1 }, t, .02);
+  prog(q => { const c = lerp(a, b, Math.max(.06, q)); setD(s, `M${a[0]} ${a[1]}L${r1(c[0])} ${r1(c[1])}`); setD(e, headD(c, n, 8 + w * 1.6)); }, t, d, soft); g.end = t + d; return g;
+}
+/* a tag let go on its rope: it swings and comes to rest */
+const hang = (e, t) => { put(e, { o: 0, r: -16 }); tw(e, { o: 1 }, t, .12); tw(e, { r: 9 }, t, .22, soft); tw(e, { r: -4 }, t + .22, .2, soft); tw(e, { r: 0 }, t + .42, .2, soft); return t + .45; };
+const shake = (e, t, dx = 7) => { const x = st(e).x || 0; [dx, -dx, dx * .6, 0].forEach((v, i) => tw(e, { x: x + v }, t + i * .07, .07)); return t + .28; };
+const thump = (e, t, k = 1.12) => { tw(e, { s: k }, t, .12, out); tw(e, { s: 1 }, t + .12, .25); return t + .37; };
+/* a word or a number that leaves one place and goes to another */
+function flyWord(p, str, a, b, t, { color, d = .5, size = 28, font = MONO } = {}) { const e = pill(p, str, null, { x: a[0], y: a[1], bg: color, size, font }); tw(e, { o: 1 }, t, .06); tw(e, { x: b[0], y: b[1] }, t + .04, d, soft); tw(e, { o: 0 }, t + d, .1); return t + d; }
+/* a point of light along a way: at(q) is where it is, q from 0 to 1 */
+function lightRun(p, at, t, d, { color = '#ffb300', r = 13, back = false } = {}) { const g = G(p, { o: 0 }), a = at(0); mk('circle', { r: r * 1.8, fill: color, 'fill-opacity': .28 }, g); mk('circle', { r, fill: color, stroke: '#fffdf6', 'stroke-width': 4 }, g); put(g, { x: a[0], y: a[1] }); tw(g, { o: 1 }, t, .06); prog(q => { const [x, y] = at(back ? (q < .7 ? q / .7 : 1 - .16 * Math.sin((q - .7) / .3 * Math.PI)) : q); put(g, { x: r1(x), y: r1(y) }); }, t, d, soft); tw(g, { o: 0 }, t + d + .15, .2); g.end = t + d; return g; }
+const along = (...pts) => { const L = pts.slice(1).map((q, i) => Math.hypot(q[0] - pts[i][0], q[1] - pts[i][1])), sum = L.reduce((a, b) => a + b, 0); return q => { let s = q * sum, i = 0; while (i < L.length - 1 && s > L[i]) s -= L[i++]; return lerp(pts[i], pts[i + 1], L[i] ? Math.min(1, s / L[i]) : 1); }; };
+/* the lines of a terminal by the clock; lit(line, i, t) is the colour behind a line, or null */
+function feedLit(tp, lines, keys, D, lit) { let was = ''; clockRun(t => { let n = 0; for (const [t0, k] of keys) if (t >= t0) n = k; const first = Math.max(0, n - tp.rows), c = [...Array(tp.rows)].map((_, r) => first + r < n ? lit(lines[first + r], first + r, t) : null), id = n + c.join(); if (id === was) return; was = id; tp.show(n); c.forEach((v, r) => { const b = tp.bar(r); put(b, { o: v ? 1 : 0 }); b.setAttribute('fill', v || SCREENS.str); b.setAttribute('fill-opacity', .42); }); }, D, { tail: true }); return tp; }      /* a hidden bar goes back to its own colour, so a seek and a play-through leave the same */
+/* a voice that takes its time: f(t, k) again and again between a and b (what is spoken of lights up once more), never close to b */
+const fill = (a, b, every, f) => { for (let t = a + every, k = 0; t < b - .6; t += every, k++) f(t, k); };
+/* a moment inside a stretch of speech: q of the way from mark a to mark b (or to the end), for words that have no mark of their own */
+const part = (a, b, q) => a + (b - a) * q;
+/* thump for something drawn at scale s */
+const thumpAt = (e, t, s, k = 1.15) => { tw(e, { s: s * k }, t, .12, out); tw(e, { s }, t + .12, .25); };
+const throb = (e, t, w) => { tw(e, { 'a_stroke-width': w * 2.4 }, t, .15); tw(e, { 'a_stroke-width': w }, t + .2, .25); };
+const once = v => Math.max(0, Math.min(1, v));
+/* open eyes that blink, each creature at its own times */
+const lidAt = (t, k = 0) => { const q = (t + .7 + k * 1.3) % 3.1; return q < .16 ? Math.max(.12, Math.abs(q / .08 - 1)) : 1; };
+
+const term22 = (p, lines, at, o = {}) => { const tp = term(p, lines, at, { rows: lines.length, size: 23, o: 1, ...o }); if (tp.size < 21.9) throw new Error(`ch15: terminal type ${tp.size}: ${lines[0]}`); return tp; };
+/* chosen lines of a capture by their index, in its order, with ⋮ wherever lines with text are left out between them (and at the end, when tail) */
+const lines_ = (n, ks, tail = false) => { const L = C[n].map(shortTs), out = [], text = (a, b) => L.slice(a, b).some(l => l.trim()); ks.forEach((k, i) => { if (i && text(ks[i - 1] + 1, k)) out.push(SKIP); out.push(L[k]); }); if (tail && text(ks.at(-1) + 1, L.length)) out.push(SKIP); return out; };
+const idx_ = (n, s, from = 0) => { const i = C[n].findIndex((l, k) => k >= from && l.includes(s)); if (i < 0) throw new Error(`ch15: ${n} has no ${s}`); return i; };
+/* a code panel whose title (the file) can be read: 22 px, where the shared one has 19 */
+const codeP = (p, src, o) => { const cp = codePanel(p, src, { ...o, title: '' }); T(cp, o.title, { x: o.x + 18, y: o.y + 27, size: 22, weight: 700, fill: o.tint, font: MONO }); if (cp.size < 21.9) throw new Error('ch15: code size ' + cp.size); return cp; };
+/* a captured line folded so that it fits n columns; the rest of it is indented by two (trace_lines.py joins them again) */
+const fold = (l, n) => { const out = []; let r = l; while (r.length > n) { let k = r.lastIndexOf(' ', n); if (k < 12) k = n; out.push(r.slice(0, k)); r = '  ' + r.slice(k + 1); } out.push(r); return out; };
+/* the course's car from above, every measure from my_robot.urdf (metres): body, two wheels, the lidar on its head with a face */
+const URDF = (() => {
+  const S = SOURCE.urdf, after = (name, re) => { let i = S.findIndex(l => l.includes(`name="${name}"`)); while (!re.test(S[i])) i++; return S[i].match(re)[1].split(' ').map(Number); };
+  return { body: after('base_link', /box size="([^"]+)"/), wheel: after('left_wheel_joint', /origin xyz="([^"]+)"/), wr: after('left_wheel_link', /radius="([^"]+)"/)[0], ww: after('left_wheel_link', /length="([^"]+)"/)[0], lidar: after('lidar_joint', /origin xyz="([^"]+)"/), lr: after('lidar_link', /radius="([^"]+)"/)[0] };
+})();
+function car(p, { x, y, u, r = 0, o = 1 }) {          /* u: px to the metre of the car itself */
+  const g = G(p, { x, y, r: -deg(r), o }), [L, B] = URDF.body.map(v => v * u), [wx, wy] = URDF.wheel.map(v => v * u), sw = Math.max(2.5, u * .006);
+  [-1, 1].forEach(s => { mk('rect', { x: wx - URDF.wr * u, y: s * wy - URDF.ww * u / 2, width: 2 * URDF.wr * u, height: URDF.ww * u, rx: u * .008, fill: '#2b2f36' }, g); });
+  mk('rect', { x: -L / 2, y: -B / 2, width: L, height: B, rx: u * .035, fill: '#3f73c9', stroke: '#27498a', 'stroke-width': sw }, g);
+  mk('rect', { x: -L * .42, y: -B * .36, width: L * .42, height: B * .72, rx: u * .02, fill: '#6f9be0' }, g);
+  [-1, 1].forEach(s => mk('rect', { x: L / 2 - u * .016, y: s * B * .33 - u * .014, width: u * .012, height: u * .028, rx: u * .005, fill: '#ffe79a' }, g));
+  const h = G(g, { x: URDF.lidar[0] * u, y: 0 }), R = URDF.lr * u; g.head = h;
+  mk('circle', { r: R, fill: '#ee9433', stroke: '#a65a10', 'stroke-width': sw }, h);
+  const eyes = [-1, 1].flatMap(s => [mk('ellipse', { cx: R * .38, cy: s * R * .4, rx: R * .27, ry: R * .27, fill: '#fff' }, h), mk('ellipse', { cx: R * .47, cy: s * R * .4, rx: R * .13, ry: R * .13, fill: '#2a2a2a' }, h)]);
+  /* eyes shut (it only counts its steps) and open (the lidar looks): lids over the eyes */
+  const lids = g.lids = G(h, { o: 0 }); [-1, 1].forEach(s => { mk('ellipse', { cx: R * .38, cy: s * R * .4, rx: R * .33, ry: R * .33, fill: '#ee9433' }, lids); path(lids, `M${R * .3} ${s * R * .4 - R * .25}Q${R * .62} ${s * R * .4} ${R * .3} ${s * R * .4 + R * .25}`, { stroke: '#7a4208', 'stroke-width': Math.max(2.5, R * .1) }); });
+  g.shut = (t, on = true) => { tw(lids, { o: on ? 1 : 0 }, t, .2); return g; };
+  g.turn = (a, t, d) => { tw(g, { r: -deg(a) }, t, d, soft); return t + d; };
+  /* it blinks (its lids close along the way it looks); look(t): the lidar's own turn, degrees */
+  g.live = (D, look = null, k = 0) => { let was = ''; clockRun(t => { const l = Math.round(lidAt(t, k) * 20) / 20, a = look ? Math.round(look(t) * 2) / 2 : null, id = l + ' ' + a; if (id === was) return; was = id; eyes.forEach((e, i) => e.setAttribute('rx', R * (i % 2 ? .13 : .27) * l)); if (a !== null) put(h, { r: a }); }, D, { tail: true }); return g; };
+  return g;
+}
+/* a length: a strip with a stop at each end and its number on a pill */
+function span(p, a, b, color, words, { size = 30, w = 9, at = .5, dx = 0, dy = 0, o = 1 } = {}) {
+  const g = G(p, { o }), n = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, nx = -(b[1] - a[1]) / n * 14, ny = (b[0] - a[0]) / n * 14;
+  const tick = q => `M${r1(q[0] - nx)} ${r1(q[1] - ny)}L${r1(q[0] + nx)} ${r1(q[1] + ny)}`, e1 = path(g, `M${a[0]} ${a[1]}L${b[0]} ${b[1]}`, { stroke: color, 'stroke-width': w, 'stroke-linecap': 'butt' }), e2 = path(g, tick(a) + tick(b), { stroke: color, 'stroke-width': 5 });
+  /* measured out from a to b, then its number */
+  g.run = (t, d = .5) => { put(g, { o: 0 }); tw(g, { o: 1 }, t, .04); prog(q => { const c = lerp(a, b, q).map(r1); setD(e1, `M${a[0]} ${a[1]}L${c[0]} ${c[1]}`); setD(e2, tick(a) + tick(c)); }, t, d, soft); if (g.label) popIn(g.label, t + d - .05, .3); return t + d + .2; };
+  if (words) { const l = pill(g, words, null, { x: a[0] + (b[0] - a[0]) * at + dx, y: a[1] + (b[1] - a[1]) * at + dy, bg: color, size, font: MONO }); put(l, { o: 1 }); g.label = l; }
+  return g;
+}
+const dotted = (p, a, b, color = CL.greyDk, o = 1) => { const g = G(p, { o }); path(g, `M${a[0]} ${a[1]}L${b[0]} ${b[1]}`, { stroke: color, 'stroke-width': 3, 'stroke-dasharray': '3 9' }); return g; };
+const on = e => put(e, { o: 1 });
+/* one row of a terminal: the row (0 = the first) whose text holds s */
+const rowOf = (lines, s, from = 0) => { const i = lines.findIndex((l, k) => k >= from && l.includes(s)); if (i < 0) throw new Error(`ch15: no row with ${s}`); return i; };
+const boxIn = (tp, lines, s, str = s, o = {}) => termBox(tp, rowOf(lines, s, o.from), lines[rowOf(lines, s, o.from)], str, o);
+const scaleNote = (p, words, x, y) => T(p, words, { x, y, size: 22, weight: 600, fill: ROOMS.dim });
+const bigQ = (p, x, y, size = 120, color = CL.bad) => { const g = G(p, { x, y, o: 0 }); mk('circle', { r: size * .62, fill: '#fffdf8', stroke: color, 'stroke-width': 6 }, g); T(g, '?', { y: size * .36, size, weight: 800, fill: color, anchor: 'middle' }); return g; };/* squared paper under a map: a line every quarter metre (five cells) */
+function paper(p, V, { b = BOUNDS, o = 1, fill = '#fffdf6', line = '#e3dac5' } = {}) {
+  const g = G(p, { o }), [x, y] = V.at(b.x, b.Y), w = (b.X - b.x) * V.k, h = (b.Y - b.y) * V.k; let d = '';
+  mk('rect', { x, y, width: w, height: h, rx: 8, fill, stroke: '#cbbd9f', 'stroke-width': 4 }, g);
+  if (line) { for (let i = 1; i * .25 < b.X - b.x; i++) d += `M${r1(x + i * .25 * V.k)} ${r1(y)}v${r1(h)}`; for (let i = 1; i * .25 < b.Y - b.y; i++) d += `M${r1(x)} ${r1(y + i * .25 * V.k)}h${r1(w)}`; path(g, d, { stroke: line, 'stroke-width': 2 }); }
+  return Object.assign(g, { box: [x, y, w, h] });
+}
+function mapPic(p, V, m, o = 1) { const [x, y] = V.at(m.ox, m.oy + m.h * M_CELL), e = mk('image', { href: m.src, x: r1(x), y: r1(y), width: r1(m.w * M_CELL * V.k), height: r1(m.h * M_CELL * V.k), preserveAspectRatio: 'none' }, p); e.style.imageRendering = 'pixelated'; return put(e, { o }); }
+/* maps one after another: at(t) says which one is up (-1: none) */
+function mapFilm(p, V, list, at, D) { const g = G(p), es = list.map(m => mapPic(g, V, m, 0)); es.forEach(e => { put(e, { o: 1 }); e.style.display = 'none'; }); let was = -1; g.now = -1; clockRun(t => { const i = Math.min(es.length - 1, at(t)); if (i === was) return; if (was >= 0) es[was].style.display = 'none'; if (i >= 0) es[i].style.display = ''; g.now = was = i; }, D, { tail: true }); return Object.assign(g, { es }); }
+const beamAt = i => i * Math.PI / 180, pol = (r, a) => [r1(r * Math.cos(a)), r1(-r * Math.sin(a))];
+const rowAt = (L, u) => { let i = 0, j = L.length - 1; while (i < j - 1) { const h = (i + j) >> 1; if (L[h][0] <= u) i = h; else j = h; } const a = L[i], b = L[j], q = clamp01((u - a[0]) / (b[0] - a[0])); return a.map((v, k) => v + (b[k] - v) * q); };
+const pw = (...pts) => t => { let i = 0; while (i < pts.length - 2 && t >= pts[i + 1][0]) i++; const [a, b] = [pts[i], pts[i + 1]]; return a[1] + (b[1] - a[1]) * clamp01((t - a[0]) / (b[0] - a[0])); };      /* bag seconds by the beat's clock */
+const whenOf = (pts, v) => { for (let i = 1; i < pts.length; i++) if (pts[i][1] >= v && pts[i][1] > pts[i - 1][1]) return pts[i - 1][0] + (pts[i][0] - pts[i - 1][0]) * clamp01((v - pts[i - 1][1]) / (pts[i][1] - pts[i - 1][1])); return Infinity; };
+const ratesOf = (...pts) => pts.slice(1).map((q, i) => [pts[i][0], q[0], (q[1] - pts[i][1]) / (q[0] - pts[i][0])]).filter(s => s[2] > 0);
+/* the 快轉 / 放慢 badges of a run's clock; one that runs to the beat's end stays (its fading would lengthen the beat) */
+const badges = (p, U, D) => { const tag = v => Math.abs(v - 1) < .08 ? '' : v < 1 ? -(1 / v).toFixed(1) : +v.toFixed(1), out = []; ratesOf(...U).forEach(([a, b, v]) => { const q = out.at(-1); if (q && q[1] === a && tag(q[2]) === tag(v)) q[1] = b; else out.push([a, b, v]); }); rateBadge(p, out.map(([a, b, v]) => [a, b > D - .3 ? null : b, v])); };      /* two stretches that would say the same share one badge */
+/* an angle: from the line to the right, a degrees to the left (less than 0: to the right) */
+const arcD = (r, a) => { const n = Math.max(2, Math.ceil(Math.abs(a) / 6)); return 'M' + Array.from({ length: n + 1 }, (_, i) => pol(r, a * i / n * Math.PI / 180).join(' ')).join('L'); };
+function dial(p, { x, y, r = 90, a, color, title, fmt = v => `${v} 度`, w = 12, size = 38, ty = 56 }) {
+  const g = G(p, { x, y }); path(g, `M0 0H${r + 24}`, { stroke: CL.grey, 'stroke-width': 4, 'stroke-dasharray': '7 7' }); const f = path(g, 'M0 0', { stroke: 'none', fill: color, 'fill-opacity': .16 }), e = path(g, arcD(r, a), { stroke: color, 'stroke-width': w }), n = path(g, 'M0 0', { stroke: color, 'stroke-width': 7, 'stroke-linecap': 'round' }); mk('circle', { r: 9, fill: color }, g);
+  const t = T(g, '', { x: 0, y: ty, size, weight: 800, fill: color, anchor: 'middle' }); if (title) T(g, title, { x: 0, y: -r - 26, size: 26, weight: 700, fill: ROOMS.ink, anchor: 'middle' });
+  let was = null; g.set = v => { const id = fmt(v); if (id === was) return g; was = id; const d = arcD(r, v); setD(e, d); setD(f, 'M0 0L' + d.slice(1) + 'Z'); setD(n, `M0 0L${pol(r, v * Math.PI / 180).join(' ')}`); t.textContent = id; return g; }; return g.set(a);
+}
+const setT = (e, s) => { if (e.textContent !== s) e.textContent = s; };
+const board = (p, x, y, w, h, line = '#e0d8c6', o = 1) => { const g = G(p, { o }); mk('rect', { x, y, width: w, height: h, rx: 18, fill: '#fffdf8', stroke: line, 'stroke-width': 4 }, g); return g; };
+const words = (p, s, x, y, o = {}) => T(p, s, { x, y, size: 30, weight: 700, fill: ROOMS.ink, anchor: 'middle', ...o });
+const bitsOf = h => [...h].map(c => parseInt(c, 16).toString(2).padStart(4, '0')).join('');
+/* ---------- the hall: views, the map, cars, plans, laser turns ---------- */
+const M_CELL = .05, BOUNDS = { x: -1, X: 4.7, y: -2.15, Y: 3.12 };                                       /* a little more than the map */
+const REAL_W = .2, CAR_W = (2 * URDF.wheel[1] + URDF.ww), TRUE = REAL_W / CAR_W, CARZ = 2 * TRUE;             /* the burger is 0.2 m wide (robot_radius 0.1); the drawn car's wheels are CAR_W apart */
+const ZOOMED = '車子放大 2 倍畫，位置照比例', AS_IS = '車子照比例畫';
+const view = (x0, y0, k, b = BOUNDS) => ({ x0, y0, k, b, at: (x, y) => [x0 + x * k, y0 - y * k] });
+const FA = view(164, 453, 140);                                                                              /* the whole map, on the left */
+const near = (x, X, y, Y, k, left = 24, top = 16) => view(left - x * k, top + Y * k, k, { x, X, y, Y });         /* a part of the map, closer */
+const FZ = near(-.95, 2.3, -.93, 2.08, 245), FM = near(-.95, 3.03, -1.2, 2.45, 200), FX = near(-.35, 3.15, -.85, 2.35, 228);
+const mm3 = r => [r[1] / 1000, r[2] / 1000, r[3] / 1000];
+const believed = (n, u) => mm3(rowAt(RUNS[n].pose, u)), truth = (n, u) => mm3(rowAt(RUNS[n].true, u)), START = [0, 0, 0];
+const lastAt = (L, u) => { let i = -1; for (let k = 0; k < L.length && (Array.isArray(L[k]) ? L[k][0] : L[k].t) <= u; k++) i = k; return i; };
+/* everything of a view is cut at its edge */
+let clips = 0;
+function hall(p, V, { o = 1, map = 1 } = {}) {
+  const g = G(p, { o }), pp = paper(g, V, { b: V.b }), id = `hallcam${++clips}`, cp = mk('clipPath', { id }, g), [x, y, w, h] = pp.box; mk('rect', { x, y, width: w, height: h, rx: 8 }, cp);
+  const cut = mk('g', { 'clip-path': `url(#${id})` }, g); g.map = mapPic(cut, V, MAP, map); g.costs = G(cut); g.low = G(cut); g.top = G(cut); g.box = pp.box; mk('rect', { x, y, width: w, height: h, rx: 8, fill: 'none', stroke: '#cbbd9f', 'stroke-width': 4 }, g); return g;
+}
+/* the car with its middle at L = [x, y, heading] */
+function carOn(p, V, L, { z = CARZ, o = 1, pale = false } = {}) {
+  const c = car(p, { x: 0, y: 0, u: V.k * z, o }); if (pale) { const w = mk('g', { opacity: .5 }); [...c.childNodes].forEach(e => w.appendChild(e)); c.appendChild(w); }
+  c.to = ([x, y, h]) => { const [sx, sy] = V.at(x, y); return put(c, { x: r1(sx), y: r1(sy), r: Math.round(-h * 1800 / Math.PI) / 10 }); }; c.z = z; return c.to(L);
+}
+/* the way behind it, up to second u */
+function trail(p, V, L, color, { w = 5, dash, o = 1, from = -1e9 } = {}) {
+  const e = path(p, 'M0 0', { stroke: color, 'stroke-width': w, ...(dash ? { 'stroke-dasharray': dash } : {}) }); put(e, { o }); const Q = L.filter(q => q[0] >= from), pts = Q.map(q => V.at(q[1] / 1000, q[2] / 1000).map(r1).join(' ')); let was = null;
+  e.to = u => { const id = Math.round(u * 10) / 10; if (id === was) return e; was = id; const i = lastAt(Q, id), c = rowAt(Q, id); setD(e, i < 1 ? 'M0 0' : 'M' + pts.slice(0, i + 1).join('L') + `L${V.at(c[1] / 1000, c[2] / 1000).map(r1).join(' ')}`); return e; }; return e;
+}
+/* a plan as Nav2 sent it: green on a pale edge */
+const planD = (V, P) => { let d = ''; for (let i = 0; i < P.length; i += 2) d += `${i ? 'L' : 'M'}${V.at(P[i] / 1000, P[i + 1] / 1000).map(r1).join(' ')}`; return d || 'M0 0'; };
+function planOn(p, V, { w = 8, o = 1 } = {}) { const g = G(p, { o }), a = path(g, 'M0 0', { stroke: '#fffdf6', 'stroke-width': w + 6 }), b = path(g, 'M0 0', { stroke: PLAN, 'stroke-width': w }); let was = null; g.to = L => { const id = L ? L[0] : null; if (id === was) return g; was = id; const d = L ? planD(V, L[1]) : 'M0 0'; setD(a, d); setD(b, d); return g; }; return g; }
+/* laser turns: [seconds, centimetres, which points lie on a wall from the believed place] */
+const unpack = s => { const b = atob(s), n = i => b.charCodeAt(2 * i) + 256 * b.charCodeAt(2 * i + 1), k = n(0); return Array.from({ length: b.length / 2 - 1 }, (_, i) => n(i + 1) ^ k); };   /* tools/ros2/ch15/data.py packed(): a key first */
+const LASER = -.032, scans = {};
+const scanOf = (n, i) => scans[n + i] || (scans[n + i] = (([t, s, a]) => ({ t, cm: unpack(s), on: bitsOf(a) }))(RUNS[n].scan[i]));
+const fitOf = s => Math.round(100 * [...s.on].filter(c => c === '1').length / s.cm.filter(v => v).length);
+const ptAt = (V, [x, y, h], cm, i) => V.at(x + LASER * Math.cos(h) + cm / 100 * Math.cos(h + beamAt(i)), y + LASER * Math.sin(h) + cm / 100 * Math.sin(h + beamAt(i))).map(r1).join(' ');
+const ptsD = (V, L, cm, use = () => true) => cm.map((v, i) => v && use(i) ? `M${ptAt(V, L, v, i)}h.1` : '').join('') || 'M0 0';
+/* the points of a turn drawn as seen from the place L: green on a wall of the map, red beside one */
+function laser(p, V, { w = 8, o = 1 } = {}) {
+  const g = G(p, { o }), un = path(g, 'M0 0', { stroke: '#fffdf6', 'stroke-width': w + 4, 'stroke-linecap': 'round' }), bad = path(g, 'M0 0', { stroke: HIT, 'stroke-width': w, 'stroke-linecap': 'round' }), good = path(g, 'M0 0', { stroke: CL.good, 'stroke-width': w, 'stroke-linecap': 'round' }); let was = '';
+  g.to = (n, i) => { const id = n + i; if (id === was) return g; was = id; const s = scanOf(n, i), L = believed(n, s.t), on = s.on; setD(un, ptsD(V, L, s.cm)); setD(bad, ptsD(V, L, s.cm, k => on[k] === '0')); setD(good, ptsD(V, L, s.cm, k => on[k] === '1')); return g; }; return Object.assign(g, { good, bad });
+}
+/* a line of points that swells a little and goes back */
+const swell = (e, t, w) => { tw(e, { 'a_stroke-width': w * 1.6 }, t, .15); tw(e, { 'a_stroke-width': w }, t + .2, .25); };
+/* small flags, seen from above: the foot is the place, the pennant points the way it faces */
+const flagsD = (V, P, r = 13, use = () => true) => { let d = ''; for (let i = 0; i < P.length; i += 3) { if (!use(i / 3)) continue; const [x, y] = V.at(P[i] / 1000, P[i + 1] / 1000), h = P[i + 2] / 1000, c = Math.cos(h), s = -Math.sin(h), q = (u, v) => `${r1(x + u * c - v * s)} ${r1(y + u * s + v * c)}`; d += `M${q(0, -r * .38)}L${q(r, 0)}L${q(0, r * .38)}Z`; } return d || 'M0 0'; };
+const flagsOn = (p, V, r = 13) => path(p, 'M0 0', { fill: TEAM.amcl.body, 'fill-opacity': .85, stroke: TEAM.amcl.dark, 'stroke-width': 1 });
+/* the goal: a red flag, its way at the end as an arrow on the floor */
+function goalFlag(p, V, x, y, { h = null, s = 1, label } = {}) { const [sx, sy] = V.at(x, y), g = G(p, { x: r1(sx), y: r1(sy), s }); if (h !== null) { const q = G(g, { r: -deg(h) }), a = .15 * V.k * CARZ, b = a * .68; mk('rect', { x: -a, y: -b, width: 2 * a, height: 2 * b, rx: 8, fill: 'none', stroke: CL.bad, 'stroke-width': 4, 'stroke-dasharray': '9 7' }, q); path(q, `M${a + 8} 0H${a + 34}M${a + 22} -11L${a + 36} 0L${a + 22} 11`, { stroke: CL.bad, 'stroke-width': 6 }); } path(g, 'M0 0V-62', { stroke: ROOMS.ink, 'stroke-width': 6 }); path(g, 'M0 -62L46 -47L0 -32Z', { fill: CL.bad, stroke: CL.bad, 'stroke-width': 3 }); mk('circle', { r: 8, fill: ROOMS.ink }, g); if (label) words(g, label, 16, 14, { size: 26, anchor: 'start' }); return g; }
+/* the box: 0.2 m wide, as it was put into Gazebo */
+const BOX = { x: 1.45, y: 1.05, w: .2 };
+function boxOn(p, V) { const [x, y] = V.at(BOX.x, BOX.y), w = BOX.w * V.k, g = G(p, { x: r1(x), y: r1(y) }); mk('rect', { x: -w / 2, y: -w / 2, width: w, height: w, rx: 3, fill: BOXC, stroke: BOXDK, 'stroke-width': 4 }, g); path(g, `M${-w / 2} 0H${w / 2}M${-w * .14} ${-w / 2}V${w / 2}M${w * .14} ${-w / 2}V${w / 2}`, { stroke: BOXDK, 'stroke-width': 2.5, 'stroke-opacity': .7 }); return g; }
+/* a ring that comes up round a place and goes again */
+function ringAt(p, [x, y], t, { r = 34, color = '#e6a700', w = 6, hold = .5 } = {}) { const e = G(p, { x: r1(x), y: r1(y), o: 0, s: .5 }); mk('circle', { r, fill: 'none', stroke: color, 'stroke-width': w }, e); tw(e, { o: 1, s: 1 }, t, .2, back); tw(e, { o: 0 }, t + .2 + hold, .25); return e; }
+/* a line of the map drawn from its first point to its last between t and t + d; pts in stage pixels */
+const drawD = (pts, q) => { const n = pts.length - 1, k = Math.max(0, Math.min(n, q * n)), i = Math.floor(k), f = k - i, a = pts.slice(0, i + 1).map(v => v.map(r1).join(' ')); if (i < n && f > 0) a.push(lerp(pts[i], pts[i + 1], f).map(r1).join(' ')); return a.length > 1 ? 'M' + a.join('L') : 'M0 0'; };
+const planPts = (V, L) => Array.from({ length: L[1].length / 2 }, (_, i) => V.at(L[1][2 * i] / 1000, L[1][2 * i + 1] / 1000));
+/* laser points that come up one direction after another, once round between t and t + d; `use` picks some */
+function sweepIn(e, V, L, cm, t, d, D, use = () => true) { const all = cm.map((v, i) => v && use(i) ? `M${ptAt(V, L, v, i)}h.1` : ''); let was = -1; clockRun(v => { const n = Math.round(72 * clamp01((v - t) / d)) * 5; if (n === was) return; was = n; setD(e, all.slice(0, n).join('') || 'M0 0'); }, D, { tail: true }); return t + d; }
+/* one beam going round from the laser to where the light stopped, T seconds a turn, from t0 to t1; at() gives [place, distances] of the moment */
+function beamRound(p, V, at, t0, t1, D, { T = 2.4, color = '#ff9a2e' } = {}) { const g = G(p, { o: 0 }), l = path(g, 'M0 0', { stroke: color, 'stroke-width': 4 }), q = mk('circle', { r: 8, cx: 0, cy: 0, fill: '#fff', stroke: color, 'stroke-width': 4 }, g); let was = ''; clockRun(t => { const on_ = t >= t0 && t < t1, f = on_ ? Math.floor((t - t0) / T * 120) : -1, id = String(f); if (id === was) return; was = id; put(g, { o: on_ ? 1 : 0 }); if (!on_) { setD(l, 'M0 0'); q.setAttribute('cx', 0); q.setAttribute('cy', 0); return; } const [L, cm] = at(t0 + f * T / 120), i = f * 3 % 360, e = ptAt(V, L, cm[i] || 350, i).split(' '); setD(l, `M${V0(V, L)}L${e.join(' ')}`); q.setAttribute('cx', e[0]); q.setAttribute('cy', e[1]); }, D, { tail: true }); return g; }
+const costFilm = (p, V, L, at, D) => mapFilm(p, V, L, at, D);
+
+/* ---------- the team ---------- */
+const ICON = {                                   /* on each one's chest */
+  amcl: g => { path(g, 'M-7 15V-15', { stroke: '#fff', 'stroke-width': 5 }); path(g, 'M-6 -15L14 -8L-6 -1Z', { fill: '#fff', stroke: '#fff', 'stroke-width': 2 }); },
+  plan: g => { path(g, 'M-14 13C-14 -4 12 8 12 -10', { stroke: '#fff', 'stroke-width': 5, 'stroke-dasharray': '7 6' }); mk('circle', { cx: 12, cy: -13, r: 5, fill: '#fff' }, g); },
+  ctrl: g => { mk('circle', { r: 14, fill: 'none', stroke: '#fff', 'stroke-width': 5 }, g); path(g, 'M-13 0H13M0 0V13', { stroke: '#fff', 'stroke-width': 4 }); },
+  boss: g => { path(g, 'M-15 -5L8 -14V14L-15 5Z', { fill: '#fff', stroke: '#fff', 'stroke-width': 2 }); path(g, 'M14 -8Q19 0 14 8', { stroke: '#fff', 'stroke-width': 4 }); },
+};
+function mate(p, k, { x, y, s = 1, o = 1, pose } = {}) {
+  const g = G(p, { x, y, o }), halo = put(mk('ellipse', { cx: 0, cy: -160 * s, rx: 128 * s, ry: 196 * s, fill: '#ffd34d', 'fill-opacity': .45 }, g), { o: 0 }), rb = robot(g, k, { x: 0, y: 0, s, pose }), ic = G(rb, { x: 0, y: -118 });
+  mk('circle', { r: 30, fill: TEAM[k].dark }, ic); ICON[k](ic); return Object.assign(g, { rb, halo, k, light(t, d = .3) { tw(halo, { o: 1 }, t, d); return g; } });
+}
+/* the four in a row under the right half; lit: whose job is being spoken of (its program's name shows) */
+const MX = { amcl: 938, plan: 1126, ctrl: 1314, boss: 1502 };
+function team(p, D, lit, { t = 0, y = 690, s = .4 } = {}) {
+  const g = G(p), m = {}; path(g, `M862 ${y + 4}H1580`, { stroke: '#d8cbb0', 'stroke-width': 6 });
+  Object.keys(TEAM).forEach((k, i) => { const e = m[k] = mate(g, k, { x: MX[k], y, s }), on_ = k === lit, tx = words(g, TEAM[k].zh, MX[k], y + 38, { size: 28, fill: on_ ? TEAM[k].dark : ROOMS.dim }); if (on_) { e.light(t + .1); const n = pill(g, TEAM[k].name, null, { x: MX[k], y: y + 68, bg: TEAM[k].dark, size: 24, font: MONO }); put(n, { x: Math.max(856 + n.w / 2, Math.min(1586 - n.w / 2, MX[k])) }); on(n); popIn(n, t + .2); m.name = n; e.rb.hop(t + .3, 14, .45); } else { put(e, { o: .5 }); } e.rb.live(D); });
+  return Object.assign(g, m);
+}
+/* a mouse pointer that goes to a place and clicks */
+function mouse(p, x, y, t) { const g = G(p, { x, y, o: 0 }), ring = put(mk('circle', { r: 26, fill: 'none', stroke: CL.bad, 'stroke-width': 6 }, g), { o: 0, s: .3 }); path(g, 'M0 0L0 34L9 27L15 42L22 39L16 25L27 24Z', { fill: '#fff', stroke: ROOMS.ink, 'stroke-width': 3.5, 'stroke-linejoin': 'round' }); tw(g, { o: 1 }, t, .15); g.go = (t0, x1, y1, d = .5) => { tw(g, { x: x1, y: y1 }, t0, d, soft); return t0 + d; }; g.click = t0 => { tw(ring, { o: 1, s: 1 }, t0, .12); tw(ring, { o: 0 }, t0 + .15, .2); tw(ring, { s: .3 }, t0 + .4, .01); return t0 + .2; }; return g; }
+/* RViz's two buttons, as in its tool bar */
+const TOOLS = ['2D Pose Estimate', '2D Goal Pose'];
+function toolbar(p, x, y, w, { size = 24, fit = false } = {}) {   /* fit: only as wide as the buttons; w is the most it may take */
+  const need = q => { ctx2d.font = `600 ${q}px ${UI}`; return 10 + TOOLS.reduce((a, s) => a + ctx2d.measureText(s).width + 68, 0); }; while (size > 22 && need(size) > w) size--; const g = G(p); mk('rect', { x, y, width: fit ? Math.min(w, need(size)) : w, height: 60, rx: 8, fill: '#e9e5de', stroke: '#a59d90', 'stroke-width': 3 }, g); let cx = x + 12; g.btn = TOOLS.map((s, i) => { const bw = ctx2d.measureText(s).width + 54, b = G(g), lit = put(mk('rect', { x: cx, y: y + 8, width: bw, height: 44, rx: 6, fill: '#ffe08a', stroke: '#c79a1e', 'stroke-width': 3 }, b), { o: 0 }); path(b, `M${cx + 14} ${y + 42}L${cx + 30} ${y + 20}M${cx + 30} ${y + 20}l-13 4M${cx + 30} ${y + 20}l-1 13`, { stroke: i ? '#c63fae' : '#2f8f45', 'stroke-width': 5 }); T(b, s, { x: cx + 42, y: y + 30 + size * .36, size, weight: 600, fill: ROOMS.ink }); const at = [cx + bw / 2, y + 36]; cx += bw + 14; return Object.assign(b, { lit, at_: at }); }); return g; }
+const speedOf = (n, u) => { const r = rowAt(RUNS[n].cmd, u); return [r[1] / 1000, r[2] / 1000]; };
+/* a panel with one big number */
+function big(p, x, y, w, title, color = ROOMS.ink, { h = 116, size = 46 } = {}) { const g = board(p, x, y, w, h); words(g, title, x + w / 2, y + 36, { size: 26, fill: ROOMS.dim }); g.v = words(g, '', x + w / 2, y + 90, { size, fill: color }); g.set = s => { setT(g.v, s); return g; }; return g; }
+/* lines of a goal_sender run, shown when they appeared: [when on the beat's clock, how many lines] */
+const sayKeys = (n, when, head = 1) => RUNS[n].say.map(([u, i]) => [when(u), i + 1]).filter(q => q[1] > head);
+const paperSlip = (p, rows, { x, y, w = 190, size = 28, head, color, o = 0, s = 1 }) => { const h = 22 + rows.length * size * 1.35 + (head ? 34 : 0), g = G(p, { x, y, o, s }); mk('rect', { x: -w / 2, y: -h / 2, width: w, height: h, rx: 6, fill: ROOMS.paper, stroke: color, 'stroke-width': 4 }, g); if (head) T(g, head, { x: 0, y: -h / 2 + 32, size: 26, weight: 800, fill: color, anchor: 'middle' }); rows.forEach((r, i) => T(g, r, { x: 0, y: -h / 2 + (head ? 38 : 8) + size * (1.3 * i + 1), size, weight: 700, fill: ROOMS.ink, anchor: 'middle', font: MONO })); return Object.assign(g, { w, h }); };
+/* the cancel bell of chapter 10 */
+function bell(p, D, { x, y, s = 1, o = 1 } = {}) {
+  const g = G(p, { x, y, s, o }), sw = mk('g', {}, g); mk('rect', { x: -26, y: -8, width: 52, height: 10, rx: 4, fill: '#3f362f' }, g); path(sw, 'M0 0V26', { stroke: '#3f362f', 'stroke-width': 6 }); mk('circle', { cx: 0, cy: 80, r: 9, fill: '#8a6414' }, sw); path(sw, 'M0 24C-26 24 -24 56 -36 74H36C24 56 26 24 0 24Z', { fill: '#dba932', stroke: '#8a6414', 'stroke-width': 3 }); path(sw, 'M-12 36Q-17 48 -20 62', { stroke: '#f3d588', 'stroke-width': 5 });
+  const marks = G(g, { o: 0 }); path(marks, 'M-46 34Q-58 52 -52 72M-62 26Q-78 52 -68 82M46 34Q58 52 52 72M62 26Q78 52 68 82', { stroke: '#dba932', 'stroke-width': 6 }); const spans = []; let was = null;
+  clockRun(t => { const q = spans.find(([a, b]) => t >= a && t < b), r = q ? Math.round(16 * Math.sin((t - q[0]) * 15) * 2) / 2 : 0; if (r !== was) { was = r; sw.setAttribute('transform', r ? `rotate(${r})` : ''); } }, D, { tail: true }); g.ring = (a, b) => { spans.push([a, b]); tw(marks, { o: 1 }, a, .12); tw(marks, { o: 0 }, b, .2); return g; }; return g;
+}
+
+/* ---------- moments of the runs, read from the recordings ---------- */
+const OFFSET = [.25, -.25, 20], CLICK_CM = Math.round(100 * Math.hypot(OFFSET[0], OFFSET[1]));                      /* where capture_ch15.sh clicks in the off run: metres, degrees */
+const saidAt = (n, s) => RUNS[n].say.find(q => C[n][q[1]].includes(s))[0], V0 = (V, [x, y, h]) => V.at(x + LASER * Math.cos(h), y + LASER * Math.sin(h)).map(r1).join(' ');
+/* the last moment after second u at which the car still goes fast, before it slows down for its goal */
+const lastFast = (n, u) => RUNS[n].cmd.filter(q => q[0] > u && q[0] < (RUNS[n].event.next ?? 1e9) && q[1] >= 280).at(-1)[0];
+const DRIVE = (() => { const L = RUNS.turn.cmd.filter(q => q[0] > 0), fast = L.filter(q => q[1] >= 290), slow = fast.at(-1)[0], stop = L.find(q => q[0] > slow && q[1] < 20)[0]; return { from: 0, slow, stop, end: saidAt('turn', 'arrived') }; })();
+const LOOK = (() => { const L = RUNS.look.scan; return { badI: 0, goodI: 1, bad: L[0][0], good: L[1][0] }; })();
+const BOXCOST = BOXAT.cost, AFTERBOX = RUNS.box.plan[BOXAT.plan][0], FIRSTSEE = BOXAT.scan, PASSED = RUNS.box.pose.find(q => q[0] > AFTERBOX && q[1] > 1900)[0];
+/* the gap beside the box: from its corner to the nearest pillar */
+const ROOM = (() => { const P = PILLARS[1], k = [BOX.x + BOX.w / 2, BOX.y + BOX.w / 2], d = Math.hypot(P[0] - k[0], P[1] - k[1]); return { from: k, to: k.map((v, i) => P[i] - (P[i] - v) / d * LINE.r), cm: Math.round((d - LINE.r) * 100) }; })();
+{
+  const f = i => fitOf(scanOf('look', i)), e = truth('far', saidAt('far', 'arrived')), at0 = believed('off', 0);
+  const ok = f(LOOK.badI) < 50 && f(LOOK.goodI) > 97 && Math.hypot(e[0] - LINE.to[0], e[1] - LINE.to[1]) > 1.2 && Math.abs(deg(at0[2]) - OFFSET[2]) <= 2 && LINE.off < LINE.r && RUNS.turn.cloud[ASK.cloud][1] > 1800 && Math.min(...RUNS.turn.cloud.map(q => q[1])) < 600 && DRIVE.slow < DRIVE.stop && DRIVE.stop < DRIVE.end;
+  if (!ok) throw new Error('ch15: the captures changed');
+}
+/* how far the believed place of the off run is from the true one at second s: centimetres, degrees */
+const gapOf = s => { const A = believed('off', s), B = truth('off', s); return [100 * Math.hypot(A[0] - B[0], A[1] - B[1]), Math.abs(((A[2] - B[2] + Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) - Math.PI) * 180 / Math.PI]; };
+
+const BEATS = [
+  ['open', '在地圖上點一下', (m, D) => {
+    const p = panel(0); plain(p); const F = hall(p, FA, { map: 0 }), c = carOn(F.top, FA, START), S0 = FA.at(0, 0), [gx, gy] = LINE.to, G0 = FA.at(gx, gy); tw(F.map, { o: 1 }, .25, .6); c.live(D); scaleNote(p, ZOOMED, 30, 776);
+    const tC = last(m('click', -.1), 1.4), w0 = words(p, '上一章畫好的地圖', 1217, 120, { size: 44 }); popIn(w0, .5); PILLARS.forEach((q, i) => { const t = .9 + i * (tC - 1.2) / 9; ringAt(F.top, FA.at(...q), t, { hold: .25 }); });
+    /* a click on the map: that is where it should go */
+    const M = mouse(p, 700, 640, tC), tA = M.go(tC + .15, G0[0], G0[1], .7), tK = M.click(last(tA, part(m('click'), m('want'), .62))), fl = goalFlag(F.top, FA, gx, gy, { label: '目標' }), n1 = stepTag(p, 1, '點一下', { x: 930, y: 220, color: CL.bad, size: 36 }), n2 = stepTag(p, 2, '自己走過去', { x: 930, y: 310, color: BLUE, size: 36 }); popIn(fl, tK); popIn(n1, tK + .1); tw(M, { o: 0 }, tK + .7, .3);
+    const tW = last(m('want', -.1), tK + .5), say = robotSay(p, '我自己走？', { x: S0[0] + 96, y: S0[1] + 120, to: [S0[0] + 8, S0[1] + 34], size: 32, o: 0 }), t2 = last(tW + .3, part(m('want'), m('line'), .37)); popIn(say, tW); popIn(n2, t2); fill(tW + .2, m('line'), .9, (t, i) => { thumpAt(c, t, 1, 1.12); thump(i % 2 ? n2 : say, t + .1, 1.05); });
+    /* straight there: the way touches the first pillar. The close-up has the pillar, the line and the car at their true sizes */
+    const tL = last(m('line', -.1), t2 + .8), L = path(F.low, 'M0 0', { stroke: CL.bad, 'stroke-width': 6, 'stroke-dasharray': '16 11' }); prog(q => setD(L, q > 0 ? `M${S0.map(r1).join(' ')}L${lerp(S0, G0, q).map(r1).join(' ')}` : 'M0 0'), tL, .7, soft); gone(say, tL, .2); const len = Math.hypot(gx, gy), ux = gx / len, uy = gy / len, [px, py] = PILLARS[3], foot = px * ux + py * uy, stop = foot - Math.sqrt((LINE.r + REAL_W / 2) ** 2 - LINE.off ** 2), H = Math.atan2(gy, gx);
+    const tM = tL + .75, tH = last(tM + .9, part(m('hit'), m('need'), .5)), gh = carOn(F.top, FA, START, { pale: true, o: 0 }), way = q => [ux * stop * q, uy * stop * q, H]; tw(gh, { o: 1 }, tM - .1, .2); prog(q => gh.to(way(q)), tM, tH - tM, soft);
+    const K = 456, V = near(.3, 1.72, .1, .95, K, 890, 376), z = hall(p, V, { map: .3 }); put(z, { o: 0 }); tw(z, { o: 1 }, tL + .2, .35); const [cx, cy] = V.at(px, py); mk('circle', { cx, cy, r: LINE.r * K, fill: '#5b5048', stroke: '#2e2a27', 'stroke-width': 5 }, z.low); const pn = words(z.top, '第一根柱子', cx + 128, cy + 104, { size: 28, o: 0 }); popIn(pn, last(tL + .6, m('hit', -.1))); const a = V.at(0, 0), b = V.at(gx, gy); path(z.low, `M${a.join(' ')}L${b.join(' ')}`, { stroke: CL.bad, 'stroke-width': 6, 'stroke-dasharray': '16 11' }); const c2 = carOn(z.top, V, START, { z: TRUE }); prog(q => c2.to(way(q)), tM, tH - tM, soft); c2.live(D);
+    const hx = V.at(ux * (stop + REAL_W / 2), uy * (stop + REAL_W / 2)), bang = cross(z.top, hx[0] + 14, hx[1] - 14, 26), wd = note(z.top, '擦到了', hx[0] - 40, hx[1] - 96, CL.bad, { size: 34 }); popIn(bang, tH); popIn(wd, tH + .1); const tN = last(m('need', -.1), tH + .8); fill(tH + .2, tN, .8, t => thump(bang, t, 1.25));
+    /* what it needs */
+    const nv = pill(p, 'Nav2', null, { x: 1330, y: 120, bg: CL.good, size: 60 }), ask = words(p, '自己走，靠', 1090, 140, { size: 40, o: 0 }), tV = last(tN + .5, part(m('need'), D, .64)); tw(w0, { o: 0 }, tN - .2, .2); popIn(ask, tN); tw(gh, { o: 0 }, tN, .3); popIn(nv, tV); fill(tV + .2, D, .9, t => thump(nv, t, 1.08)); S.open = { c, fl, n1, n2, L, gh, z, bang, wd, ask, nv };
+  }],
+
+  ['team', '四個人的小隊', (m, D) => {
+    const p = panel(0); plain(p); const K = ['amcl', 'plan', 'ctrl', 'boss'], X = [235, 612, 988, 1365], Y = 612, ts = ['loc', 'plan', 'ctrl', 'boss'].map((k, i) => last(m(k, -.15), 2.2 + i));
+    /* the car cut open: its control room */
+    const wheels = [330, 1270].map(x => { const w = G(p, { x, y: 742 }); mk('circle', { r: 50, fill: '#2b2f36' }, w); mk('circle', { r: 22, fill: '#9aa3ad' }, w); path(w, 'M-20 0H20M0 -20V20', { stroke: '#6b747f', 'stroke-width': 6 }); return w; }); mk('rect', { x: 24, y: 58, width: 1552, height: 676, rx: 60, fill: '#3f73c9', stroke: '#27498a', 'stroke-width': 6 }, p); mk('rect', { x: 50, y: 84, width: 1500, height: 624, rx: 40, fill: '#eaf0fa' }, p); mk('rect', { x: 50, y: 604, width: 1500, height: 104, fill: '#cbd9ef' }, p); path(p, 'M720 58V34Q720 14 760 14H840Q880 14 880 34V58Z', { fill: '#ee9433', stroke: '#a65a10', 'stroke-width': 4 });
+    const hd = pill(p, 'Nav2', '車子裡的小隊', { x: 800, y: 200, bg: CL.good, size: 60 }), h0 = pill(p, 'Nav2', null, { x: 800, y: 200, bg: CL.good, size: 60 }), th = last(.9, part(0, ts[0], .36)); popIn(h0, .3); fill(.4, th, .8, t => thump(h0, t, 1.06)); gone(h0, th - .05, .1); popIn(hd, th); fill(th + .1, ts[0] - .5, .8, t => thump(hd, t, 1.04)); gone(hd, ts[0] - .1, .2); const seats = X.map((x, i) => { const s = put(mk('rect', { x: -110, y: -290, width: 220, height: 290, rx: 60, fill: '#fffdf8', 'fill-opacity': .6, stroke: '#9fb3d6', 'stroke-width': 5, 'stroke-dasharray': '14 11' }, G(p, { x, y: Y })), {}), g = s.parentNode; T(g, String(i + 1), { y: -110, size: 90, weight: 800, fill: '#9fb3d6', anchor: 'middle' }); popIn(g, last(1, part(0, ts[0], .74)) + i * .22); gone(g, ts[i], .15); return g; }); fill(last(1.9, part(0, ts[0], .74) + .7), ts[0], .5, (t, i) => thump(seats[i % 4], t, 1.05));
+    const JOB = ['我在哪裡？', '走哪條路？', '多快？轉多少？', '大家，開始！'], B = [], g = K.map((k, i) => { const nx = i < 3 ? ts[i + 1] : D, t = ts[i], e = mate(p, k, { x: X[i], y: Y + 160, s: .84, o: 0 }), K0 = m(['loc', 'plan', 'ctrl', 'boss'][i]), K1 = i < 3 ? m(['plan', 'ctrl', 'boss'][i]) : D, tn = last(t + .25, part(K0, K1, [.23, .19, .32, .22][i])), tJ = last(tn + .5, part(K0, K1, [.5, .44, .54, .41][i])); fill(t + .7, tJ, .8, v => e.rb.hop(v, 10, .35)); tw(e, { o: 1 }, t, .15); tw(e, { y: Y }, t, .45, back); e.rb.hop(t + .5, 18, .5); e.rb.live(D); e.light(t + .1); if (i < 3) tw(e.halo, { o: 0 }, ts[i + 1], .3);
+      const pl = G(p, { x: X[i], y: 660, o: 0 }); mk('rect', { x: -172, y: -46, width: 344, height: 88, rx: 14, fill: '#fffdf8', stroke: TEAM[k].dark, 'stroke-width': 5 }, pl); T(pl, TEAM[k].zh, { x: 0, y: -8, size: 36, weight: 800, fill: TEAM[k].dark, anchor: 'middle' }); T(pl, TEAM[k].name, { x: 0, y: 26, size: 27, weight: 700, fill: ROOMS.ink, anchor: 'middle', font: MONO }); popIn(pl, tn);
+      /* the job of each, over its head, when it is said */
+      const b = board(p, X[i] - 172, 108, 344, 176, TEAM[k].dark, 0), [bx, by] = [X[i], 196]; tw(b, { o: 1 }, tJ, .25); words(b, JOB[i], bx, 266, { size: 30, fill: TEAM[k].dark }); B.push(b);
+      if (i === 0) { mk('image', { href: MAP.src, x: bx - 66, y: by - 78, width: 112, height: 103 }, b).style.imageRendering = 'pixelated'; const q = bigQ(b, bx - 40, by - 28, 40, TEAM[k].dark); on(q); fill(tJ, nx, .6, (v, n) => tw(q, { x: bx + [-34, 14, -8][n % 3], y: by + [-46, -30, 2][n % 3] }, v, .35, soft)); }
+      if (i === 1) { const at = v => [bx - 120 + 230 * v, by - 12 - 34 * Math.sin(v * 5.4 - .6) - 20 * v], ln = path(b, 'M0 0', { stroke: PLAN, 'stroke-width': 9, 'stroke-dasharray': '16 11' }), pts = Array.from({ length: 25 }, (_, j) => at(j / 24)); prog(v => setD(ln, drawD(pts, v)), tJ + .2, last(.7, (nx - tJ) * .6), soft); [[0, BLUE], [1, CL.bad]].forEach(([v, col]) => { const [x, y] = at(v); mk('circle', { cx: x, cy: y, r: 11, fill: col }, b); }); }
+      if (i === 2) { const w = G(b, { x: bx, y: by - 26 }); mk('circle', { r: 44, fill: 'none', stroke: ROOMS.ink, 'stroke-width': 11 }, w); path(w, 'M-40 0H40M0 0V40', { stroke: ROOMS.ink, 'stroke-width': 9 }); mk('circle', { r: 11, fill: ROOMS.ink }, w); fill(tJ - .3, D, .9, (v, n) => tw(w, { r: n % 2 ? -34 : 34 }, v, .6, soft)); }
+      if (i === 3) { const fl = G(b, { x: bx - 90, y: by - 150 }); path(fl, 'M0 0V-80', { stroke: ROOMS.ink, 'stroke-width': 7 }); path(fl, 'M0 -80L52 -62L0 -44Z', { fill: CL.bad, stroke: CL.bad, 'stroke-width': 3 }); tw(fl, { y: by + 16 }, tJ, .4, soft); const ar = arrowGrow(b, [bx - 20, by - 26], [bx + 90, by - 26], TEAM.boss.dark, last(tJ + .5, part(m('boss'), D, .68)), { w: 9 }); b.end = ar.end; }
+      return e; });
+    /* the goal has come: the word is given, and everybody moves, the wheels too */
+    const tB = last(B[3].end + .1, part(m('boss'), D, .8)); g.forEach((e, i) => { const t = tB + i * .12; tw(e.halo, { o: 1 }, t, .2); for (let v = t; v < D - .2; v += .7) e.rb.hop(v, 24, .45); }); wheels.forEach(w => tw(w, { r: 260 * Math.max(.5, D - tB - .5) }, tB + .5, Math.max(.5, D - tB - .5), lin)); S.team = { hd, seats, g, B, wheels };
+  }],
+
+  ['guess', '插小旗子', (m, D) => {
+    const p = panel(0); plain(p); const F = hall(p, FA), O = FA.at(0, 0), CL0 = RUNS.turn.cloud[ASK.cloud], tT = last(m('tool', -.1), 2.4), tm = team(p, D, 'amcl');
+    /* it could be anywhere */
+    const qs = [[1.45, 1.05], [.35, -.9], [2.6, -.1], [1.4, 2.2], [3.6, 1.6], [2.5, -1.3], [.3, .9]].map(([x, y], i) => { const [a, b] = FA.at(x, y), q = bigQ(F.top, a, b, 46, TEAM.amcl.dark); popIn(q, last(.6, part(0, m('tool'), .5)) + i * .2, .3); gone(q, tT + .1, .2); return q; }), say = robotSay(p, '我在哪裡？', { x: 1080, y: 440, to: [960, 545], size: 36, o: 0 }), n0 = note(p, '剛打開', 1217, 90, TEAM.amcl.dark, { size: 42 }), tq = last(.6, part(0, m('tool'), .5)), ts = last(1, part(0, m('tool'), .66)); popIn(n0, .3); fill(.4, tq, .8, (t, i) => { thump(n0, t, 1.05); if (t > tq * .72) tm.amcl.rb.hop(t + .1, 12, .4); }); gone(n0, tT - .05, .15); popIn(say, ts); fill(tq + .6, tT, .7, (t, i) => { if (t > ts + .3) thump(say, t, 1.05); thump(qs[i % 7], t + .1, 1.2); }); gone(say, tT, .2);
+    /* RViz: the button, then a click on the map and a drag the way it faces */
+    const lb = words(p, 'RViz', 912, 56, { size: 30 }), tb = toolbar(p, 966, 16, 588, { fit: true }); const tr = last(tT, part(m('tool'), m('flags'), .13)); [lb, tb].forEach(e => fadeIn(e, tr)); const M = mouse(p, 1300, 260, tr + .3), t1 = M.click(last(M.go(tr + .6, ...tb.btn[0].at_, .9), part(m('tool'), m('flags'), .41))); tw(tb.btn[0].lit, { o: 1 }, t1 - .1, .12); const t2 = M.go(t1 + .15, O[0], O[1], .8), t3 = M.click(last(t2, part(m('tool'), m('flags'), .69))); M.go(t3 + .1, O[0] + 92, O[1], .45); const ar = arrowGrow(F.top, O, [O[0] + 92, O[1]], '#2f8f45', t3 + .1, { w: 9, d: .45 }); tw(M, { o: 0 }, t3 + .8, .2); const nn = note(p, '大概在這裡，朝車頭的方向', 1217, 150, '#2f8f45', { size: 34 }); popIn(nn, t3 + .3);
+    const nr = G(p, { x: 1217, y: 236 }); [['課程的 RViz 轉了 90 度：', 0], ['起點在下面，車子朝上', 38]].forEach(([q, y]) => words(nr, q, 0, y, { size: 28, fill: ROOMS.dim })); fadeIn(nr, tr + .4); gone(nr, last(m('flags', -.1), t3 + .9) - .25, .15);
+    /* the flags: every eighth of the real particles, on the map and in a close-up */
+    const tF = last(m('flags', -.1), t3 + .9), tf = last(tF + .1, part(m('flags'), m('mean'), .36)), tM = last(m('mean', -.1), tF + 2), V = near(-.95, 1.05, -.62, .62, 340, 879, 118), Z = hall(p, V); fill(t3 + .8, tF, .8, t => thump(nn, t, 1.05)); put(Z, { o: 0 }); tw(Z, { o: 1 }, tF - .1, .2); gone(nn, tF - .25, .15); tw(ar, { o: 0 }, tf + .3, .3); const f1 = flagsOn(F.low), f2 = flagsOn(Z.low), N = CL0[2].length / 3, dF = last(1.2, part(m('flags'), m('mean'), .84) - tf); let was = -1; clockRun(t => { const n = Math.ceil(N * Math.floor(30 * clamp01((t - tf) / dF)) / 30); if (n === was) return; was = n; setD(f1, flagsD(FA, CL0[2], 13, i => i < n)); setD(f2, flagsD(V, CL0[2], 22, i => i < n)); }, D, { tail: true });
+    const [bx, by, bw] = Z.box, fr = path(F.top, `M${FA.at(-.95, .62).join(' ')}H${FA.at(1.05, 0)[0]}V${FA.at(0, -.62)[1]}H${FA.at(-.95, 0)[0]}Z`, { fill: 'none', stroke: TEAM.amcl.dark, 'stroke-width': 4, 'stroke-dasharray': '10 8' }); put(fr, { o: 0 }); tw(fr, { o: 1 }, tF, .2); fill(tF, tf + .3, .7, t => throb(fr, t, 4)); const cnt = pill(p, '約 2000 支', '圖上只畫 1/8', { x: bx + bw / 2, y: 78, bg: TEAM.amcl.dark, size: 34 }); [lb, tb].forEach(e => gone(e, tF - .25, .15)); popIn(cnt, last(tf + .3, part(m('flags'), m('mean'), .5))); fill(tf + dF - .4, tM, .7, t => thump(cnt, t, 1.05));
+    /* one flag after another says the same: maybe I am here */
+    const inner = Array.from({ length: N }, (_, i) => CL0[2].slice(3 * i, 3 * i + 3)).filter(([x, y]) => x > -400 && x < 500 && y > -400 && y < 170), pick = [ASK.good.at.map(v => v * 1000), ...[.15, .6, .85, .4].map(v => inner[Math.floor(v * inner.length)])], one = path(Z.top, 'M0 0', { fill: '#ffd34d', stroke: TEAM.amcl.dark, 'stroke-width': 5 }), s2 = robotSay(Z.top, '我可能在這裡', { x: 70, y: -92, to: [0, 0], size: 34, o: 0 }), dt = 1.15; let now = -2; popIn(one, tM); tw(s2, { o: 1 }, last(tM + .15, part(m('mean'), D, .47)), .15); clockRun(t => { const i = Math.max(0, Math.floor((t - tM) / dt)) % pick.length; if (i === now) return; now = i; const q = pick[i], [x, y] = V.at(q[0] / 1000, q[1] / 1000); setD(one, flagsD(V, q, 64)); put(s2, { x: r1(x + 8), y: r1(y - 22) }); }, D, { tail: true }); S.guess = { say, qs, tb, ar, nn, f1, f2, cnt, one, s2, tm };
+  }],
+
+  ['match', '不像的就拔掉', (m, D) => {
+    const p = panel(0); plain(p); const V = FZ, F = hall(p, V), tA = last(m('ask', -.1), 1.6), t1 = last(tA + .5, part(m('ask'), m('real'), .29)), t2 = last(t1 + .6, part(m('ask'), m('real'), .56)), tR = last(m('real', -.1), t2 + 1.1), tC = last(tR + .9, part(m('real'), m('out'), .7)), tO = last(m('out', -.1), tC + .4), tO2 = last(tO + .5, part(m('out'), m('walk'), .53)), tW = last(m('walk', -.1), tO2 + 1), tH = last(m('here', -.1), tW + 2), CLO = RUNS.turn.cloud, k0 = ASK.cloud, B = ASK.bad.at, tm = team(p, D, 'amcl'), U = [[0, 0], [tW, 0], [tH + .4, 6.2], [D + .6, 6.2 + .6 * (D + .2 - tH)]], u = pw(...U), sc = scanOf('turn', ASK.scan); badges(p, U, D);
+    /* which one is right? A light goes from flag to flag */
+    const P0 = CLO[k0][2], mid_ = Array.from({ length: P0.length / 3 }, (_, i) => i).filter(i => P0[3 * i] > -420 && P0[3 * i] < 900 && Math.abs(P0[3 * i + 1]) < 700), ask1 = col => path(F.top, 'M0 0', { fill: '#ffd34d', stroke: col, 'stroke-width': 5 }), hop = ask1(TEAM.amcl.dark), q0 = robotSay(F.top, '哪一支才對？', { x: 64, y: -84, to: [0, 0], size: 32, o: 0 }); let at_ = -1; tw(q0, { o: 1 }, .3, .2); clockRun(t => { const i = t < .3 || t >= t1 - .1 ? -2 : Math.floor((t - .3) / .7) % 6; if (i === at_) return; at_ = i; if (i < 0) { setD(hop, 'M0 0'); return put(q0, { x: 0, y: 0 }); } const k = mid_[Math.floor((.06 + .16 * i) * mid_.length)] * 3, [x, y] = V.at(P0[k] / 1000, P0[k + 1] / 1000); setD(hop, flagsD(V, P0.slice(k, k + 3), 48)); put(q0, { x: r1(x + 6), y: r1(y - 18) }); }, D, { tail: true }); gone(q0, tA - .15, .15);
+    /* it is asked: from here, what should the laser see? Blue: what the map says; then the real points, laid from the same flag */
+    const fl = flagsOn(F.low, V, 20), pull = flagsOn(F.low, V, 20), bits_ = PULLED[k0]; let was = ''; clockRun(t => { const i = t < tW ? k0 : Math.max(k0 + 1, lastAt(CLO, u(t))), id = String(i); if (id === was) return; was = id; setD(fl, i === k0 ? flagsD(V, CLO[k0][2], 20, j => bits_[j] === '0') : flagsD(V, CLO[i][2], 20)); setD(pull, flagsD(V, CLO[k0][2], 20, j => bits_[j] === '1')); }, D, { tail: true });
+    const bad = ask1(CL.bad), [bx, by] = V.at(B[0], B[1]); setD(bad, flagsD(V, B.map(v => v * 1000), 60)); popIn(bad, t1 - .1); const say = robotSay(F.top, '如果我在這裡？', { x: bx + 40, y: by + (B[1] > -.3 ? 100 : -100), to: [bx, by], size: 32, o: 0 }); popIn(say, t1 + .1); fill(t1 + .3, t2, .8, t => thump(say, t, 1.05)); gone(say, tR + .2, .2);
+    const ex = path(F.top, 'M0 0', { stroke: '#2f7de0', 'stroke-width': 9, 'stroke-linecap': 'round' }), re = path(F.top, 'M0 0', { stroke: HIT, 'stroke-width': 9, 'stroke-linecap': 'round' }), dE = last(.8, (tR - t2) * .75), dR = tC - tR - .1; sweepIn(ex, V, B, ASK.bad.cm, t2, dE, D); beamRound(F.top, V, () => [B, ASK.bad.cm], t2, t2 + dE, D, { T: dE, color: '#2f7de0' }); sweepIn(re, V, B, sc.cm, tR, dR, D); beamRound(F.top, V, () => [B, sc.cm], tR, tR + dR, D, { T: dR, color: HIT });
+    const l1 = stepTag(p, 1, '應該看到這些牆', { x: 910, y: 90, color: '#2f7de0', size: 36 }), l2 = stepTag(p, 2, '真的雷射，看到這些', { x: 910, y: 186, color: HIT, size: 36 }), l3 = stepTag(p, 3, '對不起來，拔掉', { x: 910, y: 282, color: TEAM.amcl.dark, size: 36 }); popIn(l1, t2); popIn(l2, tR); popIn(l3, tO); fill(tC - .3, tO2, .6, t => { swell(re, t, 9); swell(ex, t + .25, 9); });
+    /* pulled: first that one, then every flag with none of the next ones near it */
+    tw(bad, { y: -90 }, tO2 - .1, .35); [ex, re, bad].forEach(e => tw(e, { o: 0 }, tO2 + .05, .3)); tw(pull, { y: -60 }, tO2 + .35, .5, q => q * q); tw(pull, { o: 0 }, tO2 + .45, .4);
+    /* it drives a few steps: fewer flags, closer together */
+    const c = carOn(F.top, V, START, { z: TRUE * 1.35, o: 0 }), tr = trail(F.low, V, RUNS.turn.pose, BLUE, { from: 0 }); c.live(D); tw(c, { o: 1 }, tW - .2, .2); clockRun(t => { c.to(believed('turn', u(t))); tr.to(u(t)); }, D, { tail: true }); [l1, l2, l3].forEach(e => gone(e, tW - .1, .2)); const n = big(p, 1017, 346, 400, '還剩幾支旗子', TEAM.amcl.dark); put(n, { o: 0 }); tw(n, { o: 1 }, .3, .2); const cntAt = t => t < tW ? k0 : Math.max(k0 + 1, lastAt(CLO, u(t))); clockRun(t => { const i = cntAt(t); n.set(i === k0 ? '約 2000 支' : `${CLO[i][1]} 支`); }, D, { tail: true }); T(n, '圖上只畫 1/8', { x: 1217, y: 496, size: 24, weight: 600, fill: ROOMS.dim, anchor: 'middle' });
+    const nw = note(p, '走幾步，越來越集中', 1217, 190, TEAM.amcl.dark, { size: 38 }), tw_ = last(tW + .5, part(m('walk'), m('here'), .48)); popIn(nw, tw_); gone(nw, tH - .05, .15); const ring = G(F.top, { o: 0 }), rc = mk('circle', { r: 78, fill: 'none', stroke: '#e6a700', 'stroke-width': 8 }, ring); clockRun(t => { const [x, y] = V.at(...believed('turn', u(t))); put(ring, { x: r1(x), y: r1(y) }); }, D, { tail: true }); tw(ring, { o: 1 }, tH, .2); tw(rc, { s: 1 }, tH, .01); const nh = note(p, '最集中的地方，就是它的位置', 1217, 190, '#e6a700', { size: 38 }); popIn(nh, last(tH + .3, part(m('here'), D, .34))); fill(tH + .2, D, .9, t => thump(rc, t, 1.12)); scaleNote(p, '車子放大 1.35 倍畫，位置照比例', 30, 776); S.match = { tO, q0, bad, say, ex, re, l1, l2, l3, pull, n, c, u, ring, nh, cntAt, V };
+  }],
+
+  ['q1', '小測驗：點歪了', (m, D) => {
+    const p = panel(0); plain(p); const F = hall(p, FM), A = believed('off', 0), Tt = truth('off', 0), a = FM.at(...A), b = FM.at(...Tt), tQ = last(m('qz', -.1), .8); S.q1 = {}; scaleNote(p, AS_IS, 30, 776); const ans = S.q1.ans = G(F.low), Q = G(F.top);
+    const c = carOn(F.top, FM, Tt, { z: TRUE }), g = carOn(F.top, FM, A, { z: TRUE, pale: true, o: 0 }); c.live(D); const n1 = pill(Q, '真正的位置', null, { x: b[0] + 20, y: b[1] - 76, bg: BLUE, size: 26, point: 12 }); popIn(n1, .3); fill(.4, tQ, .7, t => thump(n1, t, 1.06)); const M = mouse(Q, 640, 620, tQ), t1 = M.click(last(M.go(tQ + .2, a[0], a[1], .8), part(m('qz'), m('off'), .69))); popIn(g, t1); const n2 = pill(Q, '點到這裡', null, { x: a[0] + 10, y: a[1] + 62, bg: '#7f93b8', size: 26 }); popIn(n2, t1 + .1); tw(M, { o: 0 }, t1 + .8, .2);
+    const tO = last(m('off', -.1), t1 + .5), sp = span(Q, b, a, CL.bad, `${CLICK_CM} 公分`, { at: .5, dx: -96, dy: 22, size: 28, w: 7 }), t2 = sp.run(tO, .5), rays_ = G(Q, { o: 0 }), L = 170, h = A[2], tD = last(t2, part(m('off'), m('go'), .6)); path(rays_, `M${a[0]} ${a[1]}h${L}`, { stroke: BLUE, 'stroke-width': 4, 'stroke-dasharray': '8 8' }); const tilt = path(rays_, 'M0 0', { stroke: CL.bad, 'stroke-width': 5 }); prog(q => setD(tilt, `M${a.map(r1).join(' ')}L${r1(a[0] + L * Math.cos(h * q))} ${r1(a[1] - L * Math.sin(h * q))}`), tD, .5, soft); tw(rays_, { o: 1 }, tD, .1); const na = pill(Q, `${OFFSET[2]} 度`, null, { x: a[0] + L + 66, y: a[1] - 30, bg: CL.bad, size: 28, font: MONO }); popIn(na, tD + .4); fill(t2 + .1, tD, .8, t => thump(sp.label, t, 1.08));
+    const tG = last(m('go', -.1), tD + .8), [gx, gy] = LINE.to, fg = goalFlag(F.top, FM, gx, gy, { label: '目標' }); fill(tD + .6, tG, .8, t => thump(na, t, 1.08)); popIn(fg, tG); const tq = last(tG + .4, part(m('go'), D, .7)), q = bigQ(Q, ...FM.at(1.45, .55), 90); popIn(q, tq); fill(tG + .2, tq, .8, t => { thump(fg, t, 1.15); thumpAt(g, t + .1, 1, 1.2); }); fill(tq + .3, D, .8, t => thump(q, t, 1.12)); Object.assign(S.q1, { hall: F.firstChild, q: Q, mark: q, g, c, sp, na, fg });
+    /* only when it is answered (at any moment): what was asked goes, and the two cars drive the recorded way and come together */
+    S.q1.show = () => { fx(Q, { o: 0 }, 0, .2); fx(g, { o: 1, s: 1 }, 0, .1); const r1_ = trail(ans, FM, RUNS.off.pose, '#9db3dd', { from: 0, w: 6 }), r2_ = trail(ans, FM, RUNS.off.true, BLUE, { from: 0, w: 5 }); fxp(v => { const s = v * RUNS.off.end; g.to(believed('off', s)); c.to(truth('off', s)); r1_.to(s); r2_.to(s); }, .3, 3, lin); };
+  }, { ask: done => quiz(Q_CARD, [Q1], done, bi('小測驗', 'Quick check')) }],
+
+  ['fixed', '走一走就修回來', (m, D) => {
+    const p = panel(0); plain(p); const F = hall(p, FM), E = RUNS.off.end, tP = last(m('pale', -.1), 2.4), tT = last(m('true', -.1), tP + 1), tG = last(m('ghost', -.1), tT + 1), tX = last(tG + 1, part(m('ghost'), m('near'), .65)), tn1 = last(tP + .1, part(m('pale'), m('true'), .35)), tn2 = last(tT + .1, part(m('true'), m('ghost'), .32)), tN = last(m('near', -.1), tX + .8), tE = last(m('end', -.1), tN + 2), U = [[0, 0], [.2, 0], [tP - .15, E], [tP - .1, 0], [tN, 0], [tE, E], [D + .6, E]], u = pw(...U), tm = team(p, D, 'amcl'); scaleNote(p, AS_IS, 30, 776); badges(p, U, D);
+    const tr1 = trail(F.low, FM, RUNS.off.pose, '#9db3dd', { from: 0, w: 6 }), tr2 = trail(F.low, FM, RUNS.off.true, BLUE, { from: 0, w: 5 }), fg = goalFlag(F.top, FM, ...LINE.to), g = carOn(F.top, FM, START, { z: TRUE, pale: true }), c = carOn(F.top, FM, START, { z: TRUE }); c.live(D);
+    /* the laser's points, drawn from where it believes it stands: they come up once round, and stay with it while it drives */
+    const sc0 = Math.max(0, lastAt(RUNS.off.scan, 0)), s0 = scanOf('off', sc0), L0 = believed('off', s0.t), dG = last(.8, (tX - tG) * .85), nw = [CL.good, HIT].map(col => path(F.low, 'M0 0', { stroke: col, 'stroke-width': 7, 'stroke-linecap': 'round' })); nw.forEach((e, k) => { sweepIn(e, FM, L0, s0.cm, tG, dG, D, i => (s0.on[i] === '1') === !k); tw(e, { o: 0 }, tN, .05); }); beamRound(F.top, FM, () => [L0, s0.cm], tG, tG + dG, D, { T: dG }); const ls = laser(F.low, FM, { w: 7, o: 0 }); tw(ls, { o: 1 }, tN, .05);
+    clockRun(t => { const s = u(t); g.to(believed('off', s)); c.to(truth('off', s)); tr1.to(s); tr2.to(s); ls.to('off', Math.max(0, lastAt(RUNS.off.scan, s))); }, D, { tail: true });
+    const a = FM.at(...believed('off', 0)), b = FM.at(...truth('off', 0)), n1 = pill(F.top, '它以為的位置', null, { x: a[0] + 130, y: a[1] + 66, bg: '#7f93b8', size: 28 }), n2 = pill(F.top, '真正的位置', null, { x: b[0] + 30, y: b[1] - 78, bg: BLUE, size: 28, point: 12 }); popIn(n1, tn1); popIn(n2, tn2); [n1, n2].forEach(e => gone(e, tN - .1, .2)); fill(tP - .7, tT, .8, t => { if (t > tn1 + .3) thump(n1, t, 1.06); thumpAt(g, t, 1, 1.25); }); fill(tT - .7, tG, .8, t => { if (t > tn2 + .3) thump(n2, t, 1.06); thumpAt(c, t, 1, 1.25); }); const nb = note(p, '點和牆對不起來', 1217, 398, HIT, { size: 36 }), nc = note(p, '越來越近', 1217, 398, CL.good, { size: 36 }), ng = note(p, '點都在牆上', 1217, 398, CL.good, { size: 36 }), tc = last(tN + .5, part(m('near'), m('end'), .6)); popIn(nb, tX); fill(tX + .2, tN, .8, t => { swell(nw[1], t, 7); thump(nb, t, 1.04); }); gone(nb, tN, .15); popIn(nc, tc); gone(nc, tE, .1); popIn(ng, tE + .1);
+    /* how far apart, second by second */
+    const gap = gapOf, d1 = big(p, 880, 24, 326, '差幾公分', CL.bad), d2 = big(p, 1228, 24, 326, '差幾度', CL.slate), bd = board(p, 880, 156, 674, 180), X = s => 960 + 560 * s / E, Y = v => 306 - 118 * v / 40; path(bd, `M960 176V306H1530`, { stroke: ROOMS.dim, 'stroke-width': 4 }); T(bd, '40', { x: 948, y: 196, size: 22, weight: 600, fill: ROOMS.dim, anchor: 'end' }); T(bd, '0', { x: 948, y: 312, size: 22, weight: 600, fill: ROOMS.dim, anchor: 'end' }); T(bd, '公分', { x: 948, y: 224, size: 22, weight: 600, fill: ROOMS.dim, anchor: 'end' }); const cv = path(bd, 'M0 0', { stroke: CL.bad, 'stroke-width': 7 }), dt = mk('circle', { r: 11, fill: CL.bad, stroke: '#fff', 'stroke-width': 4 }, bd); T(bd, `點的時候差 ${CLICK_CM} 公分，它算過以後差 ${Math.round(gap(0)[0])} 公分`, { x: 1534, y: 196, size: 24, weight: 600, fill: ROOMS.dim, anchor: 'end' }); let was = -1;
+    clockRun(t => { const s = Math.round(u(t) * 10) / 10; if (s === was) return; was = s; const [v, w] = gap(s); d1.set(`${Math.round(v)} 公分`); d2.set(`${Math.round(w)} 度`); let d = ''; for (let q = 0; q <= s + 1e-6; q += .2) d += `${d ? 'L' : 'M'}${r1(X(q))} ${r1(Y(gap(q)[0]))}`; setD(cv, d); dt.setAttribute('cx', r1(X(s))); dt.setAttribute('cy', r1(Y(v))); }, D, { tail: true }); fill(tE + .2, D, .7, t => t < part(m('end'), D, .48) ? thump(ng, t, 1.05) : thump(d1.v, t, 1.14)); S.fixed = { u, n1, n2, nw, nb, nc, ng, g, c, ls, d1, d2 };
+  }],
+
+  ['cost', '把柱子變胖', (m, D) => {
+    const p = panel(0); plain(p); const F = hall(p, FA), tT = last(m('thin', -.1), 1.4), tS = last(tT + 1.1, part(m('thin'), m('fat'), .5)), tB = tS + last(.8, (part(m('thin'), m('fat'), .86) - tS)), tF = last(m('fat', -.1), tB + .5), tP = last(m('price', -.1), tF + 2.6), N = FAT.length, tm = team(p, D, 'plan'); scaleNote(p, ZOOMED, 30, 776);
+    const c = carOn(F.top, FA, START), fg = goalFlag(F.top, FA, ...LINE.to); c.live(D); const w0 = words(p, '走哪一條路？', 1217, 110, { size: 44 }), S0 = FA.at(0, 0), G0 = FA.at(...LINE.to); popIn(w0, .3); const tries = [[[.35, .95], [1.4, 1.05]], [[.4, 0], [1.45, 0], [2.1, .95]], [[.4, 1.9], [1.45, 2.2], [2.45, 1.7]]].map(q => along(S0, ...q.map(v => FA.at(...v)), G0)); fill(.1, tT + .2, .8, (t, i) => lightRun(F.top, tries[i % 3], t, .75, { r: 10, color: '#6bd28a' })); gone(w0, tT, .2);
+    /* close to a pillar, everything at its true size: a car has a width; too close, and it scrapes */
+    const K = 520, V = near(1.65, 2.95, .1, 1.0, K, 879, 44), z = hall(p, V); put(z, { o: 0 }); tw(z, { o: 1 }, tT, .3); const [px, py] = PILLARS[4], cc = V.at(px, py), y0 = py + LINE.r + .22, y1 = py + LINE.r + .05, Lz = carOn(z.top, V, [px - .2, y0, 0], { z: TRUE }), w1 = V.at(px + .03, y0 - REAL_W / 2), w2 = V.at(px + .03, y0 + REAL_W / 2), sp = span(z.top, w1, w2, BLUE, '20 公分', { dx: 98, dy: 0, size: 30, w: 7 }); Lz.live(D); const tw_ = last(tT + .3, part(m('thin'), m('fat'), .24)); sp.run(tw_, .4); gone(sp, tS - .05, .15); fill(tw_ + .5, tS, .6, t => thump(sp.label, t, 1.08)); prog(q => Lz.to([px - .2 + .42 * q, y0 + (y1 - y0) * Math.min(1, q * 1.7), 0]), tS, tB - tS, soft); const cr = cross(z.top, cc[0] + 66, cc[1] - LINE.r * K + 2, 22), wd = note(z.top, '貼太近，會擦到', cc[0] + 200, cc[1] - 60, CL.bad, { size: 30 }); popIn(cr, tB); popIn(wd, tB + .1); fill(tB + .2, tF, .7, t => { thump(cr, t, 1.25); thump(wd, t, 1.05); }); [wd, cr].forEach(e => gone(e, tF - .1, .15)); tw(Lz, { o: 0 }, tF - .1, .2); const zl = words(p, '一根柱子，放大', 1217, 34, { size: 24, fill: ROOMS.dim, o: 0 }); fadeIn(zl, tT);
+    /* from the obstacle outwards, one step of cost after another: the captured costmap. First the walls themselves, then the rings round them */
+    const t0 = last(tF + .9, part(m('fat'), m('price'), .52)), dS = last(.3, (part(m('fat'), m('price'), .92) - t0) / (N - 2)), tk = FAT.map((_, i) => i < 2 ? last(tF + .05 + i * .4, part(m('fat'), m('price'), [.13, .36][i])) : t0 + (i - 2) * dS), layers = [FA, V].map((v, j) => FAT.map((q, i) => { const e = mapPic([F, z][j].costs, v, q, 0); tw(e, { o: 1 }, tk[i], .2); return e; })), tFe = tk.at(-1) + .25; ringAt(z.top, cc, tF + .1, { r: LINE.r * K + 12, hold: .35 }); fill(tk[0], tk[1], .7, t => ringAt(z.top, cc, t, { r: LINE.r * K + 12, hold: .2 })); fill(tk[1], t0, .7, t => ringAt(z.top, cc, t, { r: LINE.r * K + 40, color: '#cf4f33', hold: .2 }));
+    /* the price of each cell, from far to near */
+    const pr = ROWC.filter((q, i) => i % 2 === 0 && V.at(q[0], 0)[0] > cc[0] + LINE.r * K - 40 && V.at(q[0], 0)[0] < z.box[0] + z.box[2] - 20), low = pr.reduce((a, q, i) => q[1] <= pr[a][1] ? i : a, 0), path_ = pr.slice(0, low + 1), Yp = V.at(0, .5)[1], tP0 = last(tP + .1, tFe), dT = last(.16, (part(m('price'), m('name'), .82) - tP0) / path_.length), tags = path_.map(([x, v], i) => { const e = G(z.top, { x: r1(V.at(x, 0)[0]), y: Yp }); mk('rect', { x: -25, y: -18, width: 50, height: 36, rx: 6, fill: '#fffdf8', stroke: ROOMS.ink, 'stroke-width': 2.5 }, e); T(e, String(v), { x: 0, y: 9, size: 24, weight: 800, fill: ROOMS.ink, anchor: 'middle', font: MONO }); popIn(e, tP0 + (low - i) * dT, .25); return e; }), tPe = tP0 + path_.length * dT;
+    const lx = 900, ly = 524, lw = 634, sw = lw / STEPS.length; STEPS.forEach(([s, col], i) => { const e = mk('rect', { x: lx + i * sw, y: ly - 4, width: sw, height: 28, fill: col }, p); put(e, { o: 0 }); tw(e, { o: 1 }, tP0 + i * dT, .2); }); const ends = [['便宜', lx + 8, 'start', ROOMS.ink, tP0], ['很貴', lx + lw - 8, 'end', '#fff', tPe]].map(([s, x, an, col, t]) => { const e = T(p, s, { x, y: ly + 18, size: 24, weight: 800, fill: col, anchor: an, o: 0 }); fadeIn(e, t); return e; });
+    const tN = last(m('name', -.1), tPe), nm = pill(p, 'costmap', '代價地圖', { x: 420, y: 60, bg: '#cf4f33', size: 44 }), tn = last(tN + .2, part(m('name'), D, .5)); fill(tPe - .2, D, .55, (t, i) => thump(tags[low - i % (low + 1)], t, 1.18)); popIn(nm, tn); fill(tn + .3, D, .9, t => thump(nm, t, 1.06)); S.cost = { z, sp, Lz, cr, wd, layers, tags, ends, nm };
+  }],
+
+  ['plan', '畫一條路線', (m, D) => {
+    const p = panel(0); plain(p); const F = hall(p, FA), PL = RUNS.turn.plan, tL = last(m('line', -.1), 1.8), tl = last(tL + .7, part(m('line'), m('mid'), .5)), tM = last(m('mid', -.1), tl + .2), tA = last(m('again', -.1), tM + 1.6), tW = last(m('why', -.1), tA + 1.6), t0 = PL[0][0], U = [[0, t0], [tA, t0], [D + .6, Math.min(t0 + D + .6 - tA, PL.at(-1)[0] + .8)]], u = pw(...U), tm = team(p, D, 'plan'); scaleNote(p, ZOOMED, 30, 776); badges(p, U, D);
+    const film = costFilm(F.costs, FA, COST.turng, t => Math.max(0, lastAt(COST.turng, u(t))), D), pl = planOn(F.low, FA), first = planOn(F.low, FA), tr = trail(F.low, FA, RUNS.turn.pose, BLUE, { from: 0 }), fg = goalFlag(F.top, FA, ...LINE.to, { h: Math.PI / 2 }), c = carOn(F.top, FA, START); c.live(D);
+    const idx = t => Math.max(0, lastAt(PL, u(t))); clockRun(t => { c.to(believed('turn', u(t))); tr.to(u(t)); pl.to(t < tl ? null : PL[idx(t)]); }, D, { tail: true });
+    /* the cheap ground: the light looks for a way on it; then the captured plan is drawn from the car to the goal */
+    const s1 = note(p, '走便宜的地方', 1217, 90, PLAN, { size: 42 }), pts = planPts(FA, PL[0]), way = along(...pts), S0 = FA.at(0, 0); const t1 = last(.4, part(0, m('line'), .5)); popIn(s1, t1); [[[.35, -.05], [1.45, -.02]], [[.05, .95], [.4, 1.95]], [[.33, .5], [.45, .95]]].forEach((q, i) => { const w = last(.6, tL - .4) / 3; lightRun(F.top, along(S0, ...q.map(v => FA.at(...v))), .2 + i * w, w * .85, { color: '#6bd28a', r: 12, back: i < 2 }); }); fill(t1 + .2, tL, .8, t => thump(s1, t, 1.05)); const two_ = first.querySelectorAll('path'); prog(q => { const d = drawD(pts, q); two_.forEach(e => setD(e, d)); }, tL, tl - tL, soft); tw(first, { o: 0 }, tl, .01); const n1 = pill(p, '一條路線', '/plan', { x: 1217, y: 196, bg: PLAN, size: 40 }); popIn(n1, tl - .1);
+    /* between two pillars */
+    const two = [PILLARS[0], PILLARS[3]].map(([x, y]) => { const [a, b] = FA.at(x, y), e = G(F.top, { x: r1(a), y: r1(b), o: 0 }); mk('circle', { r: 38, fill: 'none', stroke: '#e6a700', 'stroke-width': 7 }, e); popIn(e, tM); gone(e, tA, .3); return e; }), n2 = note(p, '從兩根柱子中間穿過去', 1217, 300, '#e6a700', { size: 36 }); popIn(n2, last(tM + .3, part(m('mid'), m('again'), .27))); fill(tM - .2, tA, .9, (t, i) => { if (i % 2 === 0) lightRun(F.top, way, t, .8, { color: '#6bd28a', r: 11 }); two.forEach(e => thump(e, t + .3, 1.15)); }); gone(n2, tA - .05, .15);
+    /* a new one every second: the captured times */
+    const b = big(p, 1017, 262, 400, '第幾條路線', PLAN, { h: 124, size: 52 }); put(b, { o: 0 }); fadeIn(b, tA, .2); let had = -1; clockRun(t => { const i = t < tA ? 0 : idx(t); if (i === had) return; had = i; b.set(`第 ${i + 1} 條`); }, D, { tail: true }); PL.forEach(q => { const t = whenOf(U.slice(1), q[0]); if (t > tA + .1 && t < D - .4) { thump(b.v, t, 1.1); pl.querySelectorAll('path').forEach((e, k) => { const w = k ? 8 : 14; tw(e, { 'a_stroke-width': w + 7 }, t, .1); tw(e, { 'a_stroke-width': w }, t + .15, .25); }); } }); const n3 = note(p, '每一秒，重新畫一次', 1217, 440, PLAN, { size: 34 }), n4 = note(p, '車子在動', 1217, 440, CL.slate, { size: 34 }), n5 = note(p, '車子在動，旁邊也會變', 1217, 440, CL.slate, { size: 34 }), t5 = last(tW + .7, part(m('why'), D, .42)); popIn(n3, last(tA + .3, part(m('again'), m('why'), .45))); gone(n3, tW - .05, .15); popIn(n4, tW + .1); gone(n4, t5 - .05, .05); popIn(n5, t5); S.plan = { u, c, pl, first, film, n1, two, n2, b, n3, n4, n5, tA, tl, idx };
+  }],
+
+  ['drive', '照著路線開', (m, D) => {
+    const p = panel(0); plain(p); const F = hall(p, FA), R_ = RUNS.turn, PL = R_.plan, tB = last(m('box', -.1), 1.6), tb = last(tB + .5, part(m('box'), m('calc'), .45)), tC = last(m('calc', -.1), tb + .6), tc1 = last(tC + .2, part(m('calc'), m('cmd'), .3)), tc2 = last(tc1 + .6, part(m('calc'), m('cmd'), .7)), tV = last(m('cmd', -.1), tc2 + .5, part(m('cmd'), m('slow'), .36)), tS = last(m('slow', -.1), tV + 1), tT = last(m('turn', -.1), tS + 1), U = [[0, DRIVE.from], [tS, DRIVE.slow], [tT, DRIVE.stop], [D - .3, DRIVE.end], [D + .6, DRIVE.end]], u = pw(...U), tm = team(p, D, 'ctrl'); scaleNote(p, ZOOMED, 30, 776); badges(p, U, D);
+    /* the small costmap goes with the car: 3 m by 3 m, where it was at that second */
+    const dimG = costFilm(F.costs, FA, [COST.turng[0]], () => 0, D); tw(dimG, { o: .22 }, tB, .3); const LC = COST.turnl, loc = G(F.costs, { o: 0 }), li = t => Math.max(0, lastAt(LC, u(t))), film = costFilm(loc, FA, LC, li, D); tw(loc, { o: 1 }, tB, .3); const fg_ = G(F.top, { o: 0 }), fr = mk('rect', { width: 3 * FA.k, height: 3 * FA.k, fill: '#ffffff', 'fill-opacity': .12, stroke: TEAM.ctrl.dark, 'stroke-width': 6 }, fg_); tw(fg_, { o: 1 }, tB, .25);
+    const pl = planOn(F.low, FA), tr = trail(F.low, FA, R_.pose, BLUE, { from: 0 }), fg = goalFlag(F.top, FA, ...LINE.to, { h: Math.PI / 2 }), c = carOn(F.top, FA, START); c.live(D); const lab = pill(p, '3 公尺', null, { x: 420, y: 44, bg: TEAM.ctrl.dark, size: 30 }); popIn(lab, tb); fill(tb + .3, tC, .8, t => thump(lab, t, 1.12));
+    let at_ = -1; clockRun(t => { const s = u(t), i = li(t); c.to(believed('turn', s)); tr.to(s); pl.to(PL[Math.max(0, lastAt(PL, s))]); if (i === at_) return; at_ = i; const wn = LC[i].win, [x, y] = FA.at(wn[0], wn[1] + 3); fr.setAttribute('x', r1(x)); fr.setAttribute('y', r1(y)); put(lab, { x: Math.min(700, Math.max(120, r1(x + 1.5 * FA.k))), y: Math.max(46, r1(y)) }); }, D, { tail: true });
+    /* how fast, how much it turns: the captured /cmd_vel */
+    const g1 = board(p, 880, 24, 674, 214), g2 = board(p, 880, 254, 674, 190); [[g1, tc1], [g2, tc2]].forEach(([e, t]) => { put(e, { o: 0 }); tw(e, { o: 1 }, t, .2); }); words(g1, '走多快', 960, 76, { size: 32 }); const v = words(g1, '', 1300, 84, { size: 46, fill: BLUE }); mk('rect', { x: 916, y: 124, width: 602, height: 40, rx: 10, fill: '#e8e0cf' }, g1); const bar = mk('rect', { x: 916, y: 124, width: 1, height: 40, rx: 10, fill: BLUE }, g1); [['0', 916, 'start'], ['0.3', 1518, 'end']].forEach(([s, x, a]) => T(g1, s, { x, y: 202, size: 26, weight: 600, fill: ROOMS.dim, anchor: a })); words(g2, '轉多少', 960, 306, { size: 32 }); const w = words(g2, '', 1300, 312, { size: 40, fill: TEAM.boss.dark }), wh = G(g2, { x: 1217, y: 386 }); path(wh, 'M-250 0H250M0 -14V14', { stroke: '#cbbd9f', 'stroke-width': 8 }); const kn = mk('circle', { r: 17, fill: TEAM.boss.body, stroke: '#fff', 'stroke-width': 4 }, wh); T(wh, '左', { x: -300, y: 11, size: 30, weight: 700, fill: ROOMS.dim, anchor: 'middle' }); T(wh, '右', { x: 300, y: 11, size: 30, weight: 700, fill: ROOMS.dim, anchor: 'middle' });
+    let had = null; clockRun(t => { const s = Math.round(u(t) * 10) / 10; if (s === had) return; had = s; const [a, b] = s >= DRIVE.end - .05 ? [0, 0] : speedOf('turn', s); setT(v, `${Math.max(0, a).toFixed(2)} 公尺／秒`); bar.setAttribute('width', r1(Math.max(1, 602 * clamp01(a / .3)))); setT(w, s >= DRIVE.end - .05 ? '到了，停住' : Math.abs(b) < .1 ? a > .02 ? '直直走' : '停一下' : `向${b > 0 ? '左' : '右'} ${Math.round(Math.abs(b) * 180 / Math.PI)} 度／秒`); kn.setAttribute('cx', r1(-250 * Math.max(-1, Math.min(1, b / 1.2)))); }, D, { tail: true });
+    /* from the one who drives to the wheels */
+    const cv = pill(p, '/cmd_vel', '送給輪子', { x: 1217, y: 496, bg: TEAM.ctrl.dark, size: 34, font: MONO }), carAt_ = t => FA.at(...believed('turn', u(t))); popIn(cv, tV); fill(tV - .2, tT, .9, t => { lightRun(p, q => lerp([1040, 480], carAt_(t + .45), q), t, .45, { r: 10 }); thump(cv, t, 1.05); }); const [fx0, fy0] = FA.at(2.62, .5), sl = note(F.top, '慢下來', fx0, fy0, BLUE, { size: 32 }), tn = note(F.top, '轉到指定的方向', fx0, fy0, CL.bad, { size: 32 }); popIn(sl, last(tS + .3, part(m('slow'), m('turn'), .56))); fill(tS + .5, tT, .7, t => thump(v, t, 1.1)); gone(sl, tT - .15, .1); popIn(tn, tT); fill(tT + .3, D, .8, t => { thump(tn, t, 1.05); }); S.drive = { u, c, pl, loc, film, fr, lab, g1, g2, v, w, cv, sl, tn, li };
+  }],
+
+  ['q2', '小測驗：多了一個箱子', (m, D) => {
+    const p = panel(0); plain(p); const F = hall(p, FX), R_ = RUNS.box, tD = last(m('drop', -.1), 2), tM = last(m('map', -.1), tD + 1.4), tW = last(m('what', -.1), tM + 1.4), td = R_.event.box, U = [[0, 0], [tD + .15, td - .05], [D + .6, td - .05]], u = pw(...U), PL = R_.plan.filter(q => q[0] < td), Bg = G(p), Q = G(F.top); S.q2 = {}; scaleNote(p, AS_IS, 30, 776); badges(Bg, U, D); const ans = S.q2.ans = G(F.low);
+    const pl = planOn(F.low, FX), tr = trail(F.low, FX, R_.true, BLUE, { from: 0 }), c = carOn(F.top, FX, START, { z: TRUE }), [bx, by] = FX.at(BOX.x, BOX.y); c.live(D); clockRun(t => { const s = S.q2.at ?? u(t); c.to(truth('box', s)); tr.to(s); pl.to(PL[Math.max(0, lastAt(PL, s))]); }, D, { tail: true });
+    /* before it falls: nothing there, on the map either */
+    const b = boxOn(F.top, FX), tb = last(tD, part(m('drop'), m('map'), .3)); put(b, { o: 0, y: by - 260 }); tw(b, { o: 1 }, tb, .1); tw(b, { y: by }, tb, .4, q => q * q); [1.12, .95, 1].forEach((k, i) => tw(b, { s: k }, tb + .4 + i * .1, .1)); const n1 = note(Q, '突然多了箱子', bx, by - 212, BOXDK, { size: 32 }), d1 = dotted(Q, [bx, by - 184], [bx, by - 60], BOXDK, 0); popIn(n1, tb + .6); tw(d1, { o: 1 }, tb + .7, .2); fill(tb + .8, tM, .8, t => thump(n1, t, 1.05));
+    const n2 = note(Q, '地圖上沒有它', bx, by + 212, CL.slate, { size: 32 }), d2 = dotted(Q, [bx, by + 184], [bx, by + 60], CL.slate, 0), mk_ = put(mk('rect', { x: bx - 42, y: by - 42, width: 84, height: 84, fill: 'none', stroke: CL.slate, 'stroke-width': 6, 'stroke-dasharray': '12 9' }, Q), { o: 0 }); tw(mk_, { o: 1 }, tM, .2); popIn(n2, last(tM + .2, part(m('map'), m('what'), .35))); tw(d2, { o: 1 }, tM + .5, .2); fill(tM + .5, tW, .8, t => { thump(n2, t, 1.05); throb(mk_, t, 6); }); const q = bigQ(Q, bx + 190, by - 20, 90); popIn(q, tW); fill(tW + .3, D, .8, t => thump(q, t, 1.12)); Object.assign(S.q2, { hall: F.firstChild, q: Q, mark: q, b, c, n1, n2, u });
+    /* only when it is answered (at any moment): the box stands, the next captured plan goes round it */
+    S.q2.show = () => { [Q, Bg].forEach(e => fx(e, { o: 0 }, 0, .2)); fxp(v => { const s = S.q2.at = td - .05 + (AFTERBOX - td + .05) * v; c.to(truth('box', s)); tr.to(s); }, 0, .5, lin); fx(b, { o: 1, y: by }, 0, .1); const pl2 = planOn(ans, FX), L = R_.plan.find(q => q[0] >= AFTERBOX), pts = planPts(FX, L); pl2.querySelectorAll('path').forEach(e => fxp(v => setD(e, drawD(pts, v)), .5, .7, soft)); fx(pl, { o: 0 }, .3, .2); pulseFx(b); };
+  }, { ask: done => quiz(Q_CARD, [Q2], done, bi('小測驗', 'Quick check')) }],
+
+  ['box', '繞過去', (m, D) => {
+    const p = panel(0); plain(p); const F = hall(p, FX), R_ = RUNS.box, sc = R_.scan, CB = COST.boxg, td = R_.event.box, uS = sc[FIRSTSEE][0], uA = CB[BOXCOST].t, tS = last(m('see', -.1), 1.2), tA0 = last(m('add', -.1), tS + 1), tA = last(tA0, part(m('add'), m('bend'), .36)), tB0 = last(m('bend', -.1), tA + 1), tB = last(tB0, part(m('bend'), m('file'), .64)), tF = last(m('file', -.1), tB + 2.2), tR = last(m('room', -.1), tF + 1.6), U = [[0, td - .05], [tS, uS], [tA, uA], [tB, Math.max(AFTERBOX, uA)], [tR, PASSED], [D + .6, PASSED + (D + .6 - tR) * .8]], u = pw(...U); scaleNote(p, AS_IS, 30, 776); badges(p, U, D);
+    const ci = t => t >= tA - 1e-6 ? Math.max(BOXCOST, lastAt(CB, u(t))) : Math.max(0, lastAt(CB, Math.min(u(t), uA - .001))), pi = t => t >= tB - 1e-6 ? Math.max(BOXAT.plan, lastAt(R_.plan, u(t))) : Math.max(0, lastAt(R_.plan, Math.min(u(t), AFTERBOX - .001))), film = costFilm(F.costs, FX, CB, ci, D), pl = planOn(F.low, FX), tr = trail(F.low, FX, R_.true, BLUE, { from: 0 }), b = boxOn(F.top, FX), [bx, by] = FX.at(BOX.x, BOX.y), c = carOn(F.top, FX, START, { z: TRUE }); c.live(D);
+    const hd = note(p, '它會繞過去', 1217, 60, PLAN, { size: 46 }); popIn(hd, .3); fill(.6, tS, .6, t => { thump(hd, t, 1.05); thump(b, t + .15, 1.1); });
+    /* what the laser sees of the box, from where the car really is */
+    const onBox = i => { const s = scanOf('box', i), L = truth('box', s.t); return s.cm.map((v, k) => { if (!v) return false; const h = L[2] + beamAt(k), x = L[0] + LASER * Math.cos(L[2]) + v / 100 * Math.cos(h), y = L[1] + LASER * Math.sin(L[2]) + v / 100 * Math.sin(h); return Math.max(Math.abs(x - BOX.x), Math.abs(y - BOX.y)) < BOX.w / 2 + .06; }); }, all = path(F.top, 'M0 0', { stroke: HIT, 'stroke-width': 7, 'stroke-linecap': 'round', 'stroke-opacity': .45 }), hits = path(F.top, 'M0 0', { stroke: HIT, 'stroke-width': 13, 'stroke-linecap': 'round' }), bm = path(F.low, 'M0 0', { stroke: '#f0a24a', 'stroke-width': 3, 'stroke-opacity': .75 }), si = t => t < tS - 1e-6 ? -1 : Math.max(FIRSTSEE, lastAt(sc, u(t))); let was = null;
+    clockRun(t => { const s = u(t); c.to(truth('box', s)); tr.to(s); pl.to(R_.plan[pi(t)]); const i = si(t); if (i === was) return; was = i; if (i < 0) { [all, hits, bm].forEach(e => setD(e, 'M0 0')); return; } const q = scanOf('box', i), L = truth('box', q.t), k = onBox(i), o = V0(FX, L); setD(all, ptsD(FX, L, q.cm, j => !k[j])); setD(hits, ptsD(FX, L, q.cm, j => k[j])); setD(bm, q.cm.map((v, j) => k[j] && j % 2 === 0 ? `M${o}L${ptAt(FX, L, v, j)}` : '').join('') || 'M0 0'); }, D, { tail: true }); F.top.append(c); tw(bm, { o: .12 }, tB, .3);
+    const L1 = [['雷射看到箱子', HIT, tS + .1], ['costmap 多了一塊', '#cf4f33', tA + .1], ['路線彎過去', PLAN, tB + .1]].map(([s, col, t], i) => { const e = stepTag(p, i + 1, s, { x: 920, y: 158 + i * 92, color: col, size: 38 }); popIn(e, t); return e; }); fill(tS + .1, tA, .6, t => { tw(hits, { 'a_stroke-width': 22 }, t, .15); tw(hits, { 'a_stroke-width': 13 }, t + .2, .25); }); for (let t = tA + .1, k = 0; t < last(tB0, tA + 1) - .3; t += .8, k++) { ringAt(F.top, [bx, by], t, { r: 62, color: '#cf4f33', w: 7, hold: .2 }); if (k) thump(L1[1], t, 1.04); } const Lp = R_.plan[BOXAT.plan], way = along(...planPts(FX, Lp)); { const old = planPts(FX, R_.plan[BOXAT.plan - 1]), hit_ = Math.max(1, old.findIndex(q => Math.hypot(q[0] - bx, q[1] - by) < BOX.w * FX.k)), to = along(...old.slice(0, hit_ + 1)); fill(last(tB0, tA + 1) - .8, tB - .55, 1.05, t => { lightRun(F.top, to, t, .8, { color: '#6bd28a', r: 11, back: true }); thump(b, t + .55, 1.15); }); } /* asked again from where the car is: the way it had runs into the box */ lightRun(F.top, way, tB + .15, 1, { color: '#6bd28a', r: 11 }); fill(tB + .4, tF, 1, t => thump(L1[2], t, 1.04));
+    /* the map's file has not changed */
+    const f = board(p, 880, 436, 674, 190, CL.slate); put(f, { o: 0 }); tw(f, { o: 1 }, tF, .2); mk('image', { href: MAP.src, x: 906, y: 456, width: 163, height: 150 }, f).style.imageRendering = 'pixelated'; T(f, 'tb3_world.pgm', { x: 1100, y: 506, size: 32, weight: 700, fill: CL.slate, font: MONO }); const tf = last(tF + .5, part(m('file'), m('room'), .45)), fw = T(f, '地圖的檔案沒有變', { x: 1100, y: 572, size: 34, weight: 700, fill: ROOMS.ink, o: 0 }), tk = tickMark(f, 1512, 560, 24); fadeIn(fw, tf, .2); popIn(tk, tf + .15); fill(tf + .4, tR, .8, t => thump(tk, t, 1.25));
+    /* room to pass: from the corner of the box to the nearest pillar */
+    const sp = span(F.top, FX.at(...ROOM.from), FX.at(...ROOM.to), '#2f7de0', `${ROOM.cm} 公分`, { dx: -96, dy: -62, size: 28, w: 8 }), t_r = last(tR, part(m('room'), D, .2)), tr_ = last(sp.run(t_r, .5), part(m('room'), D, .37)), nr = note(p, `旁邊有路：車子只有 ${Math.round(REAL_W * 100)} 公分寬`, 1217, 690, '#2f7de0', { size: 34 }); popIn(nr, tr_); fill(t_r + .4, D, .8, (t, i) => { thump(sp.label, t, 1.1); if (t > tr_ + .3) thump(nr, t, 1.04); }); S.box = { u, c, film, pl, hits, bm, L1, f, tk, sp, nr, ci, pi, si, tS, tA, tB };
+  }],
+
+  ['order', '用程式送目標', (m, D) => {
+    const p = panel(0); plain(p); const tA = last(m('act', -.1), 2.8), tG = last(m('goal', -.1), tA + 1.4), GOAL = CL.week, FEED = '#7b55c7', RES = CL.good, Lg = C.goal.map(shortTs), T0 = typing(tG + .05, 0, Lg[0], 60), tg = last(T0[1] + .2, part(m('goal'), m('feed'), .25)), tg1 = last(tg + .3, part(m('goal'), m('feed'), .47)), tg2 = last(tg1 + .6, part(m('goal'), m('feed'), .72)), tIn = tg2 + .7, tF = last(m('feed', -.1), tIn + .3), sayE = saidAt('goal', 'arrived'), tR = last(m('done', -.1), tF + 2.6), tC = last(m('cmd', -.1), tR + 1.3);
+    /* not only the mouse */
+    const cl = G(p); mk('rect', { x: 40, y: 40, width: 330, height: 262, rx: 14, fill: '#fffdf8', stroke: ROOMS.ink, 'stroke-width': 5 }, cl); mk('rect', { x: 40, y: 40, width: 330, height: 46, rx: 14, fill: '#3d3936' }, cl); T(cl, 'goal_sender', { x: 205, y: 72, size: 26, weight: 700, fill: '#ece6da', anchor: 'middle', font: MONO }); words(cl, '我們的程式', 205, 284, { size: 30 }); path(cl, 'M150 135L190 165L150 195M208 197H258', { stroke: BLUE, 'stroke-width': 10 }); put(cl, { o: 0 }); const M = mouse(p, 560, 150, .2), x0 = cross(p, 620, 170, 30), nm = note(p, '不用滑鼠點', 590, 270, CL.bad, { size: 34 }), tc0 = last(.6, part(0, m('act'), .42)), tx = last(tc0 + .3, part(0, m('act'), .56)), tp_ = last(tx + .6, part(0, m('act'), .76)); put(M, { s: 2.2 }); fill(-.2, tc0 + .5, .8, t => M.click(t)); popIn(x0, tx); popIn(nm, tx + .15); popIn(cl, tp_, .35); fill(tx + .3, tp_, .7, t => thump(x0, t, 1.2)); fill(tp_ + .2, tA, .8, t => thump(cl, t, 1.02)); [M, x0, nm].forEach(e => gone(e, tA - .1, .15));
+    const bs = mate(p, 'boss', { x: 1370, y: 318, s: .72 }); bs.rb.live(D); const bn = pill(p, TEAM.boss.zh, TEAM.boss.name, { x: 1370, y: 352, bg: TEAM.boss.dark, size: 30, font: MONO }); on(bn); bs.light(tA);
+    const tube = G(p, { o: 0 }); mk('rect', { x: 400, y: 128, width: 760, height: 88, rx: 40, fill: '#e8def8', stroke: FEED, 'stroke-width': 5 }, tube); tw(tube, { o: 1 }, tA, .3); const an = pill(p, 'action', 'navigate_to_pose', { x: 780, y: 60, bg: FEED, size: 38, font: MONO }), ta0 = last(tA + .3, part(m('act'), m('goal'), .55)); popIn(an, ta0); fill(tA + .2, tG + .3, .8, (t, i) => { lightRun(p, q => lerp(...(i % 2 ? [[1130, 172], [430, 172]] : [[430, 172], [1130, 172]]), q), t, .55, { r: 11, color: '#b79be8' }); if (t > ta0 + .3) thump(an, t, 1.05); });
+    /* the real terminal below, by the run's own clock */
+    const tp = term22(p, Lg, { x: 40, y: 400, w: 1040 }, { title: '終端機', rows: 9, size: 24 }), U = [[0, 0], [tIn, 0], [tR, sayE], [D + .6, sayE]], u = pw(...U), when = v => v <= 0 ? tIn : whenOf(U.slice(1), v), keys = sayKeys('goal', when, 2); put(tp, { o: 0 }); tw(tp, { o: 1 }, tG - .1, .2); runTerm(tp, Lg, [[0, 0], T0[0], [T0[1], 1], [T0[1] + .1, 2], [tg, 3], ...keys.filter(([, n]) => n > 3).map(([t, n]) => [last(t, tIn), Math.min(n, Lg.length)])], D); badges(p, U, D);
+    /* goal: a work order, then what is on it */
+    const g = paperSlip(p, ['x: 2.50', 'y: 1.05'], { x: 205, y: 170, head: '工單', color: GOAL }), rowsG = [...g.querySelectorAll('text')].slice(1), lg = pill(p, 'goal', '目標', { x: 780, y: 268, bg: GOAL, size: 34, font: MONO }), lf = pill(p, 'feedback', '進度', { x: 780, y: 268, bg: FEED, size: 34, font: MONO }), lr = pill(p, 'result', '結果', { x: 780, y: 268, bg: RES, size: 34, font: MONO }); popIn(g, tg - .15, .3); popIn(lg, tG + .1); fill(tG + .3, tF, .8, t => thump(lg, t, 1.06)); rowsG.forEach((e, i) => { put(e, { o: 0 }); tw(e, { o: 1 }, tg1 + i * .3, .15); }); tw(g, { x: 1180 }, tg2, .7, soft); bs.rb.hop(tIn, 18, .4); gone(lg, tF - .05, .1); popIn(lf, tF); gone(lf, tR - .05, .1); popIn(lr, last(tR + .2, part(m('done'), m('cmd'), .42)));
+    /* feedback: where it is, and the metres left as it printed them */
+    const Vm = near(-.95, 4.62, -2.08, 3.05, 66, 1118, 398), F = hall(p, Vm); put(F, { o: 0 }); fadeIn(F, tIn - .1); const tr = trail(F.low, Vm, RUNS.goal.pose, BLUE, { from: 0 }), fg = goalFlag(F.top, Vm, ...LINE.to, { s: .7 }), c = carOn(F.top, Vm, START, { z: CARZ * 1.35 }); c.live(D); clockRun(t => { const s = u(t); c.to(believed('goal', s)); tr.to(s); }, D, { tail: true });
+    const slips = RUNS.goal.say.filter(q => C.goal[q[1]].includes('m to go')).slice(1).map(([v, i]) => { const t = when(v), s = C.goal[i].match(/, ([\d.]+) m to go/)[1], e = paperSlip(p, ['還剩', `${s} m`], { x: 985, y: 172, w: 170, size: 30, color: FEED }); tw(e, { o: 1 }, t, .08); tw(e, { x: 470 }, t + .08, .6, soft); tw(e, { o: 0 }, t + .75, .12); return e; });
+    const rs = paperSlip(p, ['arrived'], { x: 980, y: 172, w: 190, size: 32, head: '到了', color: RES }); tw(rs, { o: 1 }, tR + .05, .1); tw(rs, { x: 482 }, tR + .15, .7, soft); bs.rb.hop(tR, 18, .4); const rb = boxIn(tp, Lg.slice(-9), 'arrived', 'arrived', { stroke: '#8fd6a0' }); tw(rb, { o: 1 }, tR + .8, .15); fill(tR + .5, tC, .7, t => { thump(rs, t, 1.05); throb(rb, t, 3); });
+    /* the program's name, then the two numbers after it */
+    const cm = pill(p, 'goal_sender', null, { x: 660, y: 268, bg: BLUE, size: 34, font: MONO }), n2 = ['2.5', '1.05'].map((s, i) => pill(p, s, null, { x: [850, 976][i], y: 268, bg: BLUE, size: 34, font: MONO })), xy = ['x', 'y'].map((s, i) => note(p, s, [850, 976][i], 336, BLUE, { size: 28 })), tc = last(tC + .3, part(m('cmd'), D, .32)), ty = last(tc + .5, part(m('cmd'), D, .71)), tys = [ty, last(ty + .3, part(m('cmd'), D, .82))]; gone(lr, tC - .05, .1); popIn(cm, tc); n2.forEach((e, i) => { popIn(e, tys[i]); popIn(xy[i], tys[i] + .1); }); fill(tC, D, .7, t => { thump(t < tc ? cl : t < tys[1] + .5 ? cm : n2[Math.floor(t / .7) % 2], t < tc ? t : t + .1, t < tc ? 1.03 : 1.1); }); S.order = { M, x0, nm, cl, tube, an, tp, g, lg, lf, lr, slips, rs, cm, n2, xy, u, c, V: Vm };
+  }],
+
+  ['cancel', '關掉前先取消', (m, D) => {
+    const p = panel(0); plain(p); const tX = last(m('shut', .5), 1.4, part(m('shut'), m('go'), .42)), tG = last(m('go', -.1), tX + 1), tg = last(tG + .4, part(m('go'), m('why'), .4)), tW = last(m('why', -.1), tg + .8), tB = last(m('bell', -.1), tW + 1.6), tK = last(m('ctrlc', .3), tB + 1.6, part(m('ctrlc'), D, .285)), Rc = RUNS.close, Rk = RUNS.cancel, cl = Rc.event.closed, kc = Rk.event['ctrl-c'], stop = Rk.cmd.find(q => q[0] > kc && q[1] < 10)[0];
+    /* one clock for both halves: slow until Ctrl-C, then so slow that the car on the right stops when it is said, and so that the car on the left is still on its way at the end */
+    const far = lastFast('close', cl) - cl, tStop = last(tK + .9, part(m('ctrlc'), D, .69)), after = Math.min(1, (stop - kc) / (tStop - tK)), r0 = Math.min(1, last(.12, (far - after * (D + .6 - tK)) / (tK - tX))), U1 = [[0, cl - tX * r0], [tX, cl], [tK, cl + (tK - tX) * r0], [D + .6, cl + (tK - tX) * r0 + (D + .6 - tK) * after]], U2 = [[0, kc - (tK - tB) * r0], [tB, kc - (tK - tB) * r0], [tK, kc], [D + .6, kc + (D + .6 - tK) * after]], uc = pw(...U1), uk = pw(...U2); badges(p, [[0, 0], [tK, tK * r0], [D + .6, tK * r0 + (D + .6 - tK) * after]], D);
+    const half = [[16, 'close', uc, '關掉視窗', CL.bad], [812, 'cancel', uk, '按 Ctrl-C', CL.good]].map(([x, n, u, title, col]) => {
+      const g = G(p), V = near(-.95, 4.62, -.85, 2.42, 134, x + 14, 264), F = hall(g, V), L = C[n].map(shortTs), tr = trail(F.low, V, RUNS[n].true, BLUE, { from: 0 }), fg = goalFlag(F.top, V, 3.6, 1.05), c = carOn(F.top, V, START), v = words(g, '', x + 552, 752, { size: 40, fill: BLUE }), hd = pill(g, title, null, { x: x + 120, y: 38, bg: col, size: 32 }); c.live(D); on(hd);
+      clockRun(t => { const s = u(t); c.to(truth(n, s)); tr.to(s); setT(v, `現在 ${Math.max(0, speedOf(n, s)[0]).toFixed(2)} 公尺／秒`); }, D, { tail: true }); return { g, F, L, hd, v, c, V };
+    }), [A, B] = half; put(B.g, { o: .35 }); tw(B.g, { o: 1 }, tB, .25);
+    /* left: the window itself is closed; the car goes on, for its work order is still held */
+    const Ts0 = [], Ls = RUNS.close.say.filter(q => C.close[q[1]].includes('m to go')).slice(-3), Ts = Ls.map(([s, i], j) => { const La = [A.L[0], SKIP, ...fold(A.L[i], 52)], e = term22(A.g, La, { x: 16, y: 70, w: 772 }, { title: '終端機', size: 22 }), t = whenOf(U1, s); e.show(La.length); put(e, { o: j ? 0 : 1 }); if (j) { const ts = s <= U1[0][1] ? 0 : t; if (ts < tX) { tw(e, { o: 1 }, ts, .01); tw(Ts0.at(-1), { o: 0 }, ts, .01); } } Ts0.push(e); return e; }), ta = Ts.at(-1); const M = mouse(A.g, 520, 330, last(.2, tX - 1.2)); M.click(last(M.go(last(.4, tX - .9), 773, 86, .7), tX)); Ts.forEach(e => tw(e, { o: 0 }, tX + .1, .15)); tw(M, { o: 0 }, tX + .6, .2); const ds = put(mk('rect', { x: 18, y: 72, width: 768, height: ta.h - 4, rx: 10, fill: 'none', stroke: CL.greyDk, 'stroke-width': 4, 'stroke-dasharray': '14 11' }, A.g), { o: 0 }); tw(ds, { o: 1 }, tX + .2, .2); const gn = words(A.g, '視窗關掉了', 402, 148, { size: 34, fill: CL.greyDk, o: 0 }); fadeIn(gn, tX + .3);
+    const nv = note(A.g, '還在走', 700, 300, CL.bad, { size: 36 }); popIn(nv, tg); fill(tg + .2, tB, .9, t => { thump(nv, t, 1.08); thump(A.v, t + .1, 1.05); }); const bm = mate(A.g, 'boss', { x: 88, y: 744, s: .4, o: 0 }), sl = paperSlip(A.g, ['x: 3.60', 'y: 1.05'], { x: 224, y: 692, w: 160, size: 24, head: '工單', color: CL.week }), tw1 = last(tW + .5, part(m('why'), m('bell'), .5)); bm.rb.live(D); tw(bm, { o: 1 }, tw1 - .2, .2); popIn(sl, tW + .1); bm.light(tw1); fill(tw1 + .2, tB, .7, t => thump(sl, t, 1.08));
+    /* right: Ctrl-C, which cancels first: the bell, and only then speed 0 */
+    const tSay = ((a, b) => [[a, 4], [b, 5]])(...[[': canceling', 0], [': canceled', 1]].map(([s], i) => last(tK + .3 + i * .2, whenOf(U2.slice(2), Rk.say.find(q => C.cancel[q[1]].includes(s))[0])))), Lb = B.L, k1 = Lb.findIndex(l => l.startsWith('^C')), Lf = [Lb[0], SKIP, ...fold(Lb[k1], 52), ...fold(Lb[k1 + 1], 58)], tb = term22(B.g, Lf, { x: 812, y: 70, w: 772 }, { title: '終端機', size: 22 }), tDone = last(tK + .55, tK + (stop - kc) / after); feedLit(tb, Lf, [[0, 2], ...tSay], D, l => /cancel/.test(l) ? '#3f8a4d' : null); const be = bell(B.g, D, { x: 890, y: 660, s: 1.1 }); put(be, { o: 0 }); tw(be, { o: 1 }, tB + .1, .2); const nb = note(B.g, '取消', 996, 716, CL.week, { size: 32 }); popIn(nb, tB + .2); fill(tB + .4, tK - .2, .8, t => { thump(nb, t, 1.12); thumpAt(be, t + .1, 1.1, 1.06); }); be.ring(tK + .1, last(tK + .6, D - .3)); const kc_ = ctrlC(B.g, tK, 1300, 306), st_ = note(B.g, '停了', 1490, 300, CL.good, { size: 36 }); popIn(st_, tDone + .05); fill(tDone + .2, D, .7, t => { thump(st_, t, 1.08); thump(B.v, t, 1.05); }); S.cancel = { A, B, ta, gn, nv, bm, sl, be, nb, kc: kc_, tb, st: st_, uc, uk, tX, tK };
+  }],
+
+  ['fail', '兩種失敗', (m, D) => {
+    const p = panel(0); plain(p); const L1 = C.rejected.map(shortTs), L2 = C.outside.map(shortTs), L3 = fold(shortTs(C.outsideNav[0]), 66), T1 = typing(.4, 0, L1[0], 45), tR = last(m('rej', -.1), T1[1] + .8), tr = last(tR + .5, part(m('rej'), m('pose'), .41)), tP = last(m('pose', -.1), tr + .6), tp = last(tP + .7, part(m('pose'), m('out'), .5)), T2 = typing(last(tp + .9, part(m('pose'), m('out'), .7)), 0, L2[0], 70), tO = last(m('out', -.1), T2[1] + .4), tb = last(tO + .1, part(m('out'), m('far'), .41)), tF = last(m('far', -.1), tb + .6), to = tF + .15, tm_ = last(to + .7, part(m('far'), D, .34)), tf = last(tm_ + .9, part(m('far'), D, .62));
+    const t1 = term22(p, L1, { x: 16, y: 16, w: 930 }, { title: '還沒設位置', size: 22 }), y2 = 16 + t1.h + 72, t2 = term22(p, L2, { x: 16, y: y2, w: 930 }, { title: '目標在地圖外面', size: 22 }), t3 = term22(p, L3, { x: 16, y: y2 + t2.h + 72, w: 930 }, { title: 'Nav2 的終端機', size: 22 }), b1 = boxIn(t1, L1, 'goal rejected', 'goal rejected', { stroke: '#ff9a86' }), b2 = boxIn(t2, L2, 'status 6', 'status 6', { stroke: '#ff9a86' }), b3 = boxIn(t3, L3, 'outside bounds', 'outside bounds', { stroke: '#ff9a86' }); put(t2, { o: 0 }); tw(t2, { o: 1 }, T2[0][0] - .2, .15); put(t3, { o: 0 }); t3.show(L3.length); tw(t3, { o: 1 }, tf, .2); runTerm(t1, L1, [[0, 0], T1[0], [T1[1], 1], [T1[1] + .3, 2], [last(T1[1] + .5, part(0, m('rej'), .52)), L1.length]], D); runTerm(t2, L2, [[0, 0], T2[0], [T2[1], 1], [T2[1] + .1, 2], [T2[1] + .25, L2.length]], D);
+    tw(b1, { o: 1 }, tR, .15); fill(tR + .1, tP + .6, .8, t => throb(b1, t, 3)); tw(b2, { o: 1 }, tb, .15); fill(tb + .1, tF + .3, .8, t => throb(b2, t, 3)); { const e = boxIn(t2, L2, 'goal ended', L2.find(l => l.includes('goal ended')).slice(11), { stroke: '#8d949e' }); fill(tO - .7, tb, .7, t => { tw(e, { o: 1 }, t, .1); tw(e, { o: 0 }, t + .45, .15); }); } tw(b3, { o: 1 }, tf + .3, .2); const n1 = pill(p, '目標被拒絕', null, { x: 330, y: 16 + t1.h + 36, bg: CL.bad, size: 34 }), n2 = pill(p, '走不到', null, { x: 330, y: y2 + t2.h + 36, bg: CL.bad, size: 34 }); popIn(n1, tr); popIn(n2, to); fill(to + .1, tm_ + .3, .7, t => thump(n2, t, 1.06));
+    /* why: no place yet */
+    const a = board(p, 980, 40, 596, 300, TEAM.amcl.dark); put(a, { o: 0 }); tw(a, { o: 1 }, tP, .2); const mt = mate(a, 'amcl', { x: 1090, y: 312, s: .6 }); mt.rb.live(D); const s = robotSay(a, '我還不知道在哪裡', { x: 1376, y: 104, to: [1168, 150], size: 32, o: 0 }); popIn(s, tP + .2); fill(tP + .4, tp, .7, t => thump(s, t, 1.05)); const t0 = pill(a, '先按 2D Pose Estimate', null, { x: 1376, y: 230, bg: '#2f8f45', size: 28 }); popIn(t0, tp); fill(tp + .2, tO, .8, t => thump(t0, t, 1.06));
+    /* a goal that the map does not have */
+    const V = near(-1, 6.5, -2.12, 5.35, 52, 1070, 366), F = G(p, { o: 0 }); tw(F, { o: 1 }, tm_, .2); mk('rect', { x: 980, y: 356, width: 596, height: 410, rx: 18, fill: '#fffdf8', stroke: '#e0d8c6', 'stroke-width': 4 }, F); mapPic(F, V, MAP); { const [x, y] = V.at(MAP.ox, MAP.oy + MAP.h * M_CELL), e = put(mk('rect', { x, y, width: MAP.w * M_CELL * V.k, height: MAP.h * M_CELL * V.k, fill: 'none', stroke: '#8d877d', 'stroke-width': 3 }, F), {}); fill(tf - .2, D, .9, t => throb(e, t, 3)); } const L0 = believed('goal', 1e9), c = carOn(F, V, L0, { z: CARZ * 1.3 }), g = goalFlag(F, V, 6, 4, { s: .9 }), q = V.at(6, 4), k0 = V.at(...L0); c.live(D); popIn2(g, tm_ + .2, .9, .3); const w1 = words(F, '(6, 4)', q[0] - 92, q[1] - 8, { size: 30, fill: CL.bad, o: 0 }), w2 = words(F, '地圖外面', q[0] - 6, q[1] + 38, { size: 30, fill: CL.bad, o: 0 }); popIn(w1, tm_ + .4); fill(tm_ - .3, D - .5, 1, t => lightRun(F, v => lerp(k0, [q[0] - 6, q[1] + 6], v * .72), t, .7, { r: 9, back: true })); popIn(w2, tf); fill(tf + .3, D, .8, t => { thumpAt(g, t, .9, 1.2); thump(w2, t, 1.06); }); S.fail = { b1, n1, a, t0, t2, b2, n2, F, w2, t3, b3 };
+  }],
+
+  ['flip', '點到對面去了', (m, D) => {
+    const p = panel(0); plain(p); const R_ = RUNS.far, sayT = saidAt('far', 'arrived'), tA = last(m('alike', -.1), 1.8), tW = last(m('wrong', -.1), tA + 1.2), tG = last(m('arr', -.1), tW + 1.8), tY = last(tG + 1.8, part(m('arr'), m('real'), .8)), tE = last(m('real', -.1), tY + .5), tL = last(m('look', -.1), tE + 1.8), tl = last(tL + .6, part(m('look'), m('dots'), .5)), tD = last(m('dots', -.1), tl + .7), tC = last(m('redo', -.1), tD + 2), U = [[0, 0], [tG, 0], [tY, sayT], [tL, sayT]], u = pw(...U), k = 112, V1 = near(-.95, 4.62, -2.08, 3.05, k, 78, 64), V2 = near(-.95, 4.62, -2.08, 3.05, k, 896, 64), A = hall(p, V1), B = hall(p, V2);
+    const h1 = pill(p, '它以為的位置', null, { x: 390, y: 32, bg: '#7f93b8', size: 30 }), h2 = pill(p, '真正的位置', 'Gazebo', { x: 1208, y: 32, bg: BLUE, size: 30 }), w0 = pill(p, '最要小心', null, { x: 800, y: 380, bg: CL.bad, size: 60 }); popIn(w0, .3); fill(.4, tA, .6, t => thump(w0, t, 1.07)); gone(w0, tA - .05, .15);
+    /* the two ends are alike: the map turned half way round lies on itself */
+    const mid = V1.at(1.85, .5), sp = G(A.top, { x: mid[0], y: mid[1] }); mapPic(sp, { at: (x, y) => { const q = V1.at(x, y); return [q[0] - mid[0], q[1] - mid[1]]; }, k }, MAP); put(sp, { o: 0 }); tw(sp, { o: .75 }, tA, .1); const tr0 = last(1, (tW - tA) * .7); tw(sp, { r: 180 }, tA + .1, tr0, soft); fill(tA + tr0, tW, .5, (t, i) => tw(sp, { o: i % 2 ? .75 : .2 }, t, .3)); tw(sp, { o: 0 }, tW + .05, .25); const na = note(p, '轉半圈，還是很像', 390, 690, CL.slate, { size: 34 }); popIn(na, tA + tr0); gone(na, tW, .15); put(B, { o: 0 }); tw(B, { o: 1 }, tW, .25);
+    const tr1 = trail(A.low, V1, R_.pose, '#7f93b8', { from: 0 }), tr2 = trail(B.low, V2, R_.true, BLUE, { from: 0 }), f1 = goalFlag(A.top, V1, ...LINE.to), f2 = goalFlag(B.top, V2, ...LINE.to), a = carOn(A.top, V1, believed('far', 0), { pale: true, o: 0 }), b = carOn(B.top, V2, START); a.live(D); b.live(D); [f1, f2].forEach(e => put(e, { o: 0 })); clockRun(t => { const s = u(t), b_ = t >= tL; a.to(b_ ? believed('look', LOOK.bad) : believed('far', s)); b.to(truth('far', b_ ? 0 : s)); tr1.to(b_ ? 0 : s); tr2.to(b_ ? 0 : s); }, D, { tail: true }); badges(p, U, D);
+    /* it stands at one end, and is clicked at the other */
+    popIn(h2, tW); popIn(h1, tW + .2); const X = V1.at(...believed('far', 0)), M = mouse(p, 420, 300, tW), t1 = M.click(last(M.go(tW + .2, X[0], X[1], .6), part(m('wrong'), m('arr'), .48))); popIn(a, t1); tw(M, { o: 0 }, t1 + .5, .2); const nr = note(p, '其實在這一頭', 1208, 690, BLUE, { size: 34 }), nw = note(p, '點到這一頭', 390, 690, CL.bad, { size: 34 }); popIn(nr, tW + .3); popIn(nw, t1 + .1); fill(tW + .5, tG, .7, t => { thumpAt(b, t, 1, 1.2); if (t > t1 + .2) thump(nw, t, 1.05); }); [nw, nr].forEach(e => gone(e, tG - .05, .15)); [f1, f2].forEach(e => popIn(e, tG - .05, .25));
+    const Lt = lines_('far', [0, idx_('far', 'arrived')]), tt = term22(p, Lt, { x: 78, y: 641, w: 760 }, { title: '終端機', size: 22, rows: 3 }); put(tt, { o: 0 }); tw(tt, { o: 1 }, tG, .2); runTerm(tt, Lt, [[0, 0], [tG, 1], [tY, Lt.length]], D); const bA = boxIn(tt, Lt, 'arrived', 'arrived', { stroke: '#8fd6a0' }); tw(bA, { o: 1 }, tY + .1, .15); fill(tY, tE + .4, .6, t => throb(bA, t, 3));
+    /* it says arrived; it is more than a metre away */
+    const e = truth('far', sayT), dist = Math.hypot(e[0] - LINE.to[0], e[1] - LINE.to[1]), dv = span(B.top, V2.at(...LINE.to), V2.at(...e), CL.bad, `${dist.toFixed(1)} 公尺`, { size: 34, dx: 84, dy: 20 }), td = dv.run(last(tE + .3, part(m('real'), m('look'), .5)), .5), nf_ = note(p, '還沒到', 1208, 690, CL.bad, { size: 36 }); popIn(nf_, td); fill(tE - .2, tL, .7, t => { thumpAt(b, t, 1, 1.15); if (t > td + .2) thump(dv.label, t, 1.1); }); [dv, nf_].forEach(q => gone(q, tL - .3, .2)); gone(tt, tL - .35, .2);
+    /* back before it leaves: the points of the laser, seen from the wrong place, then from the right one */
+    const bk = pill(p, '回到出發以前', null, { x: 390, y: 690, bg: CL.week, size: 32 }), hw = pill(p, '先不要急著走', null, { x: 1208, y: 340, bg: CL.week, size: 52 }), hx = pill(p, '看雷射的點', null, { x: 1208, y: 32, bg: CL.week, size: 30 }); popIn(bk, tL); [B, h2].forEach(q => tw(q, { o: 0 }, tL - .05, .2)); const bd = board(p, 896, 64, 624, 575); p.append(hw); put(bd, { o: 0 }); tw(bd, { o: 1 }, tL + .1, .2); const hs = pill(p, '設好位置', null, { x: 1208, y: 340, bg: '#2f8f45', size: 52 }); popIn(hs, tL + .3); gone(hs, tl - .1, .1); popIn(hw, tl); fill(tL + .5, tD, .7, (t, i) => { thump(i % 2 ? bk : t > tl + .3 ? hw : hs, t, 1.07); thumpAt(a, t + .1, 1, 1.12); }); gone(hw, tD - .1, .1); popIn(hx, tD);
+    const s1 = scanOf('look', LOOK.badI), s2 = scanOf('look', LOOK.goodI), K1 = believed('look', LOOK.bad), K2 = believed('look', LOOK.good), dD = last(1, (part(m('dots'), m('redo'), .72) - tD)), pair = (L, s, t, d) => [CL.good, HIT].map((col, j) => { const e = path(A.low, 'M0 0', { stroke: col, 'stroke-width': 8, 'stroke-linecap': 'round' }); sweepIn(e, V1, L, s.cm, t, d, D, i => (s.on[i] === '1') === !j); return e; }), l1 = pair(K1, s1, tD, dD); beamRound(A.top, V1, () => [K1, s1.cm], tD, tD + dD, D, { T: dD }); const c1 = big(p, 930, 110, 557, '落在牆上的點', HIT, { h: 140, size: 56 }), nb = note(p, '對不起來，還不能走', 1208, 320, HIT, { size: 36 }), tS = tD + dD; put(c1, { o: 0 }); tw(c1, { o: 1 }, tS, .2); popIn(nb, last(tC - .2, tS + .3)); [['紅色：旁邊沒有牆', HIT, 470], ['綠色：落在牆上', CL.good, 540]].forEach(([s, col, y], i) => { const e = G(p, { o: 0 }); mk('circle', { cx: 1010, cy: y - 11, r: 13, fill: col }, e); T(e, s, { x: 1044, y, size: 32, weight: 700, fill: ROOMS.ink }); fadeIn(e, tD + .3 + i * .3); });
+    /* clicked again, at the right end */
+    const tc = last(tC + .7, tS + .8, part(m('redo'), D, .42)), G0 = V1.at(0, 0), M2 = mouse(p, 560, 560, tc - .5), t2 = M2.click(last(M2.go(tc - .3, G0[0], G0[1], .6), tc + .3)), a2 = carOn(A.top, V1, K2, { o: 0 }), dD2 = Math.max(.5, Math.min(1, D - t2 - .8)), l2 = pair(K2, s2, t2 + .1, dD2), tZ = t2 + .1 + dD2; a2.live(D); fill(tS + .1, t2 - .2, .8, t => { swell(l1[1], t, 8); thump(c1.v, t, 1.08); }); tw(M2, { o: 0 }, t2 + .4, .2); l1.concat(a).forEach(q => tw(q, { o: 0 }, t2 - .02, .12)); popIn(a2, t2); beamRound(A.top, V1, () => [K2, s2.cm], t2 + .1, tZ, D, { T: dD2 }); clockRun(t => { const ok = t >= tZ; c1.set(t >= t2 && !ok ? '…' : `${fitOf(ok ? s2 : s1)} %`); c1.v.setAttribute('fill', ok ? CL.good : HIT); }, D, { tail: true }); gone(nb, t2, .1); const ng = note(p, '對上了，可以出發', 1208, 320, CL.good, { size: 36 }); popIn(ng, tZ + .1); fill(tZ + .3, D, .7, t => thump(ng, t, 1.05)); S.flip = { u, a, b, V1, V2, sp, na, tt, bA, dv, nf: nf_, bk, hw, hx, l1, l2, c1, nb, a2, ng, tL, tY, t2 };
+  }],
+
+  ['run', '自己試試看', (m, D) => {
+    const p = panel(0); plain(p); const tS = last(m('sim', -.1), .8), tN = last(m('nav', -.1), tS + 2), w = 900, X = 936;
+    const cut = (n, ...ss) => lines_(n, [0, ...ss.map(s => idx_(n, s))], true).flatMap(l => fold(l, 64)), L1 = cut('gz', '[gazebo-1]: process started'), L2 = cut('nav', '[component_container_isolated-1]: process started', '[rviz2-2]: process started'), L3 = cut('loop', '[loopback_simulator-4]: process started'), t1 = term22(p, L1, { x: 16, y: 16, w }, { title: '① 模擬', size: 22 }), t2 = term22(p, L2, { x: 16, y: 28 + t1.h, w }, { title: '② Nav2 和 RViz', size: 22 }), t3 = term22(p, L3, { x: 16, y: 100 + t1.h + t2.h, w }, { title: '輕量模擬：只開這一個', size: 22 });
+    const T1 = typing(last(tS + .1, part(m('sim'), m('nav'), .3)), 0, L1[0], 38), T2 = typing(last(tN + .1, T1[1] + .6), 0, L2[0], 34), tv1 = last(T2[1] + .3, part(m('nav'), m('pose'), .42)), tv2 = last(tv1 + .4, part(m('nav'), m('pose'), .63)), tP = last(m('pose', -.1), tv2 + .6); [[t1, .3], [t2, T2[0][0] - .2]].forEach(([e, t]) => { put(e, { o: 0 }); tw(e, { o: 1 }, t, .15); }); runTerm(t1, L1, [[0, 0], T1[0], [T1[1], 1], [T1[1] + .3, L1.length]], D); runTerm(t2, L2, [[0, 0], T2[0], [T2[1], 1], [tv1, 4], [tv2, L2.length]], D); const h1 = boxIn(t1, L1, 'gazebo-1'), h2 = boxIn(t2, L2, 'rviz2-2'); fill(T1[1] + .2, tN, .8, t => { put(h1, { o: 0 }); tw(h1, { o: 1 }, t, .1); tw(h1, { o: 0 }, t + .5, .15); }); fill(tv2 - .5, tP, .8, t => { tw(h2, { o: 1 }, t, .1); tw(h2, { o: 0 }, t + .5, .15); }); fill(.3, T1[0][0], .7, t => thump(t1, t, 1.01));
+    /* RViz, drawn: its two buttons, the real map, the recorded run */
+    const wn = G(p, { o: 0 }); mk('rect', { x: X, y: 16, width: 648, height: 744, rx: 10, fill: '#3d3936' }, wn); T(wn, 'RViz', { x: X + 324, y: 44, size: 24, weight: 700, fill: '#ece6da', anchor: 'middle' }); mk('rect', { x: X + 8, y: 56, width: 632, height: 696, fill: '#8f8c87' }, wn); const tb = toolbar(wn, X + 14, 62, 620); fadeIn(wn, tv2 + .1, .3); /* turned as in the course's nav.rviz: +x up, so the start is at the bottom and the car faces up. Everything in R is drawn as in the other beats; up() is where a point of R shows on the stage */
+    const R = G(wn, { x: X + 324, y: 440, r: -90 }), up = ([a, b]) => [X + 324 + b, 440 - a], V = near(-.95, 4.62, -2.08, 3.05, 110, -306, -282), F = hall(R, V), o = V.at(0, 0), O = up(o), Gt = up(V.at(...LINE.to)), M = mouse(p, 1250, 560, tP), t4 = M.click(last(M.go(tP + .1, ...tb.btn[0].at_, .5), part(m('pose'), m('goal'), .27))); tw(tb.btn[0].lit, { o: 1 }, t4 - .1, .1); const t5 = M.click(last(M.go(t4 + .15, O[0], O[1], .6), part(m('pose'), m('goal'), .64))), c = carOn(F.top, V, START, { o: 0 }), ls = laser(F.low, V, { w: 6, o: 0 }); ls.to('turn', ASK.scan); popIn(c, t5); M.go(t5 + .05, O[0], O[1] - 74, .3); tw(arrowGrow(F.top, o, [o[0] + 74, o[1]], '#2f8f45', t5 + .05, { w: 8, d: .3 }), { o: 0 }, t5 + .9, .2); tw(ls, { o: 1 }, t5 + .1, .2); c.live(D);
+    const tG = last(m('goal', -.1), t5 + .5), t6 = M.click(last(M.go(tG + .05, ...tb.btn[1].at_, .5), part(m('goal'), m('light'), .2))); tw(tb.btn[0].lit, { o: 0 }, tG, .1); tw(tb.btn[1].lit, { o: 1 }, t6 - .1, .1); const t7 = M.click(last(M.go(t6 + .15, Gt[0], Gt[1], .6), part(m('goal'), m('light'), .58))); tw(M, { o: 0 }, t7 + .5, .2); const fg = put(goalFlag(F.top, V, ...LINE.to), { r: 90 }); popIn(fg, t7); const go = t7 + .35, U = [[0, 0], [go, 0], [D + .6, Math.min(RUNS.goal.end - 1, (D + .6 - go) * 2)]], u = pw(...U), pl = planOn(F.low, V), tr = trail(F.low, V, RUNS.goal.pose, BLUE, { from: 0 }); badges(p, U, D); clockRun(t => { const s = u(t); c.to(believed('goal', s)); tr.to(s); pl.to(t < go ? null : RUNS.goal.plan[Math.max(0, lastAt(RUNS.goal.plan, s))]); }, D, { tail: true }); tw(ls, { o: 0 }, go, .2); F.top.append(c);
+    /* a computer that cannot run the simulation */
+    const tL = last(m('light', -.1), t7 + .4), T3 = typing(last(tL + .2, part(m('light'), D, .2)), 0, L3[0], 44), tb_ = last(T3[1] + .1, part(m('light'), D, .5)), tn = last(tb_ + .5, part(m('light'), D, .74)); put(t3, { o: 0 }); tw(t3, { o: 1 }, tL, .15); runTerm(t3, L3, [[0, 0], T3[0], [T3[1], 1], [T3[1] + .3, L3.length]], D); const bx = termBox(t3, 0, L3[0], 'sim:=loopback'); tw(bx, { o: 1 }, tb_, .15); fill(tb_ + .1, D, .7, t => throb(bx, t, 3)); const no = pill(p, '不用開 Gazebo', null, { x: 760, y: 16 + t1.h - 20, bg: CL.good, size: 30 }); tw(t1, { o: .4 }, tn, .3); popIn(no, tn + .1); fill(tn + .3, D, .8, t => thump(no, t, 1.06)); S.run = { t1, t2, t3, wn, tb, c, ls, fg, pl, u, V, bx, no, go };
+  }],
+
+  ['wrap', '整理', (m, D) => {
+    const p = panel(0); plain(p); const cells = [[16, 16], [808, 16], [16, 400], [808, 400]], W = 776, H = 372, tk = []; ['one', 'two', 'three', 'four'].forEach((k, i) => tk.push(last(m(k, -.15), i ? tk[i - 1] + 1.6 : .9))); const hd = pill(p, 'Nav2', '點一下，自己走過去', { x: 800, y: 390, bg: CL.good, size: 56 }); popIn(hd, .1); fill(.3, tk[0], .7, t => thump(hd, t, 1.05)); gone(hd, tk[0] - .15, .2);
+    const gs = cells.map(([x, y], i) => { const g = G(p, { o: 0, y: 40 }); mk('rect', { x, y, width: W, height: H, rx: 18, fill: '#fffdf8', stroke: '#e0d8c6', 'stroke-width': 3 }, g); tw(g, { o: 1 }, tk[i], .15); tw(g, { y: 0 }, tk[i], .35, soft); popIn(stepTag(g, i + 1, ['四個人分工', '出發前，看雷射對上牆', '避開障礙物，一直重畫', '關掉以前，先取消'][i], { x: x + 42, y: y + 44, color: [TEAM.amcl.dark, HIT, PLAN, CL.week][i], size: 30 }), tk[i] + .1); return g; });
+    const ms = Object.keys(TEAM).map((k, i) => { const x = 110 + i * 192, t = last(tk[0] + .1 + i * .3, part(m('one'), m('two'), .01 + i * .178)), e = mate(gs[0], k, { x, y: 300, s: .52, o: 0 }); tw(e, { o: 1 }, t, .15); e.rb.hop(t + .1, 14, .4); e.rb.live(D); const w = words(gs[0], TEAM[k].zh, x, 350, { size: 32, fill: TEAM[k].dark, o: 0 }); fadeIn(w, t, .2); return e; }), tz = last(tk[0] + 1.5, part(m('one'), m('two'), .7)); fill(tz - .5, tk[1] + .2, .5, (t, i) => ms[i % 4].rb.hop(t, 18, .4));
+    /* 2: first the place, then the laser on the walls */
+    let c2, l2, k2; { const V = near(-.95, 4.62, -2.08, 3.05, 54, 1040, 96), F = hall(gs[1], V), O = V.at(0, 0), M = mouse(gs[1], 1300, 300, tk[1] + .2), tc = M.click(last(M.go(tk[1] + .4, O[0], O[1], .5), part(m('two'), m('three'), .29))), K = believed('look', LOOK.good), s = scanOf('look', LOOK.goodI), ts = last(tc + .3, part(m('two'), m('three'), .52)), d = last(.6, part(m('two'), m('three'), .86) - ts); c2 = carOn(F.top, V, K, { z: CARZ * 1.4, o: 0 }); popIn(c2, tc); c2.live(D); tw(M, { o: 0 }, tc + .3, .2); l2 = path(F.low, 'M0 0', { stroke: CL.good, 'stroke-width': 6, 'stroke-linecap': 'round' }); sweepIn(l2, V, K, s.cm, ts, d, D); beamRound(F.top, V, () => [K, s.cm], ts, ts + d, D, { T: d }); k2 = tickMark(gs[1], 1440, 230, 34); popIn(k2, ts + d + .05); fill(ts + d + .2, tk[2], .8, t => { swell(l2, t, 6); thump(k2, t, 1.12); }); }
+    /* 3: the plan, then the box, then the next plan */
+    const V3 = near(-.35, 3.75, -.35, 1.85, 122, 154, 494), F3 = hall(gs[2], V3), U = [[0, 0], [tk[2] + .4, 0], [D + .6, RUNS.box.end - 1.5]], u = pw(...U), pl = planOn(F3.low, V3, { w: 6 }), tr = trail(F3.low, V3, RUNS.box.true, BLUE, { from: 0 }), b = boxOn(F3.top, V3), c3 = carOn(F3.top, V3, START, { z: TRUE * 1.3 }); c3.live(D); clockRun(t => { const s = u(t); c3.to(truth('box', s)); tr.to(s); pl.to(RUNS.box.plan[Math.max(0, lastAt(RUNS.box.plan, s))]); put(b, { o: s >= RUNS.box.event.box ? 1 : 0 }); }, D, { tail: true }); badges(p, U, D);
+    /* 4: cancel first */
+    const L = [...fold(C.cancel.map(shortTs).find(l => l.startsWith('^C')), 50), C.cancel.map(shortTs).find(l => l.endsWith(': canceled'))], tp = term22(gs[3], L, { x: 832, y: 612, w: 728 }, { title: '終端機', size: 22 }), tK = last(tk[3] + .8, part(m('four'), D, .41)); feed(tp, L, [[0, 0], [tK + .1, 2], [tK + .4, 3]], D); const kc = ctrlC(gs[3], tK, 1070, 538, 1.2), be = bell(gs[3], D, { x: 1330, y: 484, s: 1.1 }); be.ring(tK + .1, last(tK + .6, D - .3)); S.wrap = { gs, ms, c2, l2, k2, c3, b, pl, u, V: V3, tp, kc, be };
+  }],
+
+  ['final1', '本章練習', () => { panel(0); }, { ask: done => quiz(SCREEN, PRACTICE, done, bi('本章練習', 'Chapter practice')) }],
+  ['finish', '完成', () => { panel(0); }, { ask: finishCard }],
+].map(([id, title, run, extra]) => ({ id, title, run, ...extra }));
+
+/* ---------- questions: every answer and every explanation from the captures (chapters/ch15.md, tools/ros2/ch15/answers.py) ---------- */
+/* Card texts are bi(Chinese, English); the English is a draft for the user to review. */
+const nowrap = str => { const e = h('span', '', [str]); e.style.whiteSpace = 'nowrap'; return e; };
+const Q1 = { id: 'c-clicked-off', prompt: [bi([`位置點歪了 ${CLICK_CM} 公分、${OFFSET[2]} 度，就讓它出發。`, nowrap('會怎樣？')], [`The start was clicked ${CLICK_CM} cm and ${OFFSET[2]} degrees off, and the car sets out like that. What happens?`])],
+  build: choice([[bi('一直差這麼多，要重新點一次', 'It stays that far off until you click again')], [bi('越走越歪，最後走丟', 'It drifts further and further and gets lost')], [bi('走幾步，自己修回來', 'After a few steps it corrects itself')]], 2,
+    bi('車子一動，認路的就拿新的雷射去比。對不起來的旗子拔掉，位置就慢慢對了。', 'As soon as the car moves, amcl compares new laser scans with the map. Flags that do not fit are pulled out, and the place comes right.'),
+    [bi('車子走動以後，認路的會一直比，一直改。差得不多，不用重新點。', 'Once the car moves, amcl keeps comparing and correcting. For a small error there is no need to click again.'), bi('只數輪子才會越走越歪。這裡每走幾步，就用雷射對一次牆。', 'That is what counting wheel turns alone would do. Here the laser is checked against the walls every few steps.'), null],
+    () => S.q1.show()) };
+const Q2 = { id: 'c-box', prompt: [bi(['前面突然多了一個箱子，地圖上沒有。旁邊還有路。', nowrap('車子會怎樣？')], ['A box suddenly stands in the way. It is not on the map, and there is room beside it. What does the car do?'])],
+  build: choice([[bi('撞上去，因為地圖上沒有箱子', 'It runs into the box, because the map does not show it')], [bi('換一條路線，繞過去', 'It takes another path, round the box')], [bi('停下來，回報失敗', 'It stops and reports a failure')]], 1,
+    bi('雷射看得到箱子。路線每一秒重畫一次，下一次就繞開了。', 'The laser sees the box. The path is planned again every second, so the next one goes round it.'),
+    [bi('它不只看地圖，還一直看雷射。雷射看得到箱子。', 'It does not rely on the map alone: it keeps watching the laser, and the laser sees the box.'), null, bi('旁邊還有路，就會先找別的路線。真的走不到，才回報失敗。', 'As long as there is room, it looks for another path first. It reports a failure only when it cannot get there.')],
+    () => S.q2.show()) };
+
+/* ---------- chapter practice (full screen) ---------- */
+const PRACTICE = [
+  { id: 'p-who', prompt: [bi('這是小隊裡，哪一個人的工作？', 'Whose job in the team is this?')],
+    build: grid([
+      { parts: [bi('找一條路', 'Find a path')], ans: ['plan'], why: bi('planner_server 找路，畫出來的路線在 /plan。', 'planner_server finds the way; its path is on /plan.') },
+      { parts: [bi('我在哪裡', 'Where am I')], ans: ['amcl'], why: bi('amcl 認路，用雷射對地圖，插旗子、拔旗子。', 'amcl finds the place: it compares the laser with the map and keeps the flags that fit.') },
+      { parts: [bi('算出速度', 'Work out the speed')], ans: ['ctrl'], why: bi('controller_server 開車，一直算現在走多快、轉多少。', 'controller_server drives: it keeps working out how fast to go and how much to turn.') },
+    ], [['amcl', 'amcl', TEAM.amcl.dark], ['ctrl', 'controller_server', TEAM.ctrl.dark], ['plan', 'planner_server', TEAM.plan.dark]], { multi: false, text: true }) },
+  { id: 'p-rejected', prompt: [bi(['goal_sender 一執行，就印出 goal rejected。', nowrap('最可能是什麼原因？')], ['goal_sender prints goal rejected as soon as it runs. What is the ', nowrap('most likely reason?')])],
+    build: choice([[bi('還沒有設初始位置', 'The initial pose has not been set')], [bi('目標太遠了', 'The goal is too far away')], [bi('上一個目標還沒走完', 'The car has not finished the previous goal')]], 0,
+      bi('沒有位置，Nav2 還沒啟動完，不收目標。先用 2D Pose Estimate 設位置。', 'Without a pose Nav2 has not finished starting and takes no goals. Set the pose with 2D Pose Estimate first.'),
+      [null, bi('走不到的目標，它會先收下，再回報 status 6，不是 rejected。', 'A goal it cannot reach is accepted first and then ends with status 6. It is not rejected.'), bi('新的目標它會收下，改走新的，不會拒絕。', 'It accepts a new goal and drives to the new one instead. It does not reject it.')]) },
+  { id: 'p-before', prompt: [bi(['設好初始位置以後，', nowrap('出發以前，先看什麼？')], ['The initial pose is set. What do you check before the car sets out?'])],
+    build: choice([[bi('畫出來的路線直不直', 'Whether the planned path is straight')], [bi('雷射的點，有沒有落在地圖的牆上', "Whether the laser's points lie on the walls of the map")], [bi('車子有沒有開始動', 'Whether the car has started to move')]], 1,
+      bi('點都在牆上，位置才是對的。對不起來，就重新點一次。', 'Only if the points lie on the walls is the place right. If they do not, click again.'),
+      [bi('位置點錯了，它一樣畫得出路線。看路線看不出來。', 'Even from a wrong place it plans a path. The path does not show the mistake.'), null, bi('位置點錯了，它一樣會走，最後還說到了。要在出發以前看。', 'Even from a wrong place it drives off, and in the end it says it has arrived. Check before it sets out.')]) },
+];
+boot();
+</script>
+</body>
+</html>

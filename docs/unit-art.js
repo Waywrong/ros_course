@@ -47,5 +47,10 @@
     reset([0, 1, 2, 3, 4, 5].map(i => P(`M250 ${52 + i * 20}H570`, 'a faint')).join('') + [...Array(17).keys()].map(i => P(`M${250 + i * 20} 52V152`, 'a faint')).join('') +
       [[250, 112], [250, 92], [270, 72], [290, 52], [310, 52], [330, 52], [350, 52], [370, 52], [390, 52], [410, 52], [430, 52]].map(([x, y]) => `<rect class="t" style="--k:${k++}" x="${x}" y="${y}" width="20" height="20" fill="currentColor" stroke="none"/>`).join('') +
       P('M404 114h40v26h-40Z') + C(434, 127, 6) + P('M442 122L484 82', 'a') + P('M470 72h20v20h-20Z')),
+    // W14 Nav2: a click puts the flag down; the path bends round the fattened pillars, and the car follows it.
+    reset([[350, 96], [460, 112]].map(([x, y]) => C(x, y, 11) + C(x, y, 25, 'a')).join('') + P('M242 90h40v26h-40Z') + C(272, 103, 6) +
+      P('M288 104C318 112 318 138 352 138S404 72 458 72S506 104 548 104', 'a') +
+      `<circle class="t hop" r="5" fill="currentColor" stroke="none" style="--k:${k++};offset-path:path('M288 104C318 112 318 138 352 138S404 72 458 72S506 104 548 104')"/>` +
+      P('M560 122V72M560 72L586 82L560 92') + P('M548 122h24')),
   ];
 })();
