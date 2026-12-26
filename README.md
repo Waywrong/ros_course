@@ -46,6 +46,7 @@ cd ~/ros2_ws && colcon build --symlink-install
 | `setup/setup_jazzy.sh` | W02（1/19） | 在 Ubuntu 24.04 上安裝課程環境 | — |
 | `setup/set_domain_id.py` | W02（1/19）、W05 | 設定 `ROS_DOMAIN_ID`：先聽同一個網路上有沒有人用同一個號碼，沒有才寫進 `~/.bashrc`；`--list` 列出現在有哪些號碼在用 | — |
 | `docs/environment-checklist.md` | W01（1/12） | 環境檢查表 | — |
+| `docs/slides/` | W00～W03 | 講義 PDF，每週上課前放進來；`W00_topic_index.pdf` 是整學期的主題索引 | — |
 | `docs/`（其他檔案） | W04 起 | 動畫講義網站，見下方 | — |
 
 週次和日期照 115 學年度行事曆：星期二第 5～7 節上課，1/12 開學；2/2、2/9 春節、4/6 兒童節補假停課，所以沒有 W11；5/25 期末上機考。完整的週次表在 W01 講義。
@@ -93,7 +94,7 @@ Open a new terminal after building. Keep your homework out of `ros_course`: make
 
 ## Contents
 
-The table above lists each folder, its week and class date, what it covers and its ROS 1 counterpart on the `main` branch. Dates follow the 2026-27 school calendar: class on Tuesdays, periods 5–7, from 1/12; no class on 2/2, 2/9 (Lunar New Year) or 4/6 (holiday), so there is no W11; the on-machine final is on 5/25. The full schedule is in the W01 slides. The [topic index](docs/topic-index.md) (in Chinese) lists which deck and page covers each idea.
+The table above lists each folder, its week and class date, what it covers and its ROS 1 counterpart on the `main` branch. Dates follow the 2026-27 school calendar: class on Tuesdays, periods 5–7, from 1/12; no class on 2/2, 2/9 (Lunar New Year) or 4/6 (holiday), so there is no W11; the on-machine final is on 5/25. The full schedule is in the W01 slides. The slides are PDFs in [`docs/slides/`](docs/slides), added before each class. The [topic index](docs/topic-index.md) (in Chinese) lists which deck and page covers each idea.
 
 ## Animated lessons
 
