@@ -113,8 +113,11 @@ add_line '# --- ROS 2 course ---'
 add_line 'source /opt/ros/jazzy/setup.bash'
 add_line 'export TURTLEBOT3_MODEL=burger'
 add_line '[ -f ~/ros2_ws/install/setup.bash ] && source ~/ros2_ws/install/setup.bash'
-# ROS_DOMAIN_ID 用老師發的號碼（1–99），見 docs/environment-checklist.md
-add_line '# export ROS_DOMAIN_ID=<老師發的號碼>   # 上課時一定要設'
+# ROS_DOMAIN_ID 用點名單上的號碼（1–99，點名時告知），由 setup/set_domain_id.py 檢查並寫入，見 docs/environment-checklist.md
+grep -q 'ROS_DOMAIN_ID=' ~/.bashrc || add_line '# export ROS_DOMAIN_ID=<點名單上的號碼>   # 上課時一定要設：執行 set_domain_id.py'
 mkdir -p ~/ros2_ws/src
 
-echo "完成。請開一個新的終端機，執行：ros2 run turtlesim turtlesim_node"
+echo "完成。接下來："
+echo "  1. 開一個新的終端機，照環境檢查表的「每週上課前：更新程式碼」做一次（第一次建置課程程式碼）"
+echo "  2. 再開一個新的終端機，執行：ros2 run turtlesim turtlesim_node"
+echo "  3. 知道點名單上的號碼後，執行：python3 ~/ros2_ws/src/ros_course/setup/set_domain_id.py"

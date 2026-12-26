@@ -106,16 +106,19 @@ git fetch origin && git reset --hard origin/ros2
 - [ ] 執行 `ros2 pkg prefix w04_pubsub` 有印出路徑（課程程式碼已經建置好）。出現 `Package not found` 的話，照上面「每週上課前：更新程式碼」做一次，再開一個新的終端機
 - [ ] `ros2 run turtlesim turtlesim_node` 有出現烏龜視窗
 - [ ] 另開一個終端機，執行 `ros2 run turtlesim turtle_teleop_key`，用方向鍵可以讓烏龜移動
-- [ ] 設定 `ROS_DOMAIN_ID`，用**老師發給你的號碼**（1–99，每人不同）：
+- [ ] 設定 `ROS_DOMAIN_ID`，用**點名單上你的號碼**（1–99，每人不同，點名時告知）。先照上面「每週上課前：更新程式碼」做一次，再執行：
   ```bash
-  echo 'export ROS_DOMAIN_ID=37' >> ~/.bashrc   # 37 換成老師發給你的號碼
-  source ~/.bashrc
-  echo $ROS_DOMAIN_ID
+  python3 ~/ros2_ws/src/ros_course/setup/set_domain_id.py
   ```
+  輸入號碼之後，它會先聽網路上有沒有人用同一個號碼，沒有才寫進 `~/.bashrc`（原本設過的會換掉）。做完開一個新的終端機，`echo $ROS_DOMAIN_ID` 要印出你的號碼
 
 **為什麼要設 `ROS_DOMAIN_ID`**：ROS 2 的程式會自動找到同一個網路上的其他 ROS 2 程式。VM 預設的網路模式（NAT）裡，同學之間其實互相看不到；但有幾週要切換成「橋接」模式，讓 VM 直接連上教室網路，例如連到別台電腦或網頁控制。到那時候，大家如果用同一個號碼，就可能控制到同學的機器人。所以從第一週起，每個人就用不同的號碼。
 
-號碼由老師依名單發，不用學號末兩碼：選修課跨系跨年級，末兩碼很容易重複，而且末兩碼是 `00` 的話等於沒設（0 就是預設值）。
+直接在電腦上裝 Ubuntu 的人、VM 用橋接的人、把 WSL 2 的網路改成 mirrored 的人，如果和同學連同一個網路（例如同一個 Wi-Fi 分享器），現在就會互相干擾，一定要設好。
+
+號碼用點名單上的，不用學號末兩碼：選修課跨系跨年級，末兩碼很容易重複，而且末兩碼是 `00` 的話等於沒設（0 就是預設值）。
+
+**出現「警告：… 有人在用」**：先核對號碼。打錯就重新輸入；沒打錯的話，可能是對方設錯，把畫面上的 IP 告訴老師，不要自己換一個號碼（會撞到點名單上的另一位同學）。**沒聽到不等於一定沒人用**：對方沒開 ROS 2、VM 用 NAT、或 Wi-Fi 擋掉 multicast 時都聽不到，所以號碼以點名單為準。想看現在有哪些號碼在用，加 `--list`（什麼都不會改）。
 
 ---
 
@@ -210,13 +213,16 @@ git fetch origin && git reset --hard origin/ros2
 - [ ] `ros2 pkg prefix w04_pubsub` prints a path (the course code is built). If it says `Package not found`, follow "Before each class: update the code" above once, then open a new terminal
 - [ ] `ros2 run turtlesim turtlesim_node` opens the turtle window
 - [ ] In a second terminal, `ros2 run turtlesim turtle_teleop_key` moves the turtle with the arrow keys
-- [ ] Set `ROS_DOMAIN_ID` to **the number the instructor gives you** (1–99, unique per student):
+- [ ] Set `ROS_DOMAIN_ID` to **your number on the class list** (1–99, unique per student, told to you at roll call). Follow "Before each class: update the code" above once, then run:
   ```bash
-  echo 'export ROS_DOMAIN_ID=37' >> ~/.bashrc   # replace 37 with the number the instructor gave you
-  source ~/.bashrc
-  echo $ROS_DOMAIN_ID
+  python3 ~/ros2_ws/src/ros_course/setup/set_domain_id.py
   ```
+  Type your number (the prompts are in Chinese). The script first listens for anyone on the network using the same number, and only writes it to `~/.bashrc` if it hears nobody (an older setting is replaced); 「完成」 means it is done. Then open a new terminal: `echo $ROS_DOMAIN_ID` must print your number
 
 **Why `ROS_DOMAIN_ID`**: ROS 2 programs find other ROS 2 programs on the same network automatically. In the VM's default network mode (NAT), classmates can't actually see each other. But in some weeks the VM is switched to "bridged" mode so it joins the classroom network directly (for example, to reach another computer or for web control). Then a shared number could let you drive a classmate's robot, so everyone uses a different number from week 1.
 
-The instructor assigns the numbers from the class list instead of using the last two digits of the student ID: in a cross-department elective those collide easily, and `00` would mean "not set" (0 is the default).
+If Ubuntu runs directly on your computer, your VM is bridged, or you switched WSL 2 to mirrored networking, and you share a network with classmates (for example one Wi-Fi access point), you can already disturb each other, so set it now.
+
+Use the class-list number, not the last two digits of your student ID: in a cross-department elective those collide easily, and `00` would mean "not set" (0 is the default).
+
+**If it says 「警告：… 有人在用」 (warning: someone is using this number)**: check the number first. If you mistyped it, type the right one. If it is right, the other person may have set theirs wrong: tell the instructor the IP shown, and don't pick another number yourself (it belongs to someone else on the list). **Hearing nobody doesn't prove the number is free**: it can't hear a computer with no ROS 2 running, it can't hear out of a NAT VM, and some Wi-Fi blocks multicast, so the class list decides. Add `--list` to see which numbers are in use now (it changes nothing).

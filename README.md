@@ -44,6 +44,7 @@ cd ~/ros2_ws && colcon build --symlink-install
 | `src/w15_web` | W15（5/4） | 網頁控制機器人：rosbridge＋turtlesim 一次開好的 launch、用 roslibjs（`www/roslib.min.js`，1.4.1）寫的網頁：連線狀態、按鈕送速度、即時顯示烏龜位置、呼叫 `/spawn`；瀏覽器直接打開 `www/index.html` | 作業 6 |
 | `src/w16_opencv` | W16（5/11） | 影像處理（OpenCV）：收 `cam2image` 的影像、用 Canny 找邊緣再送出去（`cv_bridge`，`edge_detector`）；用 OpenCV 畫烏龜走過的路（`turtle_trajectory`，開視窗也送影像）；OpenCV 視窗上的按鈕遙控烏龜（`button_teleop`，滑鼠事件） | — |
 | `setup/setup_jazzy.sh` | W02（1/19） | 在 Ubuntu 24.04 上安裝課程環境 | — |
+| `setup/set_domain_id.py` | W02（1/19）、W05 | 設定 `ROS_DOMAIN_ID`：先聽同一個網路上有沒有人用同一個號碼，沒有才寫進 `~/.bashrc`；`--list` 列出現在有哪些號碼在用 | — |
 | `docs/environment-checklist.md` | W01（1/12） | 環境檢查表 | — |
 | `docs/`（其他檔案） | W04 起 | 動畫講義網站，見下方 | — |
 

@@ -31,12 +31,12 @@
 | 想複習 | 講義 | 範例程式 |
 |---|---|---|
 | 每週上課前更新程式碼 | W02 p.9 |  |
-| 檔案和資料夾：cd、ls、cp、mv、rm | W02 p.14～16 |  |
-| 看檔案內容、萬用字元 *、Tab 補完 | W02 p.17、18 |  |
-| Permission denied、chmod | W02 p.20 |  |
-| 停掉程式：Ctrl-C、kill | W02 p.21 |  |
-| 安裝軟體：sudo apt | W02 p.22 |  |
-| 在終端機改檔案：nano、vim | W02 p.23 |  |
+| 檔案和資料夾：cd、ls、cp、mv、rm | W02 p.15～17 |  |
+| 看檔案內容、萬用字元 *、Tab 補完 | W02 p.18、19 |  |
+| Permission denied、chmod | W02 p.21 |  |
+| 停掉程式：Ctrl-C、kill | W02 p.22 |  |
+| 安裝軟體：sudo apt | W02 p.23 |  |
+| 在終端機改檔案：nano、vim | W02 p.24 |  |
 
 ## node 與 topic
 
@@ -50,7 +50,7 @@
 | rqt_graph：畫出關係圖 | W03 p.19；W04 p.19 |  |
 | 常用的 ros2 指令整理 | W03 p.17；W17 p.6 |  |
 | topic 改名（remapping） | W05 p.9～11 | [`src/w05_node`](../src/w05_node) |
-| 多台電腦通訊、ROS_DOMAIN_ID、NAT | W05 p.14～16、18 |  |
+| 多台電腦通訊、ROS_DOMAIN_ID、NAT | W02 p.10；W05 p.14～18、20 |  |
 
 ## 寫自己的 node
 
@@ -152,7 +152,7 @@
 | 作業 4：launch 畫正方形、rosbag | W09 p.26、27 |  |
 | 作業 5：用 bag 建地圖 | W13 p.28、29 |  |
 | 作業 6：網頁遙控 turtlesim | W15 p.21、22 |  |
-| 常見問題（W02～W06） | W02 p.26；W03 p.22；W04 p.20；W05 p.18；W06 p.22 |  |
+| 常見問題（W02～W06） | W02 p.27；W03 p.22；W04 p.20；W05 p.20；W06 p.22 |  |
 | 常見錯誤（W07～W10） | W07 p.22、23；W08 p.24；W09 p.23、24；W10 p.23、24 |  |
 | 常見問題（W12～W17） | W12 p.29；W13 p.27；W14 p.28；W15 p.23；W16 p.22；W17 p.11、12 |  |
 | 期末上機考的規則、考前準備 | W17 p.14、15 |  |
