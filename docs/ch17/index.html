@@ -1,0 +1,691 @@
+<!doctype html>
+<html lang="zh-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>影像：程式怎麼看一張圖</title>
+<link rel="stylesheet" href="../lib/engine.css">
+<link rel="expect" href="#bar" blocking="render"><!-- hold the first frame until the player exists, so the page transition can run -->
+<style>
+/* the last page: the cast stands above, the score and the buttons below it, all of it above the player bar */
+.card.screen.fin.cast { padding: 576px 60px 0; display: block; }
+.card.screen.fin.cast .finwrap { display: grid; grid-template-columns: auto auto; justify-content: center; align-items: center; column-gap: 44px; row-gap: 4px; }
+.card.screen.fin.cast .finwrap > :first-child:not(.kicker) { display: none; }
+.card.screen.fin.cast .kicker, .card.screen.fin.cast .prompt, .card.screen.fin.cast .acts { grid-column: 1 / -1; text-align: center; justify-content: center; margin: 0; }
+.card.screen.fin.cast .prompt { font-size: 42px; margin: 0 0 4px; }
+.card.screen.fin.cast .fb { margin: 0; }
+.card.screen.fin.cast .acts { margin-top: 12px; }
+</style>
+</head>
+<body>
+<script src="../lib/engine.js"></script>
+<script src="../lib/rooms.js"></script>
+<script src="../lib/robots.js"></script>
+<script src="../lib/screens.js"></script>
+<script src="captured.js"></script>
+<script src="audio/zh-TW/timings.js"></script>
+<script src="captions.en.js"></script>
+<script>
+'use strict';
+/* Chapter 17, tier 2: an image, as a program sees it. A picture is a sheet of squares with a number in each (cells(), every number read from the
+   captured picture); on its way through a topic it is one long tape of numbers with a label outside; cv_bridge is a tool on the program's own bench,
+   scissors and glue: it reads the label, cuts the tape by its width and lays the rows under one another. It is a library in the node, not a node, so it
+   has a sign on the bench and never a name tag. The program is a charcoal robot with round glasses.
+   Every picture is a captured one, pixel for pixel (img/, tools/ros2/ch17/data.py); blue, green and red mean the three numbers of a square here, and
+   their names or numbers always stand beside them. */
+const CHAPTER = { number: 17, title: '影像：程式怎麼看一張圖', minutes: 7, language: 'zh-TW', languages: ['en'], lead: false };   /* every opening is timed by hand */
+
+/* ---------- the captures (captured.js) ---------- */
+const C = CAPTURED, SKIP = '⋮', MONO = ROOMS.mono;
+const shortTs = l => l.replace(/\[\d+\.\d+\]/, '[…]');
+const lineOf = (L, s) => { const l = L.find(x => x.includes(s)); if (!l) throw new Error(`ch17: no line with ${s}`); return l; };
+const codeOf = k => CODE[k].replace(/\s+#.*$/, '');                                                  /* a line of the course's program without the comment at its end */
+const show3 = v => `(${v.join(', ')})`;                                                              /* as Python writes a colour */
+
+/* ---------- colours ---------- */
+const CL = { wall: '#f3ebdd', bad: '#e0503f', good: '#3f8a4d', grey: '#b3ada3', greyDk: '#8d877d', ts: '#4556ff', pen: '#b3b8ff', tsChrome: '#d9d3c8', wood: '#c9955c', woodDk: '#9e6f3d', woodLt: '#dbb07c', mark: '#ffb300' };
+const CH = [['藍', '#2a62d8', '#cfddfb'], ['綠', '#23873b', '#cdebd2'], ['紅', '#d3242b', '#f8d0d1']];        /* the three numbers of a square, in OpenCV's order */
+const TAPEC = { paper: '#fffdf4', line: '#8a7d66', seam: '#b4542a' };
+/* the program: charcoal with a pale edge and round glasses; no other robot of the book is black */
+ROBOT.eye17 = { body: '#3a3e46', dark: '#1f2228', light: '#cfd3d9', name: 'edge_detector' };
+Object.assign(ROBOT_POSE, { bench: { L: [52, 24], R: [52, 24], head: 0 }, cutR: { L: [52, 24], R: [70, 100], head: 6 }, takeBoth: { L: [70, 100], R: [70, 100], head: 0 }, read: { L: [30, 150], R: [40, 30], head: -7 } });
+const Q_CARD = { x: 870, y: 24, w: 700, cls: 'side', maxH: 840 };
+
+/* ---------- small helpers (as in ch04-ch16) ---------- */
+const clamp01 = q => Math.max(0, Math.min(1, q));
+const ease2 = q => q < .5 ? 2 * q * q : 1 - 2 * (1 - q) * (1 - q);
+const popIn = (e, t, d = .45) => { put(e, { o: 0, s: .6 }); tw(e, { o: 1, s: 1 }, t, d, back); return e; };
+const fadeIn = (e, t, d = .4) => { put(e, { o: 0 }); tw(e, { o: 1 }, t, d); return e; };
+function pill(p, main, sub, { x, y, bg, ink = '#fff', size = 28, point = 0, side = 'down', px = 0, line, font = UI } = {}) {
+  const g = G(p, { x, y, o: 0 });
+  ctx2d.font = `700 ${size}px ${font}`; const w1 = ctx2d.measureText(main).width;
+  ctx2d.font = `500 ${size * .82}px ${font}`; const w2 = sub ? ctx2d.measureText(' ' + sub).width : 0;
+  const w = w1 + w2 + size * 1.1, h = size * 1.55, k = side === 'up' ? -1 : 1, attrs = { fill: bg, stroke: line || 'none', 'stroke-width': 3 };
+  const sx = side === 'right' ? -1 : 1;
+  if (point) path(g, side === 'left' || side === 'right' ? `M${sx * (-w / 2 + 4)} ${px - 12}L${sx * (-w / 2 - point)} ${px}L${sx * (-w / 2 + 4)} ${px + 12}Z`
+    : `M${px - 13} ${k * (h / 2 - 2)}L${px} ${k * (h / 2 + point)}L${px + 13} ${k * (h / 2 - 2)}Z`, attrs);
+  mk('rect', { x: -w / 2, y: -h / 2, width: w, height: h, rx: h / 2, ...attrs }, g);
+  if (point && line) path(g, side === 'left' || side === 'right' ? `M${sx * (-w / 2 + 5.5)} ${px - 10}V${px + 10}` : `M${px - 11} ${k * (h / 2 - 1.5)}H${px + 11}`, { stroke: bg, 'stroke-width': 4 });
+  const t = put(mk('text', { 'font-size': size, 'font-weight': 700, 'font-family': font, fill: ink }, g), { x: -w / 2 + size * .55, y: size * .36 });
+  t.textContent = main; t.style.whiteSpace = 'pre';
+  if (sub) { const ts = mk('tspan', { 'font-size': size * .82, 'font-weight': 500 }, t); ts.textContent = ' ' + sub; }
+  return Object.assign(g, { w, h });
+}
+const note = (p, words, x, y, color = ROOMS.ink, o = {}) => pill(p, words, null, { x, y, bg: '#fffdf8', ink: ROOMS.ink, line: color, size: 26, ...o });
+function stepTag(p, k, words, { x, y, color = ROOMS.ink, size = 32, side = 'right', o = 0 }) {
+  const g = G(p, { x, y, o }), r = size * .95;
+  const pl = pill(g, words, null, { x: 0, y: 0, bg: '#fffdf8', ink: ROOMS.ink, line: color, size });
+  put(pl, { o: 1, x: (side === 'left' ? -1 : 1) * (pl.w / 2 + r * .7) });
+  mk('circle', { r, fill: color, stroke: '#fffdf8', 'stroke-width': 4 }, g);
+  T(g, String(k), { y: size * .36, size: size * 1.05, weight: 800, fill: '#fff', anchor: 'middle' });
+  return Object.assign(g, { pill: pl });
+}
+const tokenBox = (p, x, y, w, size, stroke) => { const top = y - .78 * size - 4, bot = y + .24 * size + 6; return put(mk('rect', { x: x - 4, y: top, width: w + 8, height: bot - top, rx: 6, fill: 'none', stroke, 'stroke-width': 3 }, p), { o: 0 }); };
+function termBox(tp, row, line, str, { stroke = SCREENS.str, nth = 0 } = {}) {
+  let k = -1; for (let i = 0; i <= nth; i++) k = line.indexOf(str, k + 1);
+  return tokenBox(tp, tp.x + 14 + screensWidth(line.slice(0, k), tp.size), tp.y + 34 + 10 + (row + .7) * tp.lineH, screensWidth(str, tp.size), tp.size, stroke);
+}
+const term = (p, lines, at, { rows = 4, size = 22, title, o = 0, y } = {}) => termPanel(p, lines, { ...at, ...(y != null ? { y } : {}), rows, size, title, titleSize: 22, o });
+const gone = (e, t, d = .3) => tw(e, { o: 0 }, t, d);
+const note2 = (p, words, x, y, color, o = {}) => { const e = note(p, words, 0, y, color, o); put(e, { x: x + e.w / 2 }); return e; };   /* placed by its left edge */
+const plain = p => mk('rect', { x: -400, y: -100, width: 2400, height: 1100, fill: CL.wall }, p);
+const arrowTo = (p, [ax, ay], [bx, by], color, { w = 6, dash, o = 0 } = {}) => {
+  const a = Math.atan2(by - ay, bx - ax), h = 8 + w * 1.6, g = G(p, { o });
+  path(g, `M${ax} ${ay}L${bx} ${by}`, { stroke: color, 'stroke-width': w, ...(dash ? { 'stroke-dasharray': dash } : {}) });
+  path(g, `M${bx - h * Math.cos(a - .5)} ${by - h * Math.sin(a - .5)}L${bx} ${by}L${bx - h * Math.cos(a + .5)} ${by - h * Math.sin(a + .5)}`, { stroke: color, 'stroke-width': w }); return g;
+};
+const cross = (p, x, y, r = 16, o = 0) => { const g = G(p, { x, y, o }); mk('circle', { r, fill: CL.bad, stroke: '#fffdf8', 'stroke-width': 4 }, g); path(g, `M${-r * .4} ${-r * .4}L${r * .4} ${r * .4}M${r * .4} ${-r * .4}L${-r * .4} ${r * .4}`, { stroke: '#fff', 'stroke-width': 4.5 }); return g; };
+const tickMark = (p, x, y, r = 16, o = 0) => { const g = G(p, { x, y, o }); mk('circle', { r, fill: CL.good, stroke: '#fffdf8', 'stroke-width': 4 }, g); path(g, `M${-r * .45} 0L${-r * .1} ${r * .38}L${r * .48} ${-r * .34}`, { stroke: '#fff', 'stroke-width': 4.5 }); return g; };
+const last = (...ts) => Math.max(...ts);                                                             /* the latest of these times: a mark, and the end of what must come first */
+const lerp = (a, b, q) => [a[0] + (b[0] - a[0]) * q, a[1] + (b[1] - a[1]) * q], r1 = v => Math.round(v * 10) / 10;
+const setD = (e, d) => { if (e.getAttribute('d') !== d) e.setAttribute('d', d); };
+const pw = (...pts) => t => { let i = 0; while (i < pts.length - 2 && t >= pts[i + 1][0]) i++; const [a, b] = [pts[i], pts[i + 1]]; return a[1] + (b[1] - a[1]) * clamp01((t - a[0]) / (b[0] - a[0])); };      /* bag seconds by the beat's clock */
+const setT = (e, s) => { if (e.textContent !== s) e.textContent = s; };
+const board = (p, x, y, w, h, line = '#e0d8c6', o = 1) => { const g = G(p, { o }); mk('rect', { x, y, width: w, height: h, rx: 18, fill: '#fffdf8', stroke: line, 'stroke-width': 4 }, g); return g; };
+const words = (p, s, x, y, o = {}) => T(p, s, { x, y, size: 30, weight: 700, fill: ROOMS.ink, anchor: 'middle', ...o });
+const bigQ = (p, x, y, size = 120, color = CL.bad) => { const g = G(p, { x, y, o: 0 }); mk('circle', { r: size * .62, fill: '#fffdf8', stroke: color, 'stroke-width': 6 }, g); T(g, '?', { y: size * .36, size, weight: 800, fill: color, anchor: 'middle' }); return g; };
+function mouse(p, x, y, t) { const g = G(p, { x, y, o: 0 }), ring = put(mk('circle', { r: 26, fill: 'none', stroke: CL.bad, 'stroke-width': 6 }, g), { o: 0, s: .3 }); path(g, 'M0 0L0 34L9 27L15 42L22 39L16 25L27 24Z', { fill: '#fff', stroke: ROOMS.ink, 'stroke-width': 3.5, 'stroke-linejoin': 'round' }); tw(g, { o: 1 }, t, .15); g.go = (t0, x1, y1, d = .5) => { tw(g, { x: x1, y: y1 }, t0, d, soft); return t0 + d; }; g.click = t0 => { tw(ring, { o: 1, s: 1 }, t0, .12); tw(ring, { o: 0 }, t0 + .15, .2); tw(ring, { s: .3 }, t0 + .4, .01); return t0 + .2; }; return g; }
+const part = (a, b, q) => a + (b - a) * q;
+const popIn2 = (e, t, s, d = .45) => { put(e, { o: 0, s: s * .6 }); tw(e, { o: 1, s }, t, d, back); return e; };
+function runTerm(tp, lines, plan, D, { until = Infinity } = {}) {
+  const cur = put(mk('rect', { x: 0, y: -tp.size * .82, width: tp.size * .56, height: tp.size * 1.06, fill: '#ece6da' }, tp), { o: 0 });
+  clockRun(t => {
+    let q = null; for (const s of plan) if (t >= s[0]) q = s;
+    if (!q) { tp.show(0); return put(cur, { o: 0, x: tp.x, y: tp.y }); }
+    const [t0, n, k0, k1, cps = 40] = q, ty = k1 != null, k = ty ? Math.min(k1, k0 + Math.max(0, Math.floor((t - t0) * cps))) : 0; tp.show(n, k);
+    const all = n + (k ? 1 : 0), used = Math.min(all, tp.rows), end = ty || used >= tp.rows, str = !all ? '' : ty ? lines[n].slice(0, k) : end ? lines[all - 1] : '', w = str ? screensWidth(str, tp.size) : 0, busy = ty && k > k0 && k < k1;
+    put(cur, { x: Math.round(tp.x + 14 + (str ? w + 3 : 0)), y: Math.round(tp.y + 44 + ((end ? Math.max(1, used) - 1 : used) + .7) * tp.lineH), o: t < until && (busy || t % 1 < .55) && w < tp.w - 26 - tp.size * .56 ? .85 : 0 });
+  }, D, { tail: true });
+  return tp;
+}
+const typeLen = (k0, k1, cps = 40) => (k1 - k0) / cps + .05;
+const typing = (t, n, line, cps = 40) => [[t, n, 2, line.length, cps], t + typeLen(2, line.length, cps)];
+const throb = (e, t, w) => { tw(e, { 'a_stroke-width': w * 1.9 }, t, .15); tw(e, { 'a_stroke-width': w }, t + .2, .25); };
+/* a voice that takes its time, and small answers to it (as in chapter 15) */
+const headD = ([x, y], n, h) => `M${r1(x - h * Math.cos(n - .5))} ${r1(y - h * Math.sin(n - .5))}L${r1(x)} ${r1(y)}L${r1(x - h * Math.cos(n + .5))} ${r1(y - h * Math.sin(n + .5))}`;
+function arrowGrow(p, a, b, color, t, { w = 6, d = .35 } = {}) {
+  const g = arrowTo(p, a, b, color, { w }), n = Math.atan2(b[1] - a[1], b[0] - a[0]), [s, e] = g.querySelectorAll('path'); tw(g, { o: 1 }, t, .02);
+  prog(q => { const c = lerp(a, b, Math.max(.06, q)); setD(s, `M${a[0]} ${a[1]}L${r1(c[0])} ${r1(c[1])}`); setD(e, headD(c, n, 8 + w * 1.6)); }, t, d, soft); g.end = t + d; return g;
+}
+const hang = (e, t) => { put(e, { o: 0, r: -16 }); tw(e, { o: 1 }, t, .12); tw(e, { r: 9 }, t, .22, soft); tw(e, { r: -4 }, t + .22, .2, soft); tw(e, { r: 0 }, t + .42, .2, soft); return t + .45; };
+const thump = (e, t, k = 1.12) => { tw(e, { s: k }, t, .12, out); tw(e, { s: 1 }, t + .12, .25); return t + .37; };
+const fill = (a, b, every, f) => { for (let t = a + every, k = 0; t < b - .6; t += every, k++) f(t, k); };
+const thumpAt = (e, t, s, k = 1.15) => { tw(e, { s: s * k }, t, .12, out); tw(e, { s }, t + .12, .25); };
+function rateBadge(p, spans) { spans.forEach(([t0, t1, rate]) => { if (Math.abs(rate - 1) < .08) return; const slow = rate < 1, k = slow ? 1 / rate : rate, b = pill(p, slow ? '放慢' : '快轉', `${+k.toFixed(1)} 倍`, { x: 0, y: 852, bg: '#3d3833', ink: '#fff', size: 24 }); put(b, { x: 1584 - b.w / 2 }); tw(b, { o: .92 }, t0, .3); if (t1 != null) tw(b, { o: 0 }, t1, .3); }); }
+function lightRun(p, at, t, d, { color = '#ffb300', r = 13, back = false } = {}) { const g = G(p, { o: 0 }), a = at(0); mk('circle', { r: r * 1.8, fill: color, 'fill-opacity': .28 }, g); mk('circle', { r, fill: color, stroke: '#fffdf6', 'stroke-width': 4 }, g); put(g, { x: a[0], y: a[1] }); tw(g, { o: 1 }, t, .06); prog(q => { const [x, y] = at(back ? (q < .7 ? q / .7 : 1 - .16 * Math.sin((q - .7) / .3 * Math.PI)) : q); put(g, { x: r1(x), y: r1(y) }); }, t, d, soft); tw(g, { o: 0 }, t + d + .15, .2); g.end = t + d; return g; }
+const term22 = (p, lines, at, o = {}) => { const tp = term(p, lines, at, { rows: lines.length, size: 22, title: '終端機', o: 1, ...o }); if (tp.size < 21.9) throw new Error(`ch17: terminal type ${tp.size}: ${lines[0]}`); return tp; };
+const curve = (a, b, sag) => { const c = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2 + sag]; return { d: `M${a.map(r1).join(' ')}Q${c.map(r1).join(' ')} ${b.map(r1).join(' ')}`, at: q => lerp(lerp(a, c, q), lerp(c, b, q), q) }; };
+/* something that travels: at(q) for q from 0 to 1, from t over d; it is there only on its way (or stays at the end) */
+function ride(e, at, t, d, { stay = false } = {}) { const [x, y] = at(0); put(e, { x, y, o: 0 }); tw(e, { o: 1 }, t, .12); prog(q => { const [a, b] = at(q); put(e, { x: r1(a), y: r1(b) }); }, t, d, soft); if (!stay) tw(e, { o: 0 }, t + d, .15); return t + d; }
+/* a frame round something, laid on when it is spoken of */
+const frame = (p, x, y, w, h, color = CL.bad, sw = 5) => put(mk('rect', { x, y, width: w, height: h, rx: 10, fill: 'none', stroke: color, 'stroke-width': sw }, p), { o: 0 });
+
+
+/* ---------- the book's cast, each one as its own chapter draws it (copied from there) ---------- */
+ROBOT.counter = { body: '#9fd07a', dark: '#5e9a43', light: '#d4ecc2', name: 'counter_node' };                 /* chapter 6 */
+ROBOT.server = { body: '#4d8ed8', dark: '#2d64a6', light: '#aacdf2', name: 'server' };
+ROBOT.client = { body: '#e47cb4', dark: '#b04f88', light: '#f6c6e0', name: 'client' };
+ROBOT.client2 = { body: '#fbdcea', dark: '#8f2f66', light: '#fff4f9', name: 'client' };
+ROBOT.param = { body: '#a8734e', dark: '#6b442a', light: '#dfc4a9', name: 'my_node04' };
+ROBOT.bag = { body: '#36527f', dark: '#1e3154', light: '#b9c9e2', name: 'rosbag' };
+ROBOT.bridge = { body: '#fbfaf5', dark: '#46505f', light: '#e4e9ef', name: 'rosbridge' };
+const TEAM = {
+  amcl: { zh: '認路', name: 'amcl', body: '#9a68c4', dark: '#6b3d94', light: '#d8bdea' },
+  plan: { zh: '找路', name: 'planner_server', body: '#58a765', dark: '#2c7440', light: '#b9dfc0' },
+  ctrl: { zh: '開車', name: 'controller_server', body: '#cf5b4a', dark: '#94352a', light: '#f0b9b0' },
+  boss: { zh: '指揮', name: 'bt_navigator', body: '#d5a32c', dark: '#8f6a10', light: '#f3dd9f' },
+};
+Object.entries(TEAM).forEach(([k, v]) => { ROBOT[k] = { body: v.body, dark: v.dark, light: v.light, name: v.zh }; });
+const ICON = {                                   /* on each one's chest */
+  amcl: g => { path(g, 'M-7 15V-15', { stroke: '#fff', 'stroke-width': 5 }); path(g, 'M-6 -15L14 -8L-6 -1Z', { fill: '#fff', stroke: '#fff', 'stroke-width': 2 }); },
+  plan: g => { path(g, 'M-14 13C-14 -4 12 8 12 -10', { stroke: '#fff', 'stroke-width': 5, 'stroke-dasharray': '7 6' }); mk('circle', { cx: 12, cy: -13, r: 5, fill: '#fff' }, g); },
+  ctrl: g => { mk('circle', { r: 14, fill: 'none', stroke: '#fff', 'stroke-width': 5 }, g); path(g, 'M-13 0H13M0 0V13', { stroke: '#fff', 'stroke-width': 4 }); },
+  boss: g => { path(g, 'M-15 -5L8 -14V14L-15 5Z', { fill: '#fff', stroke: '#fff', 'stroke-width': 2 }); path(g, 'M14 -8Q19 0 14 8', { stroke: '#fff', 'stroke-width': 4 }); },
+};
+function mate(p, k, { x, y, s = 1, o = 1, pose } = {}) {
+  const g = G(p, { x, y, o }), halo = put(mk('ellipse', { cx: 0, cy: -160 * s, rx: 128 * s, ry: 196 * s, fill: '#ffd34d', 'fill-opacity': .45 }, g), { o: 0 }), rb = robot(g, k, { x: 0, y: 0, s, pose }), ic = G(rb, { x: 0, y: -118 });
+  mk('circle', { r: 30, fill: TEAM[k].dark }, ic); ICON[k](ic); return Object.assign(g, { rb, halo, k, light(t, d = .3) { tw(halo, { o: 1 }, t, d); return g; } });
+}
+const CANVAS = { front: '#dcc89f', dark: '#8f7a55', back: '#a8916a', in: '#6f5d40' };
+const BOT = ROBOT.bag.dark;
+function bagArt(p, { x = 0, y = 0, s = 1, o = 1, r = 0, peek = 6, full = 0, label = null, loops = false } = {}) {
+  const g = G(p, { x, y, s, o, r });
+  if (loops) path(g, 'M-30 -92Q-30 -146 0 -146Q30 -146 30 -92', { stroke: CANVAS.dark, 'stroke-width': 7, fill: 'none' });
+  path(g, 'M-56 -98H56L50 -8H-50Z', { fill: CANVAS.in, stroke: CANVAS.dark, 'stroke-width': 3 });
+  const inside = G(g), slips = [...Array(peek)].map((_, i) => {
+    const e = G(inside, { x: -36 + (i * 29) % 73, y: -96 - (i * 7) % 17, r: (i * 11) % 23 - 11, o: i < full ? 1 : 0 });
+    mk('rect', { x: -18, y: -14, width: 36, height: 46, rx: 4, fill: ROOMS.yellow, stroke: ROOMS.yellowDk, 'stroke-width': 2.5 }, e); mk('rect', { x: -11, y: -7, width: 22, height: 9, rx: 3, fill: 'none', stroke: BOT, 'stroke-width': 2.5 }, e); return e;
+  });
+  path(g, 'M-60 -88Q0 -74 60 -88L54 -8Q53 0 45 0H-45Q-53 0 -54 -8Z', { fill: CANVAS.front, stroke: CANVAS.dark, 'stroke-width': 3 });
+  path(g, 'M-59 -80Q0 -66 59 -80', { stroke: BOT, 'stroke-width': 6, fill: 'none' }); path(g, 'M-50 -10H50', { stroke: CANVAS.dark, 'stroke-width': 2, 'stroke-dasharray': '6 5' });
+  let tag = null;
+  if (label) { const fs = Math.max(13, 24 / s), w = screensWidth(label, fs) + fs * .9; tag = G(g, { y: -38 }); mk('rect', { x: -w / 2, y: -fs * .85, width: w, height: fs * 1.7, rx: fs * .3, fill: '#fffdf6', stroke: BOT, 'stroke-width': 3 / Math.sqrt(s) }, tag); T(tag, label, { y: fs * .35, size: fs, weight: 700, fill: BOT, anchor: 'middle', font: MONO }); }
+  return Object.assign(g, { slips, tag, inside, slip(i, t) { tw(slips[i % peek], { o: 1 }, t, .12); return g; } });
+}
+function plateG(parent, str, who, s, o = 1) {
+  const c = ROBOT[who], g = G(parent, { y: 0, o }), tw0 = (ctx2d.font = `700 37px ${UI}`, ctx2d.measureText(str).width), fs = Math.max(Math.min(/[gpqy]/.test(str) ? 33 : 37, 37 * 130 / tw0), 22.5 / s), w = tw0 * fs / 37 + 18;
+  mk('rect', { x: -w / 2, y: -23, width: w, height: 46, rx: 10, fill: ROBOT.tag, stroke: c.dark, 'stroke-width': 3 }, g); T(g, str, { y: fs * (/[gpqy]/.test(str) ? .28 : .36), size: fs, weight: 700, fill: c.dark, anchor: 'middle' });
+  return g;
+}
+const plate = (rb, str, o = 1) => put(plateG(rb.tag.parentNode, str, rb.who, st(rb).s, o), { y: -90 });
+function bagBot(p, { side = 1, full = 0, bag = true, ...o } = {}) {
+  const rb = robot(p, 'bag', o), body = rb.tag.parentNode;
+  body.querySelectorAll('circle').forEach(c => { if (c.getAttribute('r') === '15' && Math.abs(+c.getAttribute('cx')) === 84) [0, 1, 2].forEach(k => { const a = k * 2.094 + .5; mk('circle', { cx: +c.getAttribute('cx') + 8 * Math.cos(a), cy: 8 * Math.sin(a), r: 3.6, fill: ROBOT.bag.dark }, c.parentNode); }); });
+  if (bag) {
+    const strap = path(body, `M${-side * 62} -160Q${side * 10} -128 ${side * 84} -100`, { stroke: CANVAS.dark, 'stroke-width': 11, fill: 'none' }); body.insertBefore(strap, rb.tag);
+    rb.bag = bagArt(body, { x: side * 126, y: -10, s: .98, full }); body.insertBefore(rb.bag, body.lastChild.previousSibling.previousSibling);     /* under the hands */
+    rb.mouth = () => { const S0 = st(rb); return [S0.x + S0.s * side * 126, S0.y - S0.s * 110]; };
+  }
+  rb.plate = plate(rb, ROBOT.bag.name); return rb;
+}
+function counterBot(p, D, { x, y = 0, s = 1, tag = false, o = 1 } = {}) {
+  const rb = robot(p, 'counter', { x, y, s, o });
+  const body = rb.querySelector(':scope > g'), disp = mk('g', {});
+  body.insertBefore(disp, rb.tag);
+  mk('rect', { x: -46, y: -158, width: 92, height: 48, rx: 10, fill: ROBOT.screen }, disp);
+  const num = T(disp, '', { x: 0, y: -122, size: 36, weight: 800, fill: '#c8f5a8', anchor: 'middle', font: MONO });
+  let last = null;
+  rb.count = n => { const v = n == null ? '' : String(n); if (v !== last) { last = v; num.textContent = v; } return rb; };
+  if (tag) put(rb.tag, { o: 1, s: 1 });
+  return rb;
+}
+function translator(p, { x = 0, y = 0, s = 1, pose = 'both', o = 1 } = {}) {
+  const rb = robot(p, 'bridge', { x, y, s, pose, o }), body = rb.tag.parentNode, head = rb.glow.parentNode.parentNode, C_ = ROBOT.bridge;
+  rb.querySelectorAll('rect').forEach(e => { if (e.getAttribute('fill') === C_.body && +e.getAttribute('width') > 100) { e.setAttribute('stroke', C_.dark); e.setAttribute('stroke-width', 6); } });
+  head.querySelectorAll('path').forEach(e => { if (e.getAttribute('fill') === C_.dark) e.remove(); });                                    /* the shade under the chin shows past a white head */
+  const ch = mk('g', {}, body); body.insertBefore(ch, rb.tag); mk('rect', { x: -54, y: -158, width: 108, height: 82, rx: 14, fill: '#fff', stroke: C_.dark, 'stroke-width': 4 }, ch); path(ch, 'M0 -156V-78', { stroke: C_.dark, 'stroke-width': 3 });
+  path(ch, 'M-32 -138q-8 0 -8 9q0 11 -7 12q7 1 7 12q0 9 8 9M-20 -138q8 0 8 9q0 11 7 12q-7 1 -7 12q0 9 -8 9', { stroke: LINE, 'stroke-width': 5, fill: 'none' });
+  mk('circle', { cx: 28, cy: -117, r: 15, fill: ROOMS.glass, stroke: ROOMS.violet, 'stroke-width': 7 }, ch);
+  path(head, 'M-88 -8Q-92 -78 0 -78Q92 -78 88 -8', { stroke: C_.dark, 'stroke-width': 11, fill: 'none' }); path(head, 'M-86 16Q-84 50 -40 46', { stroke: C_.dark, 'stroke-width': 6, fill: 'none' }); mk('circle', { cx: -36, cy: 45, r: 8, fill: LINE, stroke: C_.dark, 'stroke-width': 3 }, head);
+  return rb;
+}
+const LINE = '#2f9e5b', deg = r => r * 180 / Math.PI;
+const lidAt = (t, k = 0) => { const q = (t + .7 + k * 1.3) % 3.1; return q < .16 ? Math.max(.12, Math.abs(q / .08 - 1)) : 1; };
+function car(p, { x, y, u, r = 0, o = 1 }) {          /* u: px to the metre of the car itself */
+  const g = G(p, { x, y, r: -deg(r), o }), [L, B] = URDF.body.map(v => v * u), [wx, wy] = URDF.wheel.map(v => v * u), sw = Math.max(2.5, u * .006);
+  [-1, 1].forEach(s => { mk('rect', { x: wx - URDF.wr * u, y: s * wy - URDF.ww * u / 2, width: 2 * URDF.wr * u, height: URDF.ww * u, rx: u * .008, fill: '#2b2f36' }, g); });
+  mk('rect', { x: -L / 2, y: -B / 2, width: L, height: B, rx: u * .035, fill: '#3f73c9', stroke: '#27498a', 'stroke-width': sw }, g);
+  mk('rect', { x: -L * .42, y: -B * .36, width: L * .42, height: B * .72, rx: u * .02, fill: '#6f9be0' }, g);
+  [-1, 1].forEach(s => mk('rect', { x: L / 2 - u * .016, y: s * B * .33 - u * .014, width: u * .012, height: u * .028, rx: u * .005, fill: '#ffe79a' }, g));
+  const h = G(g, { x: URDF.lidar[0] * u, y: 0 }), R = URDF.lr * u; g.head = h;
+  mk('circle', { r: R, fill: '#ee9433', stroke: '#a65a10', 'stroke-width': sw }, h);
+  const eyes = [-1, 1].flatMap(s => [mk('ellipse', { cx: R * .38, cy: s * R * .4, rx: R * .27, ry: R * .27, fill: '#fff' }, h), mk('ellipse', { cx: R * .47, cy: s * R * .4, rx: R * .13, ry: R * .13, fill: '#2a2a2a' }, h)]);
+  /* eyes shut (it only counts its steps) and open (the lidar looks): lids over the eyes */
+  const lids = g.lids = G(h, { o: 0 }); [-1, 1].forEach(s => { mk('ellipse', { cx: R * .38, cy: s * R * .4, rx: R * .33, ry: R * .33, fill: '#ee9433' }, lids); path(lids, `M${R * .3} ${s * R * .4 - R * .25}Q${R * .62} ${s * R * .4} ${R * .3} ${s * R * .4 + R * .25}`, { stroke: '#7a4208', 'stroke-width': Math.max(2.5, R * .1) }); });
+  g.shut = (t, on = true) => { tw(lids, { o: on ? 1 : 0 }, t, .2); return g; };
+  g.turn = (a, t, d) => { tw(g, { r: -deg(a) }, t, d, soft); return t + d; };
+  /* it blinks (its lids close along the way it looks); look(t): the lidar's own turn, degrees */
+  g.live = (D, look = null, k = 0) => { let was = ''; clockRun(t => { const l = Math.round(lidAt(t, k) * 20) / 20, a = look ? Math.round(look(t) * 2) / 2 : null, id = l + ' ' + a; if (id === was) return; was = id; eyes.forEach((e, i) => e.setAttribute('rx', R * (i % 2 ? .13 : .27) * l)); if (a !== null) put(h, { r: a }); }, D, { tail: true }); return g; };
+  return g;
+}
+/* ---------- turtlesim, as in chapters 8 to 10 ---------- */
+function turtlesimWin(p, { x, y, size }) {
+  const g = G(p);
+  mk('rect', { x: x - 8, y: y - 40, width: size + 16, height: size + 48, rx: 10, fill: CL.tsChrome }, g);
+  T(g, 'TurtleSim', { x: x + size / 2, y: y - 13, size: 22, weight: 700, fill: '#57524b', anchor: 'middle' });
+  [0, 1, 2].forEach(k => mk('circle', { cx: x + size - 44 + k * 18, cy: y - 20, r: 6, fill: k === 2 ? '#e8743b' : '#9a948b' }, g));
+  mk('rect', { x, y, width: size, height: size, fill: CL.ts }, g);
+  const at = (tx, ty) => [x + tx / FIELD * size, y + size - ty / FIELD * size];
+  return { g, at, pen: G(g), x, y, size };
+}
+function turtle(p, { x, y, th = 0, s = 1, shell = '#6fae5d', o = 1 }) {
+  const g = G(p, { x, y, s, o, r: -th * 180 / Math.PI }), skin = '#b7dc8f', line = '#3e6b35';
+  [[11, 15], [11, -15], [-11, 15], [-11, -15]].forEach(([lx, ly]) => mk('ellipse', { cx: lx, cy: ly, rx: 7, ry: 5, fill: skin, stroke: line, 'stroke-width': 2 }, g));
+  path(g, 'M-20 -3L-31 0L-20 3Z', { fill: skin, stroke: line, 'stroke-width': 2 });
+  mk('circle', { cx: 24, cy: 0, r: 8, fill: skin, stroke: line, 'stroke-width': 2 }, g);
+  [-3.5, 3.5].forEach(ey => mk('circle', { cx: 27, cy: ey, r: 1.8, fill: '#26331f' }, g));
+  mk('ellipse', { rx: 20, ry: 16, fill: shell, stroke: line, 'stroke-width': 3 }, g);
+  path(g, 'M-7 -6L7 -6L11 0L7 6L-7 6L-11 0Z M-7 -6L-12 -13M7 -6L12 -13M-7 6L-12 13M7 6L12 13', { stroke: line, 'stroke-width': 2, fill: 'none' });
+  return g;
+}
+
+/* ---------- the picture as a picture ---------- */
+let clipNo = 0;
+const PICTURE = { burger_a: [320, 240], burger_b: [320, 240] }, sizeOf = k => PICTURE[k] || SIZES[k];
+/* a captured picture, or the piece [x, y, w, h] of it, as wide as w on the stage; frame i of the burgers. g.look(x, y, w, h) shows another piece, g.at(x, y)
+   is where a pixel's corner lies on the stage. Large pixels stay square; a picture drawn at about its own size (soft) is smoothed, or its thin lines would drop out */
+function pix(p, key, { x, y, w, view, frame: f0 = 0, o = 1, line = '#5f5a52', sw = 4, soft = false } = {}) {
+  const [iw, ih] = sizeOf(key), V = view || [0, 0, iw, ih], h_ = w * V[3] / V[2], g = G(p, { o }), sheet = key.startsWith('burger');
+  const s = mk('svg', { x, y, width: w, height: h_, preserveAspectRatio: 'none', overflow: 'hidden' }, g), im = mk('image', { href: `img/${key}.png`, width: iw * (sheet ? 6 : 1), height: ih * (sheet ? 4 : 1) }, s); im.style.imageRendering = soft ? 'auto' : 'pixelated';
+  if (line) mk('rect', { x: x - sw / 2, y: y - sw / 2, width: w + sw, height: h_ + sw, rx: 3, fill: 'none', stroke: line, 'stroke-width': sw }, g);
+  let cur = V, fr = f0, was = ''; const set = () => { const v = [cur[0] + fr % 6 * iw * sheet, cur[1] + Math.floor(fr / 6) * ih * sheet, cur[2], cur[3]].map(q => Math.round(q * 1000) / 1000).join(' '); if (v !== was) { was = v; s.setAttribute('viewBox', v); } return g; }; set();
+  g.setAttribute('data-k', 'pix'); g.setAttribute('data-key', key);
+  return Object.assign(g, { x, y, w, h: h_, look(...v) { cur = v; return set(); }, frame(i) { fr = i; g.setAttribute('data-frame', i); return set(); }, at: (px, py) => [x + (px - cur[0]) * w / cur[2], y + (py - cur[1]) * h_ / cur[3]], k: w / V[2], svg: s,
+    /* only its first q rows, of 1 (the bridge lays them down one by one) */
+    rows(q) { const k = Math.max(.001, q); if (g.q17 === k) return g; g.q17 = k; s.setAttribute('height', h_ * k); cur = [V[0], V[1], V[2], V[3] * k]; return set(); },
+    /* or its first q columns; at0 goes on speaking of the whole piece */
+    cols(q) { const k = Math.max(.001, q); if (g.q17 === k) return g; g.q17 = k; s.setAttribute('width', w * k); cur = [V[0], V[1], V[2] * k, V[3]]; return set(); }, at0: (px, py) => [x + (px - V[0]) * w / V[2], y + (py - V[1]) * h_ / V[3]] });
+}
+const grey = v => `#${Math.round(v).toString(16).padStart(2, '0').repeat(3)}`, bgrOf = ([b, g, r]) => `#${[r, g, b].map(v => v.toString(16).padStart(2, '0')).join('')}`;
+/* squares with their numbers: v a table of greys, or of [blue, green, red] (no numbers then); c the side of a square. gap: room between the rows */
+function cells(p, v, { x, y, c, num = true, size = c * .36, gap = 0, line = '#8b8375', o = 1 } = {}) {
+  const g = G(p, { o }), face = G(g), nums = G(g), R = v.map(() => []), at = (i, j) => [x + j * c, y + i * (c + gap)]; g.setAttribute('data-k', 'cells');
+  const n = v.map((row, i) => row.map((q, j) => { const [cx, cy] = at(i, j), col = Array.isArray(q) ? bgrOf(q) : grey(q); R[i][j] = mk('rect', { x: cx, y: cy, width: c, height: c, fill: col, stroke: line, 'stroke-width': 2 }, face); return Array.isArray(q) || !num ? null : T(nums, String(q), { x: cx + c / 2, y: cy + c / 2 + size * .36, size, weight: 700, fill: q < 126 ? '#f4efe4' : ROOMS.ink, anchor: 'middle', font: MONO }); }));
+  const W = v[0].length * c, H = v.length * (c + gap) - gap; if (!gap) mk('rect', { x: x - 2, y: y - 2, width: W + 4, height: H + 4, fill: 'none', stroke: ROOMS.ink, 'stroke-width': 4 }, g);
+  return Object.assign(g, { nums, n, face: R, w: W, h: H, x, y, c, mid: (i, j) => [at(i, j)[0] + c / 2, at(i, j)[1] + c / 2], ring: (i, j, k = 1, color = CL.mark, sw = 8) => frame(g, at(i, j)[0] + 1, at(i, j)[1] + 1, c * k - 2, c - 2, color, sw) });
+}
+const mixHex = (a, b, q) => '#' + [1, 3, 5].map(i => { const u = parseInt(a.slice(i, i + 2), 16), v = parseInt(b.slice(i, i + 2), 16); return Math.round(u + (v - u) * q).toString(16).padStart(2, '0'); }).join('');
+/* one square's three numbers side by side, each named and as bright as it says */
+function triple(p, v, { x, y, w, h: hh, size = 40, names = true, o = 1 } = {}) {
+  const g = G(p, { o }); g.setAttribute('data-k', 'triple'); g.trio = v.map((q, i) => { const e = G(g), [zh, col, pale] = CH[i], x0 = x + i * (w + 10); mk('rect', { x: x0, y, width: w, height: hh, rx: 10, fill: mixHex('#26282d', col, q / 255), stroke: col, 'stroke-width': 6 }, e); T(e, String(q), { x: x0 + w / 2, y: y + hh / 2 + size * .36, size, weight: 800, fill: '#fff', anchor: 'middle', font: MONO }); if (names) e.name = T(e, zh, { x: x0 + w / 2, y: y - 22, size: Math.max(26, size * .72), weight: 800, fill: col, anchor: 'middle' }); return Object.assign(e, { mid: [x0 + w / 2, y + hh / 2], box: frame(e, x0 - 9, y - 9, w + 18, hh + 18, CL.mark, 7) }); }); return Object.assign(g, { w: 3 * w + 20 });
+}
+
+/* ---------- the tape and its label ---------- */
+/* a run of the message's numbers on paper: v a list; c one number's room. The paper goes on to the left and right */
+function tape(p, v, { x, y, c = 56, h: hh = 58, tail = [40, 40], size = 28, o = 1, per = 3, dots = true } = {}) {
+  const g = G(p, { o }), W = v.length * c, x0 = x - tail[0], x1 = x + W + tail[1]; g.setAttribute('data-k', 'tape'); mk('rect', { x: x0 + 4, y: y + 6, width: x1 - x0, height: hh, fill: ROBOT.shadow, 'fill-opacity': .18 }, g); mk('rect', { x: x0, y, width: x1 - x0, height: hh, fill: TAPEC.paper, stroke: TAPEC.line, 'stroke-width': 3 }, g);
+  v.forEach((q, i) => { if (i) path(g, `M${x + i * c} ${y + (i % per ? hh * .62 : 0)}V${y + hh}`, { stroke: TAPEC.line, 'stroke-width': i % per ? 2 : 3 }); T(g, String(q), { x: x + (i + .5) * c, y: y + hh / 2 + size * .36, size, weight: 700, fill: ROOMS.ink, anchor: 'middle', font: MONO }); });
+  if (dots && tail[0] > 30) T(g, '…', { x: x - tail[0] / 2, y: y + hh / 2 + 8, size: 30, weight: 800, fill: TAPEC.line, anchor: 'middle' }); if (dots && tail[1] > 30) T(g, '…', { x: x + W + tail[1] / 2, y: y + hh / 2 + 8, size: 30, weight: 800, fill: TAPEC.line, anchor: 'middle' });
+  return Object.assign(g, { x0, x1, y, h: hh, c, mid: i => [x + (i + .5) * c, y + hh / 2] });
+}
+/* the label outside: lines as ros2 topic echo prints them; g.row(i) a light behind a line; [hx, hy] where its string is tied */
+function tag(p, rows, { x, y, size = 28, tie, w: w0 = 0, o = 0 } = {}) {
+  const g = G(p, { x, y, o }), lh = size * 1.5, w = Math.max(w0, ...rows.map(r => screensWidth(r, size) + 74)), hh = rows.length * lh + 26; if (tie) path(g, `M22 ${hh / 2}Q${(tie[0] - x) / 2} ${(tie[1] - y + hh / 2) / 2 + 14} ${tie[0] - x} ${tie[1] - y}`, { stroke: TAPEC.seam, 'stroke-width': 5, fill: 'none' });
+  path(g, `M30 0H${w}V${hh}H30L0 ${hh / 2 + 16}V${hh / 2 - 16}Z`, { fill: '#f3dcae', stroke: '#a97c33', 'stroke-width': 4 }); mk('circle', { cx: 22, cy: hh / 2, r: 8, fill: CL.wall, stroke: '#a97c33', 'stroke-width': 4 }, g); g.setAttribute('data-k', 'tag');
+  const bars = rows.map((r, i) => put(mk('rect', { x: 40, y: 13 + i * lh, width: w - 52, height: lh, rx: 7, fill: '#fff4c4' }, g), { o: 0 })); rows.forEach((r, i) => { const t = T(g, r, { x: 52, y: 13 + (i + .7) * lh, size, weight: 700, fill: ROOMS.ink, font: MONO }); t.style.whiteSpace = 'pre'; });
+  return Object.assign(g, { w, h: hh, row: i => bars[i], rowY: i => y + 13 + (i + .5) * lh, right: x + w });
+}
+
+/* ---------- the program, its bench and the tools on it ---------- */
+function program(p, { x, y, s = 1, pose = 'rest', o = 1, name = false } = {}) {
+  const rb = robot(p, 'eye17', { x, y, s, pose, o }), body = rb.tag.parentNode, head = rb.glow.parentNode.parentNode, c = ROBOT.eye17, pale = '#f4efe4';
+  rb.querySelectorAll('rect').forEach(e => { if (e.getAttribute('fill') === c.body && +e.getAttribute('width') > 100) { e.setAttribute('stroke', pale); e.setAttribute('stroke-width', 5); } });                 /* white lines on black: what its work looks like */
+  head.querySelectorAll('path').forEach(e => { if (e.getAttribute('fill') === c.dark) e.remove(); });
+  const g = mk('g', {}, body); body.insertBefore(g, rb.tag); mk('rect', { x: -30, y: -152, width: 60, height: 60, rx: 6, fill: '#fff', stroke: c.dark, 'stroke-width': 4 }, g);          /* a sheet of squares on its chest */
+  [[0, 0, '#26282d'], [1, 0, '#8d9097'], [1, 1, '#26282d'], [2, 1, '#c6c9ce'], [0, 2, '#c6c9ce'], [2, 2, '#26282d']].forEach(([i, j, f]) => mk('rect', { x: -27 + i * 18, y: -149 + j * 18, width: 18, height: 18, fill: f }, g)); path(g, 'M-9 -150V-94M9 -150V-94M-28 -131H28M-28 -113H28', { stroke: c.dark, 'stroke-width': 2 });
+  [-1, 1].forEach(k => mk('circle', { cx: k * 25, cy: -6, r: 23, fill: '#fff', 'fill-opacity': .1, stroke: pale, 'stroke-width': 6 }, head)); path(head, 'M-3 -8Q0 -13 3 -8M-48 -10L-80 -18M48 -10L80 -18', { stroke: pale, 'stroke-width': 6, fill: 'none' });
+  if (name) rb.plate = plate(rb, c.name); return rb;
+}
+function scissors(p, { x, y, s = 1, r = 0, o = 1, open = 16 } = {}) { const g = G(p, { x, y, s, r, o }), B = [], Z = []; [-1, 1].forEach(k => { const h = G(g, { r: k * open }); B.push([h, k]); path(h, `M0 0L${k * 5} -74L${-k * 7} -8Z`, { fill: '#dfe4ea', stroke: '#6b747e', 'stroke-width': 4, 'stroke-linejoin': 'round' }); mk('ellipse', { cx: -k * 14, cy: 38, rx: 16, ry: 22, fill: 'none', stroke: '#c0532b', 'stroke-width': 10 }, h); path(h, `M0 0L${-k * 8} 18`, { stroke: '#c0532b', 'stroke-width': 10 }); }); mk('circle', { r: 6, fill: '#6b747e' }, g);
+  /* open and shut, hz times a second, from t0 to t1 */
+  g.snip = (t0, t1, hz, D) => { Z.push([t0, t1, hz]); if (Z.length > 1) return; let was = open; clockRun(t => { const z = Z.find(([a, b]) => t >= a && t < b), v = z ? r1(3 + (open - 3) * Math.abs(Math.cos(Math.PI * z[2] * (t - z[0])))) : open; if (v !== was) { was = v; B.forEach(([h, k]) => put(h, { r: k * v })); } }, D, { tail: true }); }; return g; }
+function glue(p, { x, y, s = 1, o = 1 } = {}) { const g = G(p, { x, y, s, o }); mk('rect', { x: -22, y: -64, width: 44, height: 64, rx: 8, fill: '#fffdf8', stroke: '#a97c33', 'stroke-width': 4 }, g); mk('rect', { x: -22, y: -44, width: 44, height: 24, fill: '#dba932' }, g); path(g, 'M-12 -64L-5 -88H5L12 -64Z', { fill: '#c0532b', stroke: '#8a3c1f', 'stroke-width': 4 }); return g; }
+/* the bench: its sign says what the tools on it are called */
+function bench(p, { x0, x1, y, foot = 772, sign = true, sub = true } = {}) {
+  const g = G(p); [x0 + 26, x1 - 52].forEach(x => mk('rect', { x, y: y + 20, width: 26, height: foot - y - 20, fill: CL.woodDk }, g)); mk('rect', { x: x0 + 14, y: y + 20, width: x1 - x0 - 28, height: 84, fill: CL.wood, stroke: CL.woodDk, 'stroke-width': 4 }, g); mk('rect', { x: x0, y, width: x1 - x0, height: 24, rx: 6, fill: CL.woodLt, stroke: CL.woodDk, 'stroke-width': 4 }, g);
+  if (sign) { const e = g.sign = G(g, { x: (x0 + x1) / 2, y: y + 62 }), w = screensWidth('cv_bridge', 34) + 50; mk('rect', { x: -w / 2, y: -29, width: w, height: 58, rx: 8, fill: '#fffdf8', stroke: CL.woodDk, 'stroke-width': 5 }, e); T(e, 'cv_bridge', { y: 12, size: 34, weight: 800, fill: '#8a3c1f', anchor: 'middle', font: MONO }); }
+  return g;
+}
+/* a topic's tube, as in the other chapters: violet glass, its name on a plate. open: which of its ends nobody holds */
+function tube(p, a, b, name, { open = '', o = 1, dy = -44, size = 24, px } = {}) {
+  const g = G(p, { o }), d = `M${a[0]} ${a[1]}L${b[0]} ${b[1]}`; path(g, d, { stroke: ROOMS.violet, 'stroke-width': 30, 'stroke-linecap': 'butt' }); path(g, d, { stroke: ROOMS.glass, 'stroke-width': 17, 'stroke-linecap': 'butt' });
+  [[a, 'a'], [b, 'b']].forEach(([q, k]) => { if (open.includes(k)) mk('ellipse', { cx: q[0], cy: q[1], rx: 9, ry: 20, fill: '#3c2f63', stroke: ROOMS.violet, 'stroke-width': 5 }, g); });
+  if (name) { g.plate = pill(g, name, null, { x: px ?? (a[0] + b[0]) / 2, y: (a[1] + b[1]) / 2 + dy, bg: ROOMS.violet, size, font: MONO, line: ROOMS.violetDk }); put(g.plate, { o: 1 }); }
+  return Object.assign(g, { at: q => lerp(a, b, q), a, b });
+}
+/* a node that is a camera, one that is a screen: each with its name under it */
+const nodeName = (p, str, x, y, color = ROOMS.ink) => { const g = note(p, str, x, y, color, { size: 26, font: MONO }); put(g, { o: 1 }); return g; };
+function camera17(p, { x, y, s = 1, name = 'cam2image' } = {}) { const g = G(p, { x, y, s }); path(g, 'M0 40L-46 150M0 40L46 150M0 40V146', { stroke: '#4a4f57', 'stroke-width': 10 }); mk('rect', { x: -70, y: -46, width: 118, height: 88, rx: 12, fill: '#5d6a78', stroke: '#39424c', 'stroke-width': 5 }, g); mk('rect', { x: 48, y: -26, width: 34, height: 48, rx: 6, fill: '#39424c' }, g); mk('circle', { cx: -26, cy: -2, r: 24, fill: '#cfd6de', stroke: '#39424c', 'stroke-width': 5 }, g); mk('circle', { cx: 26, cy: -28, r: 7, fill: '#ff7b6b' }, g); mk('rect', { x: -46, y: -64, width: 60, height: 18, rx: 6, fill: '#39424c' }, g); if (name) g.name17 = nodeName(p, name, x, y + 184 * s); return g; }
+function monitor(p, { x, y, w, h: hh }) { const g = G(p); mk('rect', { x: x - 14, y: y - 14, width: w + 28, height: hh + 28, rx: 12, fill: '#4a4f57' }, g); mk('rect', { x: x + w / 2 - 30, y: y + hh + 14, width: 60, height: 22, fill: '#39424c' }, g); mk('rect', { x: x + w / 2 - 80, y: y + hh + 34, width: 160, height: 12, rx: 6, fill: '#39424c' }, g); return g; }
+/* OpenCV's own window: a title bar over the captured picture */
+function cvWindow(p, key, title, { x, y, k = 2, o = 1 } = {}) { const [iw, ih] = SIZES[key], w = iw * k, g = G(p, { o }); mk('rect', { x: x - 5, y: y - 45, width: w + 10, height: ih * k + 50, rx: 10, fill: '#4a4640' }, g); if (title) T(g, title, { x: x + 16, y: y - 14, size: 22, weight: 600, fill: '#f4efe4' }); path(g, `M${x + w - 28} ${y - 31}l16 16m0 -16l-16 16`, { stroke: '#f4efe4', 'stroke-width': 4 }); g.pic = pix(g, key, { x, y, w, line: null }); return Object.assign(g, { w, h: ih * k, x, y, at: (px, py) => [x + px * k, y + py * k] }); }
+const codeP = (p, src, o) => { const cp = codePanel(p, src, { size: 22, ...o, title: '' }); if (o.title) T(cp, o.title, { x: o.x + 18, y: o.y + 27, size: 22, weight: 700, fill: o.tint || SCREENS.kw }); if (cp.size < 21.9) throw new Error(`ch17: code size ${cp.size}: ${src[0]}`); return cp; };
+const COME = (e, t) => fadeIn(e, t, .35);
+
+/* ---------- recorded runs ---------- */
+const poseAt = (L, u) => { let i = 0; while (i < L.length - 1 && L[i + 1][0] <= u) i++; return L[i]; };
+const FIELD = 2 * POSE.p[0][1], f2 = v => v.toFixed(2);                                                /* the turtle starts in the middle of its field */
+/* turtle1 with its pen's line behind it, at second u(t) of a run */
+function runTurtle(W, L, u, D, s = W.size / 330) {
+  const ln = path(W.pen, 'M0 0', { stroke: CL.pen, 'stroke-width': 4 }), g = G(W.g), e = turtle(g, { x: 0, y: 0, s }); g.setAttribute('data-k', 'turtle1'); let was = -1;
+  clockRun(t => { const v = u(t); let i = 0; while (i < L.length - 1 && L[i + 1][0] <= v) i++; if (i === was) return; was = i; const [, x, y, th] = L[i], q = W.at(x, y); put(e, { x: r1(q[0]), y: r1(q[1]), r: -Math.round(th * 1800 / Math.PI) / 10 }); setD(ln, 'M' + L.slice(0, i + 1).map(v_ => W.at(v_[1], v_[2]).map(r1).join(' ')).join('L')); g.setAttribute('data-pose', `${x} ${y}`); }, D, { tail: true }); return e;
+}
+/* the burgers of the pair that is on now: one pair every `sec` seconds, once through */
+const pairAt = (t, t0, sec) => Math.max(0, Math.min(PAIRS.length - 1, Math.floor((t - t0) / sec)));
+const CROP = [215, 100, 250, 250], CROPL = [235, 115, 225, 150];                                       /* the piece of the turtle's picture that is shown larger */
+const LOWS = [+lineOf([C.low[0]], 'low:=').match(/low:=(\d+)/)[1], +C.low[0].match(/high:=(\d+)/)[1]], DEFS = [+CODE.low.match(/'low', (\d+)/)[1], +CODE.high.match(/'high', (\d+)/)[1]];
+const COUNT = SIZES.burger[0] * SIZES.burger[1] * 3, [IW, IH] = SIZES.burger;
+
+/* what the chapter says about the captures, checked here: a recapture that changes it stops the page */
+{
+  const g = PATCH.g, [r, c] = PATCH.run, ok = COUNT === 230400 && lineOf(C.echo, 'length:').includes(`length: ${COUNT}`) && lineOf(C.echo, 'step:') === `step: ${3 * IW}` && g[r].slice(c, c + 4).join() === '0,0,45,244' && g.flat().includes(255) && show3(COLOURS.BLUE) === '(255, 0, 0)' && show3(COLOURS.RED) === '(0, 0, 255)'
+    && LOWS.join() === '30,80' && DEFS.join() === '100,200' && GRAD.grid > DEFS[0] && GRAD.grid < DEFS[1] && GRAD.grid > LOWS[1] && PAIR.gray_left === 76 && PAIR.gray_right === 76 && PAIR.edge_pixels === 0 && RAMP.ramp16.edge_pixels === 0 && TRAJ['/t_label'].encoding === 'rgb8' && PAIRS.every(q => q.a === q.b) && C.info.includes('Publisher count: 0') && CLICK.p.at(-1)[1] - CLICK.p[0][1] > 1.8;
+  if (!ok) throw new Error('ch17: the captures changed');
+}
+Object.keys(SIZES).forEach(k => (k === 'burger' ? ['burger_a', 'burger_b'] : [k]).forEach(n => { new Image().src = `img/${n}.png`; }));
+
+/* ---------- motion ---------- */
+const within = (v, a, b) => Math.max(a, Math.min(b, v));
+/* squares (or numbers) come on one after another, from the upper left to the lower right */
+const wave = (E, t0, d) => { const n = Math.max(1, E.length + E[0].length - 2); E.forEach((row, i) => row.forEach((e, j) => { if (!e) return; put(e, { o: 0 }); tw(e, { o: 1 }, t0 + d * (i + j) / n, .18); })); return t0 + d + .18; };
+/* a frame round its own middle, to set down on one place after another */
+const pointer = (p, w, h, color = CL.mark, sw = 8) => { const g = G(p, { x: 0, y: 0, o: 0 }); g.r = mk('rect', { x: -w / 2, y: -h / 2, width: w, height: h, rx: 8, fill: 'none', stroke: color, 'stroke-width': sw }, g); return g; };
+/* it stands on places[k] from ts[k] on */
+const steps = (e, places, ts, d = .16) => { put(e, { x: places[0][0], y: places[0][1] }); tw(e, { o: 1 }, ts[0], .15); places.forEach(([x, y], k) => { if (k) tw(e, { x, y }, ts[k], d, soft); }); return e; };
+/* round and round over the places from a to b, one every `every` seconds */
+const rounds = (e, places, a, b, every) => { const ts = []; for (let t = a; t < b - .3 || !ts.length; t += every) ts.push(t); return steps(e, ts.map((_, k) => places[k % places.length]), ts); };
+/* a short piece of tape, or a small picture, on its way */
+const bit = p => { const g = G(p, { o: 0 }); mk('rect', { x: -24, y: -9, width: 48, height: 18, fill: TAPEC.paper, stroke: TAPEC.line, 'stroke-width': 3 }, g); path(g, 'M-8 0V9M8 0V9', { stroke: TAPEC.line, 'stroke-width': 2 }); return g; };
+const mini = p => { const g = G(p, { o: 0 }); pix(g, 'burger_a', { x: -26, y: -19.5, w: 52, line: '#fffdf8', sw: 3 }); return g; };
+const dashed = (p, x, y, w, h, o = 1) => put(mk('rect', { x, y, width: w, height: h, rx: 4, fill: '#fffdf8', 'fill-opacity': .55, stroke: CL.greyDk, 'stroke-width': 4, 'stroke-dasharray': '14 11' }, p), { o });
+/* the turtle's picture while it is being drawn: what turtle_trajectory.py draws from the recorded poses (its to_px, grid, line, dot and heading); flip: y
+   copied as it is. When a run is over the captured picture, the very same pose, takes its place */
+function livePath(p, L, u, D, { x, y, w, flip = false } = {}) {
+  const s = mk('svg', { x, y, width: w, height: w, viewBox: '0 0 500 500' }, p), S_ = 500 / 11.09, px = (a, b) => [Math.round(a * S_), Math.round(flip ? b * S_ : 500 - b * S_)]; mk('rect', { width: 500, height: 500, fill: '#fff' }, s);
+  path(s, GRIDPX.map(v => `M${v + .5} 0V500M0 ${500 - v + .5}H500`).join(''), { stroke: '#e1e1e1', 'stroke-width': 1, 'stroke-linecap': 'butt' }); const ln = path(s, 'M0 0', { stroke: '#00f', 'stroke-width': 2.4, fill: 'none' }), hd = path(s, 'M0 0', { stroke: '#f00', 'stroke-width': 2.4 }), dot = mk('circle', { r: 8, fill: '#f00' }, s), tx = T(p, '', { x: x + 10, y: y + 25, size: 23, weight: 700, fill: '#000' });
+  s.setAttribute('data-k', 'live'); let was = -1; clockRun(t => { const v = u(t); let i = 0; while (i < L.length - 1 && L[i + 1][0] <= v) i++; if (i === was) return; was = i; const [, a, b, th] = L[i], c = px(a, b), e = px(a + .6 * Math.cos(th), b + .6 * Math.sin(th)); setD(ln, 'M' + L.slice(0, i + 1).map(q => px(q[1], q[2]).join(' ')).join('L')); setD(hd, `M${c.join(' ')}L${e.join(' ')}`); dot.setAttribute('cx', c[0]); dot.setAttribute('cy', c[1]); setT(tx, `x=${f2(a)} y=${f2(b)}`); s.setAttribute('data-pose', `${a} ${b}`); }, D, { tail: true }); return Object.assign(s, { tx });
+}
+
+/* ---------- beats: [id, title, run(m, D), extra] ---------- */
+/* Every action hangs on its [[mark]]; what needs the one before it starts at the later of its own mark and that one's end (last), and the parts of a sentence
+   that says several things are spaced by a share of it (part), so another voice, with other pauses, keeps the order. */
+const BEATS = [
+  ['open', '程式看到什麼', (m, D) => {
+    /* the picture stands in the middle while it is only yours to look at; it makes room when the program comes */
+    const p = panel(0); plain(p); const g = G(p, { x: 290, y: 26, o: 0 }), im = pix(g, 'burger_a', { x: 40, y: 40, w: 960 }), tU = last(m('you', -.1), 1), tR = last(m('robot', -.1), tU + 1.4), tA = last(m('ask', -.1), tR + 2); tw(g, { o: 1 }, .1, .3); tw(g, { y: 0 }, .1, .6, soft); fill(.5, tU + .3, .7, t => throb(im.querySelector(':scope > rect'), t, 4));
+    const BG = [[191, 53, 36], [112, 98, 36], [222, 101, 36], [69, 168, 36]], rings = BG.map(([x, y, r], i) => { const q = im.at(x, y), e = G(g, { x: q[0], y: q[1], o: 0 }); mk('circle', { r: r * 3, fill: 'none', stroke: CL.mark, 'stroke-width': 9 }, e); popIn(e, last(tU, 1) + i * within((part(m('you'), m('robot'), .62) - tU) / 4, .1, .6), .3); tw(e, { o: 0 }, tR, .25); return e; });
+    const b = im.at(112, 62), y1 = pill(g, '你看到：漢堡', null, { x: b[0], y: b[1] - 14, bg: '#fffdf8', ink: ROOMS.ink, size: 40, point: 20 }); popIn(y1, last(tU + .4, part(m('you'), m('robot'), .63))); fill(part(m('you'), m('robot'), .78), tR + .4, .6, t => thump(y1, t, 1.07)); tw(g, { x: 0 }, tR, .8, soft);
+    /* it walks up, looks here and there, and finds nothing it knows */
+    const look = G(p, { x: 0, y: 0, o: 0 }), sight = path(look, 'M0 0', { stroke: '#c9bfae', 'stroke-width': 5, 'stroke-dasharray': '4 13' }), eye = mk('circle', { r: 74, fill: 'none', stroke: '#fff', 'stroke-width': 6, 'stroke-dasharray': '18 12' }, look), rb = program(p, { x: 1790, y: 760, s: 1.25 }), t1 = rb.walk(tR + .1, 1300, 420);
+    const Q = [[270, 60], [120, 200], [250, 170], [112, 100], [40, 60], [200, 60], [150, 150], [290, 215], [69, 168], [222, 101]], every = 1.05, spot = t => { const k = Math.max(0, (t - t1) / every), i = Math.floor(k), e = ease2(clamp01((k - i) * 1.7)); return lerp(Q[i % Q.length], Q[(i + 1) % Q.length], e); }; tw(look, { o: 1 }, t1, .3);
+    clockRun(t => { const [x, y] = im.at(...spot(t)).map(r1); if (t < t1 - .1) return; eye.setAttribute('cx', x); eye.setAttribute('cy', y); const E_ = [1216, 442], a = Math.atan2(y - E_[1], x - E_[0]); setD(sight, `M${E_[0]} ${E_[1]}L${r1(x - 80 * Math.cos(a))} ${r1(y - 80 * Math.sin(a))}`); }, D, { tail: true }); rb.eyes(t1, -1, -.1); for (let t = t1, k = 0; t < D; t += every, k++) { const y = Q[(k + 1) % Q.length][1]; rb.eyes(t, -1, y < 90 ? -.7 : y > 150 ? .6 : 0, .5); } rb.to(tA, 'tiltL', .4).live(D);
+    const q = bigQ(p, 1300, 180, 120); popIn(q, tA); const tN = last(tA + .5, part(m('ask'), D, .42)), n = note(p, '圖裡面，有什麼？', 1300, 292, ROOMS.ink, { size: 34 }); popIn(n, tN); fill(tA + .4, D, .8, (t, i) => thump(i % 2 && t > tN + .4 ? n : q, t, 1.08)); S.open = { im, g, y1, rings, rb, q, n, look, t1 };
+  }],
+
+  ['grid', '一格一個數字', (m, D) => {
+    /* one move: the same picture, larger and larger, down to ten squares by eight, which are then the squares with the numbers in them. The small
+       picture on the right shows which piece is being looked at */
+    const p = panel(0), c = 90, X = 40, Y = 40, G8 = PATCH.g, [R8, K8] = [G8.length, G8[0].length]; plain(p); const im = pix(p, 'burger_a', { x: X, y: Y, w: 960 }), edge = im.querySelector(':scope > rect'), sm = G(p), k = pix(sm, 'burger_a', { x: 1186, y: 490, w: 320 }), box = mk('rect', { fill: 'none', stroke: CL.mark, 'stroke-width': 5 }, sm);
+    const tC = m('cell', -.1), t1 = last(2.2, part(m('cell'), m('num'), .55)); let was = ''; const zoom = q => { const h2 = v => Math.round(v * 100) / 100, w = h2(IW * Math.pow(K8 / IW, q)), W = 960 + (K8 * c - 960) * ((IW - w) / (IW - K8)), h_ = h2(720 * w / W), f = (IW - w) / (IW - K8), x = h2(PATCH.col * f), y = h2(PATCH.row * f), key = [x, y, w, h_].join(' '); if (key === was) return; was = key; im.svg.setAttribute('width', r1(W)); edge.setAttribute('width', r1(W + 4)); im.look(x, y, w, h_); [['x', 1186 + x - 2], ['y', 490 + y - 2], ['width', w + 4], ['height', h_ + 4]].forEach(([a, v]) => box.setAttribute(a, r1(v))); }; zoom(0); prog(zoom, .4, t1 - .4, soft);
+    const tE1 = last(m('num', -.1), t1 + .35), tN = last(tE1 + .3, part(m('num'), m('dark'), .37)), g = cells(p, G8, { x: X, y: Y, c }), each = pointer(p, c - 4, c - 4); /* one square after another, then their numbers */ rounds(each, [[0, 0], [2, 4], [5, 8], [1, 7], [6, 2]].map(q => g.mid(...q)), tE1, tN, .32); tw(each, { o: 0 }, tN + .1, .15); put(g, { o: 0 }); tw(g, { o: 1 }, t1, .35); tw(im, { o: 0 }, t1 + .35, .05); const nw = wave(g.n, tN, within(m('dark') - tN - .5, .6, 1.9));
+    const n0 = note2(p, '很多很多的小格子', 1000, 84, ROOMS.ink, { size: 40 }), n1 = note2(p, '一格一個數字', 1000, 84, ROOMS.ink, { size: 44 }); popIn(n0, last(tC + .5, t1 + .25, part(m('cell'), m('num'), .65))); tw(n0, { o: 0 }, tN, .15); popIn(n1, tN + .25);
+    const all = v => G8.flatMap((r, i) => r.flatMap((q, j) => q === v ? [[i, j]] : [])), Z = all(0), z0 = [[1, 1], [4, 0], [6, 1], [6, 7], [3, 8]].filter(q => G8[q[0]][q[1]] === 0), w0 = all(255); if (z0.length < 4 || Z.length < 20) throw new Error('ch17: the squares changed');
+    const big = (v, words_, y, t, t9) => { const e = G(p, { x: 1055, y: y + 55, o: 0 }); mk('rect', { x: -55, y: -55, width: 110, height: 110, fill: grey(v), stroke: ROOMS.ink, 'stroke-width': 4 }, e); T(e, String(v), { y: 17, size: 46, weight: 800, fill: v ? ROOMS.ink : '#f4efe4', anchor: 'middle', font: MONO }); popIn(e, t, .35); const l = T(p, words_, { x: 1140, y: y + 72, size: 46, weight: 800, fill: ROOMS.ink, o: 0 }); tw(l, { o: 1 }, last(t + .3, t9), .25); return e; };
+    const tD = last(m('dark', -.1), nw - .3), tL = last(m('light', -.1), tD + .9), tS = last(m('size', -.1), tL + .9), r0 = pointer(p, c - 4, c - 4), r1_ = pointer(p, c - 4, c - 4), mids = L => L.map(q => g.mid(...q)); rounds(r0, mids(z0), tD, tL, .42); tw(r0, { o: 0 }, tL, .15); rounds(r1_, mids(w0), tL, tS, .42); tw(r1_, { o: 0 }, tS + .3, .2); const b0 = big(0, '最暗', 160, tD, part(m('dark'), m('light'), .38)), b1 = big(255, '最亮', 296, tL, part(m('light'), m('size'), .58)); fill(tD + .5, tL, .8, t => thump(b0, t, 1.08)); fill(tL + .5, tS, .8, t => thump(b1, t, 1.08));
+    /* how many squares there are: down, then across */
+    const tH = last(tS + .2, part(m('size'), D, .2)), tW = last(tH + .8, part(m('size'), D, .58)), dn = arrowGrow(p, [1170, 492], [1170, 730], ROOMS.ink, tH, { w: 5, d: .6 }), ac = arrowGrow(p, [1188, 746], [1506, 746], ROOMS.ink, tW, { w: 5, d: .6 }), num = (s, x, y, t) => { const e = G(p, { x, y, o: 0 }); T(e, s, { y: 12, size: 34, weight: 800, fill: ROOMS.ink, anchor: 'middle' }); popIn(e, t, .3); return e; }, h_ = num(`高 ${IH} 格`, 1086, 612, tH + .25), w1 = num(`寬 ${IW} 格`, 1346, 462, tW + .25);
+    fill(tS - .3, tH + .4, .6, t => throb(box, t, 5)); fill(tH + .7, tW, .7, t => thump(h_, t, 1.1)); fill(tW + .7, D, .7, (t, i) => thump(i % 2 ? h_ : w1, t, 1.1)); S.grid = { im, g, n0, n1, k, box, h: h_, w: w1, b0, b1, dn, ac, t1, tN };
+  }],
+
+  ['color', '一格三個數字', (m, D) => {
+    const p = panel(0); plain(p); const g = cells(p, DOT.px, { x: 40, y: 110, c: 92 }), at = [2, 3], [cx, cy] = g.mid(...at), v = DOT.px[at[0]][at[1]]; wave(g.face, .05, .8); const n0 = note2(p, '另一張圖的一小塊，放大', 40, 60, ROOMS.ink, { size: 30 }); popIn(n0, .3);
+    /* one of its squares, and room for three numbers */
+    const t3 = last(m('three', -.1), 2.4), pre = q => part(0, m('three'), q), t0 = last(1.1, pre(.59)), ring = pointer(p, 84, 84, CL.mark, 10); steps(ring, [g.mid(0, 1), g.mid(5, 6), [cx, cy]], [last(.9, pre(.32)), last(1, pre(.46)), t0]); const ln = ['160', '330'].map(y => path(p, `M${cx + 46} ${cy}L838 ${y}`, { stroke: CL.mark, 'stroke-width': 5, 'stroke-dasharray': '12 9' })); ln.forEach(e => { put(e, { o: 0 }); tw(e, { o: 1 }, last(t0 + .3, pre(.68)), .25); });
+    const tr = triple(p, v, { x: 850, y: 150, w: 226, h: 190, size: 84 }), slots = [0, 1, 2].map(i => { const e = dashed(p, 850 + i * 236, 150, 226, 190, 0); tw(e, { o: 1 }, last(t0 + .4, pre(.715)) + i * .14, .2); return e; }); fill(t0 + .5, t3, .6, t => thump(ring, t, 1.12)); p.append(tr);
+    const tO = last(m('order', -.1), t3 + 1.6), ts = [t3, ...[.33, .66].map((q, i) => last(t3 + .45 * (i + 1), part(m('three'), m('order'), q)))]; tr.trio.forEach((e, i) => { put(e, { o: 0 }); tw(e, { o: 1 }, ts[i], .25); tw(e.box, { o: 1 }, ts[i] + .1, .15); tw(e.box, { o: 0 }, (i < 2 ? ts[i + 1] : tO) - .1, .15); });
+    const cp = codeP(p, [CODE.order], { x: 800, y: 410, w: 784, title: 'turtle_trajectory.py' }); put(cp, { o: 0 }); tw(cp, { o: 1 }, tO, .3); const tR = last(m('red', -.1), tO + 2), od = arrowGrow(p, [866, 372], [1540, 372], ROOMS.ink, last(tO + .4, part(m('order'), m('red'), .4)), { w: 7, d: .8 }), cv = cp.box(0, 'OpenCV'), to = [.565, .72, .855].map((q, i) => last(tO + .6 + i * .35, part(m('order'), m('red'), q))); to.forEach((t, i) => { const b = tr.trio[i].box; tw(b, { o: 1 }, t, .12); throb(b, t + .1, 7); if (i < 2) tw(b, { o: 0 }, to[i + 1], .12); }); tw(cv, { o: 1 }, tO + .3, .2); fill(tO + .3, to[0] + .4, .7, t => throb(cv, t, 3.5)); tw(cv, { o: 0 }, to[0], .2);
+    tr.trio.forEach((e, i) => i === 2 ? tw(e.box, { o: 1 }, tR, .15) : tw(e, { o: .5 }, tR, .3)); const tS = last(tR + .6, part(m('red'), D, .7)), sw = G(p, { o: 0 }), sq = G(sw, { x: 895, y: 635 }); mk('rect', { x: -65, y: -65, width: 130, height: 130, rx: 8, fill: bgrOf(v), stroke: ROOMS.ink, 'stroke-width': 5 }, sq); T(sw, show3(v), { x: 990, y: 652, size: 46, weight: 800, fill: ROOMS.ink, font: MONO }); const eq = T(sw, '＝ 紅色', { x: 1330, y: 652, size: 46, weight: 800, fill: CH[2][1], o: 0 }); tw(sw, { o: 1 }, tR + .35, .3); put(sq, { o: 0 }); tw(sq, { o: 1 }, tS - .3, .25); tw(eq, { o: 1 }, tS, .25);
+    fill(tR + .2, D, .75, (t, i) => i % 2 && t > tS ? thump(sq, t, 1.1) : throb(tr.trio[2].box, t, 7)); S.color = { g, ring, tr, slots, cp, sw, eq };
+  }],
+
+  ['q1', '小測驗：什麼顏色', (m, D) => {
+    const p = panel(0); plain(p); S.q1 = {}; const tC = last(m('code', -.1), .6), tV = last(m('val', -.1), tC + .8), tQ = last(m('what', -.1), tV + .8), cp = codeP(p, [Q1LINE], { x: 30, y: 40, w: 800, title: '程式' }); put(cp, { o: 0 }); tw(cp, { o: 1 }, .1, .3); const want = pill(p, '我想畫：紅色的線', null, { x: 230, y: 230, bg: '#fffdf8', ink: ROOMS.ink, line: ROOMS.ink, size: 32, point: 20 }); popIn(want, tC + .1); fill(tC + .6, tV, .7, t => thump(want, t, 1.06));
+    const rb = program(p, { x: 190, y: 762, s: 1.1 }), bx = cp.box(0, '255'); rb.eyes(.1, .7, -.6).to(tC, 'pointR', .35).eyes(tC, .2, -.7).to(tV, 'raiseR', .35).eyes(tV, .6, -1).to(tQ, 'reachR', .35).eyes(tQ, .8, -.1).live(D); tw(bx, { o: 1 }, last(tV + .1, part(m('val'), m('what'), .1)), .2); fill(tV + .3, tQ, .7, t => throb(bx, t, 3.5));
+    /* the paper it draws on; what is drawn there is nowhere on the page before the answer */
+    const x = 380, y = 300, w = 450; mk('rect', { x: x - 14, y: y - 14, width: w + 28, height: 328, rx: 8, fill: '#fff', stroke: CL.woodDk, 'stroke-width': 8 }, p); path(p, `M${x + 60} ${y + 320}L${x + 10} 762M${x + w - 60} ${y + 320}L${x + w - 10} 762`, { stroke: CL.woodDk, 'stroke-width': 14 });
+    const Q = G(p), q = bigQ(Q, x + w / 2, y + 150, 150, ROOMS.ink); popIn(q, tQ); fill(tQ + .5, D, .8, t => thump(q, t, 1.07)); const A = G(p); Object.assign(S.q1, { q: Q, mark: q, want, bx, rb, cp, ans: A });
+    S.q1.show = () => { if (A.childNodes.length) return; fx(Q, { o: 0 }, 0, .2); const im = pix(A, 'traj', { x, y, w, view: CROPL, line: null }); im.cols(.001); fxp(v => im.cols(v), .2, 1.1, soft); };
+  }, { ask: done => quiz(Q_CARD, [Q1], done, bi('小測驗', 'Quick check')) }],
+
+  ['order', '順序是藍、綠、紅', (m, D) => {
+    const p = panel(0); plain(p); const side = (x, v, key, what, k) => { const g = G(p), tr = triple(g, v, { x: x + 100, y: 74, w: 150, h: 92, size: 50 }); g.tr = tr; g.back = mk('rect', { x, y: 206, width: 690, height: 460, fill: '#fff', stroke: '#5f5a52', 'stroke-width': 4 }, g); g.pic = pix(g, key, { x, y: 206, w: 690, view: CROPL }); g.n = pill(g, `${what}的線`, null, { x: x + 170, y: 280, bg: CH[k][1], size: 38 }); return g; };
+    /* the answer of the question alone in the middle, until the other way of writing it comes */
+    const a = side(60, COLOURS.BLUE, 'traj', '藍色', 0), b = side(850, COLOURS.RED, 'traj_red', '紅色', 2), draw_ = (g, t, d) => { g.pic.cols(0); prog(q => g.pic.cols(q), t, d, soft); return t + d; }; put(a, { x: 395, o: 0 }); tw(a, { o: 1 }, .05, .2); const ta = draw_(a, .1, 1); popIn(a.n, last(.35, part(0, m('first'), .4)));
+    const t1 = last(m('first', -.1), 1), tQ = last(m('quiet', -.1), t1 + .9), tL = last(m('line', -.1), tQ + .7), tF = last(m('fix', -.1), tL + 1), b0 = a.tr.trio[0].box; tw(b0, { o: 1 }, t1, .2); const dn = arrowGrow(a, [230, 176], [230, 246], CH[0][1], last(t1 + .4, part(m('first'), m('quiet'), .5)), { w: 9, d: .3 }); fill(t1 + .3, tQ, .6, (t, i) => i % 2 ? thump(a.n, t, 1.08) : throb(b0, t, 7));
+    const n1 = note(a, '沒有錯誤訊息', 405, 724, ROOMS.ink, { size: 36 }); popIn(n1, last(tQ + .1, part(m('quiet'), m('line'), .18))); fill(tQ + .8, tL, .6, t => thump(n1, t, 1.06)); const fr = frame(a, 66, 212, 678, 448, CH[0][1], 9); tw(fr, { o: 1 }, tL, .2); fill(tL + .1, tF, .65, (t, i) => i % 2 ? throb(fr, t, 9) : thump(a.n, t, 1.12)); tw(fr, { o: 0 }, tF, .2);
+    /* the 255 goes from the first place to the third */
+    tw(a, { x: 0 }, tF, .6, soft); put(b, { o: 0 }); tw(b, { o: 1 }, tF + .25, .3); const last_ = b.tr.trio[2], fly = pill(p, '255', null, { bg: ROOMS.ink, size: 46, font: MONO }), t2 = last(tF + .65, part(m('fix'), D, .41)), tl = ride(fly, curve(a.tr.trio[0].mid, last_.mid, -70).at, t2, .6); put(last_, { o: 0 }); tw(last_, { o: 1 }, tl - .05, .15); tw(last_.box, { o: 1 }, tl, .15); const tb = draw_(b, tl + .1, .8); popIn(b.n, tl + .35); fill(tb, D, .7, (t, i) => i % 2 ? throb(last_.box, t, 7) : thump(b.n, t, 1.08)); S.order = { a, b, n1, fly, dn, third: last_, ta, tl };
+  }],
+
+  ['tape', '剪成一條長紙帶', (m, D) => {
+    const p = panel(0); plain(p); const under = G(p), tb = tube(p, [1282, 673], [1640, 673], '/image', { open: 'a', dy: -58, px: 1470 }); COME(tb, .1);
+    /* the picture, as it is, is too big for the topic's mouth */
+    const pic = G(p, { x: 512, y: -6, s: 1.2, o: 0 }), x0 = 40, w = 400, n = 12, hh = 25, ims = [...Array(n)].map((_, i) => { const e = G(pic, { y: 0 }); pix(e, 'burger_a', { x: x0, y: 64 + i * hh, w, view: [0, i * 20, IW, 20], line: null }); return e; }), t0 = last(m('cut', -.1), 2.2), tc = last(t0 + .4, part(m('cut'), m('join'), .43)); tw(pic, { o: 1 }, .1, .3); [last(.7, part(0, m('cut'), .3)), last(1.4, part(0, m('cut'), .62))].forEach(t => { tw(pic, { x: 745, y: 215 }, t, .35, soft); tw(pic, { x: 512, y: -6 }, t + .38, .3, soft); thump(tb.plate, t + .3, 1.12); });
+    /* cut after cut, from the top: everything below moves down a little */
+    const d = within(part(m('cut'), m('join'), .88) - tc, 1, 2.6), at = k => tc + .15 + d * k / n; for (let k = 1; k < n; k++) for (let j = k; j < n; j++) tw(ims[j], { y: 13 * k }, at(k), .12); const sc = scissors(pic, { x: 462, y: 96, s: 1, r: -90, o: 0 }); popIn(sc, t0, .3); for (let k = 1; k < n; k++) tw(sc, { y: 64 + k * hh + 13 * (k - 1) + 6 }, at(k) - .1, .1); sc.snip(tc, at(n), n / d, D); for (let t = t0 + .45, k = 0; t < tc - .45; t += .55, k++) sc.snip(t, t + .5, 2, D);
+    const nr = note(pic, `一列一列剪：${IH} 列`, 250, 36, ROOMS.ink, { size: 26 }); popIn(nr, tc + .2); const n20 = T(pic, `圖上一條＝${IH / n} 列`, { x: 470, y: 300, size: 26, weight: 600, fill: ROOMS.dim, o: 0 }); tw(n20, { o: 1 }, last(tc + 1, at(n) - .3), .2);
+    /* joined end to end: three rows of the picture on one tape, and the way into the topic. Each piece comes out from under the picture, then the glue */
+    const tJ = last(m('join', -.1), at(n) + .1), B = TAPE.burger, row = B.row + 1, tail = { y: 640, h: 66, dots: false }, P3 = [[[], 95, [55, 55], [95]], [B.px.flat(), 202, [52, 52], [176, 1092]], [[], 1190, [72, 72], [1190]]].map(([v, x, tl, dots], k) => { const e = G(under, { y: -190, o: 0 }), tp = tape(e, v, { ...tail, x, c: 72, tail: tl, size: 28 }); dots.forEach(q => T(tp, '…', { x: q, y: 681, size: 32, weight: 800, fill: TAPEC.line, anchor: 'middle' })); const t = tJ + k * .5; tw(e, { o: 1 }, t, .15); tw(e, { y: 0 }, t, .4, soft); e.t = t + .4; return e; });
+    const seams = [150, 1118].map((x, k) => { const e = G(p, { x, y: 673, o: 0 }); mk('rect', { x: -12, y: -41, width: 24, height: 82, fill: '#f7e6a4', stroke: '#c8a94a', 'stroke-width': 3, 'fill-opacity': .9 }, e); popIn(e, P3[k + 1].t + .1, .25); return e; }), gl = glue(p, { x: 150, y: 626, s: .9, o: 0 }); popIn2(gl, P3[1].t - .15, .9, .3); tw(gl, { x: 1118 }, P3[2].t - .25, .3, soft); [[`第 ${row - 1} 列`, 84], [`第 ${row} 列`, 634], [`第 ${row + 1} 列`, 1204]].forEach(([s, x], k) => { const e = T(p, s, { x, y: 752, size: 28, weight: 700, fill: ROOMS.ink, anchor: 'middle', o: 0 }); tw(e, { o: 1 }, P3[k].t, .2); });
+    const tC = last(m('count', -.1), P3[2].t + .5), hop = pointer(p, 68, 56, CL.mark, 7), tT = last(m('tag', -.1), tC + 1.4, part(m('tag'), m('what'), .19)); fill(P3[2].t + .4, tC, .7, (t, i) => thump(seams[i % 2], t, 1.15)); [pic].forEach(e => tw(e, { x: 0, y: 0, s: 1 }, tC - .2, .6, soft)); tw(sc, { o: 0 }, P3[1].t, .2); tw(gl, { x: 520 }, tC - .1, .5, soft);
+    const c1 = pill(p, `${COUNT} 個數字`, null, { x: 900, y: 560, bg: TAPEC.seam, size: 44 }), c2 = T(p, `${IH} × ${IW} × 3`, { x: 900 + c1.w / 2 + 24, y: 572, size: 32, weight: 700, fill: ROOMS.ink, font: MONO, o: 0 }), tn = last(tC + .4, part(m('count'), m('tag'), .4)); popIn(c1, tn); tw(c2, { o: 1 }, tn + .6, .3); rounds(hop, B.px.flat().map((_, i) => [202 + (i + .5) * 72, 673]), tC, tT, .2); tw(hop, { o: 0 }, tT, .2); fill(tn + .5, tT, .8, t => thump(c1, t, 1.06));
+    /* the label */
+    const rows = ['height:', 'width:', 'encoding:', 'step:'].map(s => lineOf(C.echo, s)), tg = tag(p, rows, { x: 720, y: 110, size: 34, w: 420, tie: [660, 640] }); put(tg, { x: 900 }); tw(tg, { o: 1 }, tT, .25); tw(tg, { x: 720 }, tT, .5, soft); const nl = note2(p, '外面的標籤', 720, 62, '#a97c33', { size: 30 }), tW = last(m('what', -.1), tT + 1); popIn(nl, last(tT + .4, part(m('tag'), m('what'), .6))); fill(last(tT + .9, part(m('tag'), m('what'), .75)), tW + .6, .7, t => thump(nl, t, 1.08));
+    const W_ = ['高', '寬', '顏色的順序：藍、綠、紅', '一列有幾個數字'], ts = [.1, .255, .455, .84].map((q, i) => last(tW + .35 * i, part(m('what'), D, q))); W_.forEach((s, i) => { const e = T(p, s, { x: 1166, y: tg.rowY(i) + 11, size: 32, weight: 700, fill: ROOMS.ink, o: 0 }); tw(e, { o: 1 }, ts[i], .25); tw(tg.row(i), { o: 1 }, ts[i], .2); if (i) tw(tg.row(i - 1), { o: 0 }, ts[i], .2); }); S.tape = { ims, pic, sc, P3, seams, c1, tg, tb };
+  }],
+
+  ['bridge', '剪刀和膠水', (m, D) => {
+    const p = panel(0); plain(p); const rb = program(p, { x: 230, y: 648, s: 1.05, pose: 'bench' }), bn = bench(p, { x0: 20, x1: 860, y: 560 }), tN = last(m('name', -.1), 1.8); put(bn.sign, { o: 0 });
+    /* where the picture is to stand again */
+    const X = 930, Y = 250, w = 640, room = dashed(p, X, Y, w, 480); fill(.9, tN + .3, .7, t => throb(room, t, 4));
+    /* the tape comes in with its label, cut every `step` numbers later on: what is cut is no longer tape */
+    const step = lineOf(C.echo, 'step:'), per = +step.match(/\d+/)[0], win = mk('svg', { x: 0, y: 480, width: 1600, height: 100, viewBox: '0 480 1600 100' }, p), L = G(win, { x: -900 }); tape(L, TAPE.burger.px.flat(), { x: 70, y: 510, c: 61, tail: [40, 46], h: 44, size: 24 });
+    const tg = tag(p, ['height:', 'width:', 'encoding:', 'step:'].map(s => lineOf(C.echo, s)), { x: 500, y: 180, size: 30, w: 360, tie: [600, 512], o: 1 }); put(tg, { x: -400 }); tw(L, { x: 0 }, .15, 1.1, soft); tw(tg, { x: 500 }, .15, 1.1, soft); rb.eyes(.1, -.9, .4).eyes(.7, .7, .5, .6);
+    const tL = last(m('read', -.1), tN + 1.2), tc = [0, .17, .43, .57, .73].map((q, i) => last(tN + i * .22, part(m('name'), m('read'), q) - .05)); hang(bn.sign, tc[2]); const sc = scissors(p, { x: 440, y: 500, s: .95, r: 24, o: 0 }), gl = glue(p, { x: 820, y: 560, s: .85, o: 0 }); popIn2(sc, tc[0], .95); popIn2(gl, tc[1], .85); sc.snip(tc[0] + .3, tc[0] + .9, 2.4, D); const cp = codeP(p, [codeOf('toCv')], { x: 24, y: 24, w: 960, title: 'edge_detector.py' }); put(cp, { o: 0 }); tw(cp, { o: 1 }, tc[3], .3); const nb = note2(p, '程式裡的工具，不是另一個 node', 60, 720, '#8a3c1f', { size: 30 }); popIn(nb, tc[4]); fill(tc[2] + .5, tL, .7, t => thump(bn.sign, t, 1.06));
+    const tR = last(m('rows', -.1), tL + .9), tS = last(m('stack', -.1), tR + 1.5), tE = last(m('done', -.1), tS + 1.3), bar = tg.row(3), ts = last(tL + .3, part(m('read'), m('rows'), .45)); rb.to(tL, 'read', .3).eyes(tL, .9, -.2); const rd = frame(tg, 40, 13 + 3 * 45, 308, 45, TAPEC.seam, 5); tw(bar, { o: 1 }, ts, .2); tw(rd, { o: 1 }, ts, .2); const tC = last(tR + .2, part(m('rows'), m('stack'), .36)); fill(ts + .1, tC + .5, .6, t => throb(rd, t, 5)); tw(rd, { o: 0 }, tC + .3, .2);
+    const dd = within((part(m('rows'), m('stack'), .9) - tC) / 4, .3, .65), cutAt = i => tC + .1 + (i + .55) * dd, pieces = [0, 1, 2, 3].map(i => { const e = G(p, { x: 40 + i * 205, y: 510, o: 0 }); mk('rect', { width: 192, height: 44, fill: TAPEC.paper, stroke: TAPEC.line, 'stroke-width': 3 }, e); T(e, `${per} 個`, { x: 96, y: 32, size: 28, weight: 700, fill: ROOMS.ink, anchor: 'middle' }); tw(e, { o: 1 }, cutAt(i), .12); return e; }); clockRun(t => { let k = 0; while (k < 4 && t >= cutAt(k)) k++; const x = k < 4 ? k && 36 + k * 205 : 1599; if (win.k === x) return; win.k = x; win.setAttribute('x', x); win.setAttribute('width', 1600 - x); win.setAttribute('viewBox', `${x} 480 ${1600 - x} 100`); }, D, { tail: true });
+    p.append(sc, gl); tw(sc, { x: 238, y: 520, r: 0 }, tR, within(tC - tR, .2, .6), soft); [1, 2, 3].forEach(i => tw(sc, { x: 238 + 205 * i }, cutAt(i - 1) + .05, dd * .6, soft)); sc.snip(tC, cutAt(3), 1 / dd, D); tw(sc, { x: 470, y: 470, r: 24 }, tS, .4, soft); rb.to(tC - .1, 'cutR', .3).eyes(tR, .7, .5);
+    /* row after row, until it is a picture again; the pieces on the bench are used up on the way */
+    const im = pix(p, 'burger_a', { x: X, y: Y, w, line: null }), cn = T(p, '', { x: X + w / 2, y: 214, size: 36, weight: 800, fill: ROOMS.ink, anchor: 'middle' }), dS = tE - tS; im.rows(0); put(im, { o: 0 }); tw(im, { o: 1 }, tS, .05); let nr = -1; prog(q => { const n = Math.round(q * IH); if (n === nr) return; nr = n; im.rows(n / IH); setT(cn, n ? `排好 ${n} 列` : ''); }, tS, dS, lin); pieces.forEach((e, i) => tw(e, { o: 0 }, tS + dS * (i + 1) / 4 - .15, .15));
+    const nS = Math.max(3, Math.floor(dS / .22)); for (let k = 0; k < nS; k++) { const q = (k + 1) / nS, e = G(p, { o: 0 }), i = Math.min(3, Math.floor(q * 3.99)); mk('rect', { x: -96, y: -7, width: 192, height: 14, fill: TAPEC.paper, stroke: TAPEC.line, 'stroke-width': 3 }, e); const tl = tS + dS * q; ride(e, curve([136 + 205 * i, 520], [X + w / 2, Y + 480 * q], -120).at, tl - .34, .34); } tw(gl, { x: X - 26, y: Y + 40 }, tS, .3, soft); tw(gl, { y: Y + 500 }, tS + .3, Math.max(.3, dS - .3), lin);
+    rb.to(tS, 'reachR', .3).eyes(tS, 1, 0).face(tE, 'happy').hop(tE, 12).to(tE + .1, 'cheer', .3).live(D); const fr = frame(p, X - 6, Y - 6, w + 12, 492, CL.good, 8); tw(fr, { o: 1 }, tE, .25); fill(tE + .3, D, .75, (t, i) => { throb(fr, t, 8); if (i % 2) rb.hop(t, 10); }); S.bridge = { rb, bn, cp, tg, bar, im, cn, sc, gl, L, pieces, win, fr, tS, tE };
+  }],
+
+  ['label', '標籤貼錯了', (m, D) => {
+    const p = panel(0); plain(p); const B = TAPE.traj, v = B.px.flat(), c = 70, x = 380, tp = tape(p, v, { x, y: 34, c, h: 60, size: 30 }); COME(tp, .1);
+    const tW = last(m('wrong', -.1), 1.6), tS = last(m('say', -.1), tW + 1.4), tK = last(m('still', -.1), tS + 1.4), tX = last(m('swap', -.1), tK + 1.2), tZ = last(m('none', -.1), tX + 1.2);
+    /* three names at a time, as they are said: under the tape what is really there, below it what the label says */
+    const names = (y, ord, title, t, t9, at3) => { const g = G(p, { o: 0 }); T(g, title, { x: x - 60, y: y + 10, size: 30, weight: 800, fill: ROOMS.ink, anchor: 'end' }); tw(g, { o: 1 }, t, .2); g.e = v.map((_, i) => { const [zh, col] = CH[ord[i % 3]], e = T(g, zh, { x: x + (i + .5) * c, y: y + 11, size: 32, weight: 800, fill: col, anchor: 'middle', o: 0 }); tw(e, { o: 1 }, t + .15 + (t9 - t) * at3[i % 3] + Math.floor(i / 3) * .06, .15); return e; }); return g; }, r1_ = names(130, [0, 1, 2], '紙帶上其實是', tW, last(tW + 1, m('say', -.3)), [.39, .655, .82]), r2 = names(180, [2, 1, 0], '標籤說', tS, last(tS + 1, m('still', -.3)), [.42, .62, .8]);
+    const hop = pointer(p, 3 * c, 74, CL.mark, 7), four = [0, 1, 2, 3].map(i => [x + (i * 3 + 1.5) * c, 64]); rounds(hop, four, tW, tK, .5); tw(hop, { o: 0 }, tK, .2);
+    const good = codeOf('sent').match(/encoding='(\w+)'/)[1], right = lineOf(C.echo, 'encoding:'), bad = right.replace(good, TRAJ['/t_label'].encoding), side = (X, row, key) => { const g = G(p, { o: 0 }); g.tg = tag(g, [row], { x: X + 120, y: 232, size: 32, w: 330, o: 1 }); g.pic = pix(g, key, { x: X, y: 330, w: 570, view: CROPL }); return g; };
+    const a = side(40, right, 'traj'), room = dashed(p, 990, 330, 570, 380), b = side(990, bad, 'traj_label'); tw(a, { o: 1 }, .1, .2); put(b, { o: 1 }); put(b.tg, { o: 0 });
+    /* the right label comes off, the wrong one goes on */
+    const ok = tag(p, [right], { x: 1110, y: 232, size: 32, w: 330, o: 0 }), tw_ = last(.9, part(0, m('wrong'), .5)); tw(ok, { o: 1 }, .2, .2); tw(ok, { y: 330, r: 24, o: 0 }, tw_, .4, soft); const th = hang(b.tg, tw_ + .2); fill(th, tS, .8, t => thumpAt(b.tg, t, 1, 1.05)); const lw = screensWidth(bad, 32), bw = screensWidth(bad.split(' ')[1], 32), bx = frame(b.tg, 52 + lw - bw - 7, 14, bw + 14, 46, ROOMS.ink, 5); tw(bx, { o: 1 }, tS, .2); fill(tS + .1, tK, .7, t => throb(bx, t, 5));
+    const mid = G(p, { x: 800, y: 540, o: 0 }), s17 = scissors(mid, { x: -30, y: -60, s: 1, r: 20 }), g17 = glue(mid, { x: 36, y: -14, s: .9 }); { const w = screensWidth('cv_bridge', 30) + 40; mk('rect', { x: -w / 2, y: 10, width: w, height: 54, rx: 8, fill: '#fffdf8', stroke: CL.woodDk, 'stroke-width': 5 }, mid); T(mid, 'cv_bridge', { y: 47, size: 30, weight: 800, fill: '#8a3c1f', anchor: 'middle', font: MONO }); T(mid, '照著標籤拼', { y: 108, size: 30, weight: 700, fill: ROOMS.ink, anchor: 'middle' }); } popIn(mid, tK, .35);
+    /* put together by that label, row after row */
+    const tr0 = tK + .5, tr1 = last(tr0 + 1, part(m('swap'), m('none'), .57)); let nr = -1; b.pic.rows(0); put(b.pic, { o: 0 }); tw(b.pic, { o: 1 }, tr0, .05); prog(q => { const n = Math.round(q * 150); if (n !== nr) { nr = n; b.pic.rows(n / 150); } }, tr0, tr1 - tr0, lin); s17.snip(tK + .3, tr1, 1.6, D); for (let t = tr0 + .1; t < tr1 - .3; t += .4) { const e = bit(p); ride(e, lerp.bind(null, [900, 500], [1010, 330 + 380 * clamp01((t + .3 - tr0) / (tr1 - tr0))]), t, .3); }
+    const la = [pill(p, '藍色的線', null, { x: 180, y: 394, bg: CH[0][1], size: 34 }), pill(p, '紅色的線', null, { x: 1130, y: 394, bg: CH[2][1], size: 34 })]; popIn(la[0], .5); popIn(la[1], tr1 + .05); fill(tr1 + .4, tZ, .6, (t, i) => thump(la[i % 2], t, 1.1)); const n = note(p, '一樣，沒有錯誤訊息', 1275, 752, ROOMS.ink, { size: 34 }); popIn(n, last(tZ + .1, tr1 + .4)); fill(tZ + .6, D, .65, (t, i) => i % 2 ? la.forEach(e => thump(e, t, 1.1)) : thump(n, t, 1.08)); S.label = { tp, r1: r1_, r2, a, b, ok, bx, mid, la, n, tr0 };
+  }],
+
+  ['edge', '邊緣：隔壁差很多', (m, D) => {
+    const p = panel(0); plain(p); const c = 78, g8 = PATCH.g, [ri, rj] = PATCH.run, four = g8[ri].slice(rj, rj + 4), g = cells(p, g8, { x: 40, y: 110, c }); wave(g.face, .05, .7); g.n.flat().forEach(e => put(e, { o: 0 })); popIn(note2(p, '漢堡的一小塊', 40, 62, ROOMS.ink, { size: 32 }), .4);
+    /* where the piece is, and a finger along the burger: here somewhere */
+    const tG = last(m('gray', -.1), 2.4), map = G(p, { o: 0 }), big = pix(map, 'burger_a', { x: 900, y: 150, w: 660 }), q0 = big.at(PATCH.col, PATCH.row), q1 = big.at(PATCH.col + 10, PATCH.row + 8), sq = frame(map, q0[0] - 4, q0[1] - 4, q1[0] - q0[0] + 8, q1[1] - q0[1] + 8, CL.mark, 6); put(sq, { o: 1 }); path(map, `M${q0[0] - 6} ${q0[1]}L824 112M${q0[0] - 6} ${q1[1]}L824 732`, { stroke: CL.mark, 'stroke-width': 4, 'stroke-dasharray': '12 9' }); tw(map, { o: 1 }, .15, .3); tw(map, { o: 0 }, tG, .2); fill(.6, tG, .6, t => throb(sq, t, 6)); const fin = pointer(p, 96, 96, CL.mark, 7); fin.r.setAttribute('rx', 48); fin.r.setAttribute('stroke-dasharray', '14 10'); steps(fin, [g.mid(0, 5), g.mid(2, 4), g.mid(4, 3), g.mid(6, 2), g.mid(3, 6), g.mid(1, 7)], [.9, 1.3, 1.7, 2.1, 2.5, 2.9].map(t => t * Math.max(1, m('gray') / 3.4)), .3); tw(fin, { o: 0 }, tG, .15);
+    /* three numbers become one */
+    const tL = last(m('look', -.1), tG + 2), v = TAPE.burger.px[2], a = G(p, { o: 0 }), tr = triple(a, v, { x: 890, y: 196, w: 100, h: 96, size: 44 }), one_ = G(a, { x: 1385, y: 244, o: 0 }), tg = last(tG + .5, part(m('gray'), m('look'), .17)), tO = last(tg + .5, part(m('gray'), m('look'), .58)); arrowGrow(a, [1234, 244], [1310, 244], ROOMS.ink, tg, { w: 8, d: .3 }); mk('rect', { x: -55, y: -48, width: 110, height: 96, rx: 6, fill: grey(four[2]), stroke: ROOMS.ink, 'stroke-width': 5 }, one_); const num = T(one_, String(four[2]), { y: 16, size: 46, weight: 800, fill: '#f4efe4', anchor: 'middle', font: MONO, o: 0 }); tw(num, { o: 1 }, tO + .1, .2); const cap = T(a, '灰階：一格一個數字', { x: 1165, y: 352, size: 34, weight: 800, fill: ROOMS.ink, anchor: 'middle', o: 0 }); tw(a, { o: 1 }, tG, .2); tr.trio.forEach((e, i) => { put(e, { o: 0 }); tw(e, { o: 1 }, tG + .05 + i * .15, .2); }); popIn(one_, tg + .25, .35); fill(tg + .5, tO, .65, t => thump(one_, t, 1.08)); tw(cap, { o: 1 }, tO + .4, .25); wave(g.n, tO + .2, within(tL - tO - .7, .5, 1.8)); fill(tO + .8, tL, .7, t => thump(one_, t, 1.08));
+    const c1 = codeP(p, [codeOf('gray')], { x: 850, y: 24, w: 736, title: 'edge_detector.py' }); put(c1, { o: 0 }); tw(c1, { o: 1 }, tG + .4, .3);
+    /* four squares of one row, larger: each one against the next */
+    const rr = g.ring(ri, rj, 4); tw(rr, { o: 1 }, tL, .2); tw(a, { o: 0 }, tL, .2); const C4 = 160, fx0 = 890, k0 = c / C4, f = G(p, { x: 40 + rj * c - k0 * fx0, y: 110 + ri * c - k0 * 360, s: k0, o: 0 }), z = cells(f, [four], { x: fx0, y: 360, c: C4, size: 58 }); tw(f, { o: 1 }, tL + .15, .1); tw(f, { x: 0, y: 0, s: 1 }, tL + .25, .6, soft); const ds = four.slice(1).map((q, i) => q - four[i]), arcs = [0, 1, 2].map(i => { const e = G(f, { o: 0 }), x = fx0 + (i + 1) * C4, big_ = ds[i] > 50; path(e, `M${x - C4 * .4} 350Q${x} 288 ${x + C4 * .4} 350`, { stroke: big_ ? '#c77700' : CL.greyDk, 'stroke-width': big_ ? 10 : 6, fill: 'none' }); T(e, `差 ${ds[i]}`, { x, y: 296, size: big_ ? 44 : 32, weight: 800, fill: big_ ? '#a86200' : ROOMS.dim, anchor: 'middle' }); return e; });
+    const tS = last(m('same', -.1), tL + 1.2), s2 = last(tS + .6, part(m('same'), m('jump'), .2)), tJ = last(m('jump', -.1), s2 + .8), pair = pointer(f, 2 * C4 + 6, C4 + 6, CL.mark, 10), at = i => [fx0 + (i + 1) * C4, 440]; steps(pair, [at(0), at(1), at(2)], [last(tL + .9, part(m('look'), m('same'), .34)), s2 - .15, tJ - .05], .25); fill(tL + 1.2, tS, .6, t => throb(pair.r, t, 10)); tw(arcs[0], { o: 1 }, tS, .2); tw(arcs[1], { o: 1 }, s2 + .1, .2); const nS = note(f, '差不多：不是邊緣', fx0 + 210, 580, ROOMS.dim, { size: 34 }); const tn_ = last(s2 + .3, part(m('same'), m('jump'), .4)); popIn(nS, tn_); fill(tn_ + .4, tJ, .7, t => thump(nS, t, 1.05)); tw(nS, { o: .45 }, tJ, .2);
+    const tj = tJ + .2; tw(arcs[2], { o: 1 }, tj, .2); const wall = path(f, `M${fx0 + 3 * C4} 352V528`, { stroke: CL.mark, 'stroke-width': 14 }); put(wall, { o: 0 }); tw(wall, { o: 1 }, tj + .1, .2); const tE = last(tj + .4, part(m('jump'), m('canny'), .5)), nJ = note(f, '突然差很多：邊緣！', fx0 + 440, 660, '#c77700', { size: 40 }); popIn(nJ, tE);
+    /* every place in the piece where the next square differs by more than 50, row after row */
+    const tC = last(m('canny', -.1), tE + 1), tQ = last(tC + .3, part(m('canny'), D, .21)), jumps = G(p), tj2 = tE + .15, dj = within(tC - tj2 - .2, .5, 1.6); g8.forEach((row, i) => { let d = ''; row.forEach((q, j) => { const x = 40 + j * c, y = 110 + i * c; if (j && Math.abs(q - row[j - 1]) > 50) d += `M${x} ${y}v${c}`; if (i && Math.abs(q - g8[i - 1][j]) > 50) d += `M${x} ${y}h${c}`; }); if (d) { const e = put(path(jumps, d, { stroke: CL.mark, 'stroke-width': 9 }), { o: 0 }); tw(e, { o: 1 }, tj2 + dj * i / 8, .15); } }); throb(wall, tj + .5, 14); fill(tC, tQ, .6, t => thump(nJ, t, 1.05));
+    const o = G(p, { o: 0 }); [f, c1].forEach(e => tw(e, { o: 0 }, tQ, .2)); tw(rr, { o: 0 }, tQ, .2); tw(o, { o: 1 }, tQ + .1, .2); const c2 = codeP(o, [codeOf('canny')], { x: 850, y: 24, w: 736, title: 'edge_detector.py' }), e8 = cells(o, PATCH.e, { x: 910, y: 212, c: 62, num: false }), tY = wave(e8.face, tQ + .15, within(part(m('canny'), D, .58) - tQ, .7, 2)), ny = pill(o, 'Canny', null, { x: 1220, y: 164, bg: ROBOT.eye17.body, size: 44 }), tn = last(tQ + .6, part(m('canny'), D, .745)); put(c2, { o: 0 }); tw(c2, { o: 1 }, last(tQ + .3, part(m('canny'), D, .49)), .25); popIn(ny, tn); const leg = T(o, '白＝邊緣（255）　黑＝不是（0）', { x: 1220, y: 758, size: 32, weight: 700, fill: ROOMS.ink, anchor: 'middle', o: 0 }); tw(leg, { o: 1 }, tY - .4, .25); fill(tn + .4, D, .6, t => thump(ny, t, 1.08)); S.edge = { g, a, one: num, z, f, pair, arcs, nS, nJ, jumps, wall, o, c2, e8, ny };
+  }],
+
+  ['thresh', '兩個門檻', (m, D) => {
+    const p = panel(0); plain(p);
+    /* how much changes, from left to right, and the two thresholds on it: at first the program's own (100, 200) */
+    const X = 150, K = 4.5, at = v => X + v * K, Y = 84, end = 1476, g = G(p); mk('rect', { x: X, y: Y, width: end - X, height: 62, fill: '#e6dfd1' }, g); const z = ['#d9d3c8', '#ffe9a8', '#ffc24a'].map(f => put(mk('rect', { y: Y, height: 62, fill: f }, g), { o: 0 })), tx = ['不算', '連著邊緣，才算', '一定是邊緣'].map(s => T(g, s, { x: 0, y: Y + 42, size: 30, weight: 800, fill: ROOMS.ink, anchor: 'middle', o: 0 })), bar = ['低', '高'].map((s, i) => { const e = G(g, { o: 0 }); path(e, `M0 ${Y - 8}V${Y + 76}`, { stroke: ROBOT.eye17.body, 'stroke-width': 8 }); e.t = T(e, '', { x: 0, y: Y - 18, size: 28, weight: 800, fill: ROOMS.ink, anchor: 'middle' }); e.s = s; return e; });
+    const lay = (lo, hi) => { [lo, hi].forEach((v, i) => { put(bar[i], { x: at(v) }); setT(bar[i].t, `${bar[i].s}門檻 ${Math.round(v)}`); }); [[X, at(lo)], [at(lo), at(hi)], [at(hi), end]].forEach(([a, b], i) => { z[i].setAttribute('x', r1(a)); z[i].setAttribute('width', r1(b - a)); put(tx[i], { x: (a + b) / 2 }); }); setT(tx[1], hi - lo > 80 ? '連著邊緣，才算' : '連著，才算'); }; T(g, '差很少', { x: X - 12, y: Y + 42, size: 28, weight: 700, fill: ROOMS.dim, anchor: 'end' }); T(g, '差很多', { x: end + 10, y: Y + 42, size: 28, weight: 700, fill: ROOMS.dim }); lay(...DEFS); COME(g, .1);
+    const t2 = last(m('two', -.1), 2), tH = last(m('high', -.1), t2 + 1.4), tM = last(m('mid', -.1), tH + 1.4), tL = last(m('low', -.1), tM + 1.8), tD = last(m('def', -.1), tL + 1.8), tB = last(m('stub', -.1), tD + 1.5), dL = within(part(m('low'), m('def'), .3) - tL - .1, .9, 1.8), dD = within(part(m('def'), m('stub'), .4) - tD - .1, .9, 1.8);
+    /* how much is much? somewhere along here */
+    const q0 = bigQ(p, at(20), Y + 31, 52, ROOMS.ink), w0 = [[.4, 20], [t2 * .4, 210], [t2 * .7, 90], [t2 - .1, 150]]; tw(q0, { o: 1 }, .35, .2); w0.forEach(([t, v], i) => { if (i) tw(q0, { x: at(v) }, w0[i - 1][0], t - w0[i - 1][0], soft); }); const tb = [last(t2 + .1, part(m('two'), m('high'), .19)), last(t2 + .5, part(m('two'), m('high'), .45))]; tw(q0, { o: 0 }, tb[0], .15);
+    bar.forEach((e, i) => tw(e, { o: 1 }, tb[i], .25)); [z[0], tx[0]].forEach(e => tw(e, { o: 1 }, tb[1] + .4, .25)); [[2, tH, part(m('high'), m('mid'), .37)], [1, tM, part(m('mid'), m('low'), .3)]].forEach(([i, t, t9]) => { tw(z[i], { o: 1 }, t, .3); tw(tx[i], { o: 1 }, last(t + .1, t9), .3); }); fill(tb[1] + .5, tH, .6, (t, i) => throb(bar[i % 2].firstChild, t, 8));
+    let was = ''; clockRun(t => { const q = soft(clamp01((t - tL - .1) / dL)) - soft(clamp01((t - tD - .1) / dD)), v = [0, 1].map(i => DEFS[i] + (LOWS[i] - DEFS[i]) * q); if (v.join() === was) return; was = v.join(); lay(...v); }, D, { tail: true });
+    /* the turtle's picture, two places of it larger, and where they stand on the scale */
+    const a = G(p, { o: 0 }); a.pic = pix(a, 'traj', { x: 52, y: 278, w: 452, view: CROP }); T(a, '烏龜走過的路（一部分）', { x: 278, y: 262, size: 28, weight: 800, fill: ROOMS.ink, anchor: 'middle' }); put(a, { x: 522 }); tw(a, { o: 1 }, .3, .3); tw(a, { x: 0 }, tH - .1, .5, soft);
+    const pin = (x, s, color, t) => { const e = G(p, { x, y: Y + 66, o: 0 }); path(e, 'M0 0V26M-9 11L0 -1L9 11', { stroke: color, 'stroke-width': 6, fill: 'none' }); T(e, s, { y: 56, size: 28, weight: 700, fill: color, anchor: 'middle' }); popIn(e, t, .35); return e; }, near = (x, view, cap, color, t, t9) => { const e = G(p, { o: 0 }), s = a.pic.at(view[0], view[1]), s2 = a.pic.at(view[0] + view[2], view[1] + view[3]); e.fr = frame(e, s[0] - 3, s[1] - 3, s2[0] - s[0] + 6, s2[1] - s[1] + 6, color, 6); put(e.fr, { o: 1 }); path(e, `M${s2[0] + 4} ${s[1]}L${x - 4} 336M${s2[0] + 4} ${s2[1]}L${x - 4} 676`, { stroke: color, 'stroke-width': 4, 'stroke-dasharray': '10 9' }); pix(e, 'traj', { x, y: 336, w: 340, view, line: color, sw: 7 }); T(e, cap, { x: x + 170, y: 314, size: 28, weight: 800, fill: color, anchor: 'middle' }); tw(e, { o: 1 }, t, .3); tw(e, { o: 0 }, t9, .25); return e; };
+    const n2 = near(1140, [264, 290, 14, 14], '放大：格線，只差一點', '#6d675f', tM + .1, tD), n1 = near(660, [300, 243, 14, 14], '放大：藍色的線，差很多', CH[0][1], tH + .4, tL), pB = pin(1400, '藍色的線', CH[0][1], last(tH + .7, part(m('high'), m('mid'), .4))), pG = pin(at(GRAD.grid), '淡淡的格線', ROOMS.ink, last(tM + .5, part(m('mid'), m('low'), .13))); fill(tH + 1, tM, .7, (t, i) => i % 2 ? throb(n1.fr, t, 6) : thump(pB, t, 1.1)); fill(tM + 1, tL, .7, (t, i) => i % 2 ? throb(n2.fr, t, 6) : thump(pG, t, 1.1));
+    /* the scale is Canny's own: the slope, for a straight edge about four times the step between two squares (W16 slides, page 15) */
+    const u = T(p, `門檻比的是斜率：直的邊，大約是隔壁兩格相差的 4 倍。格線差 ${GRAD.step}，斜率約 ${GRAD.grid}。`, { x: 800, y: 773, size: 28, weight: 700, fill: ROOMS.ink, anchor: 'middle', o: 0 }); tw(u, { o: 1 }, last(tM + 1, part(m('mid'), m('low'), .4)), .3);
+    /* the thresholds move, and the picture changes with them */
+    const box = (x, key, cap, t, dl) => { const e = G(p, { o: 0 }); e.pic = pix(e, key, { x: x + 8, y: 278, w: 452, view: CROP }); T(e, cap, { x: x + 234, y: 262, size: 28, weight: 800, fill: ROOMS.ink, anchor: 'middle' }); tw(e, { o: 1 }, t + .1, .25); prog(q => e.pic.rows(q), t + .1, dl, soft); return e; }, b = box(566, 'edges_low', `門檻 ${LOWS.join('、')}`, tL, dL), c = box(1088, 'edges_def', `門檻 ${DEFS.join('、')}`, tD, dD); fill(tL + dL + .1, tD, .7, t => thump(pG, t, 1.12)); fill(tD + dD + .1, tB, .7, t => thump(pG, t, 1.1));
+    /* the pieces of the grid that stay with the high thresholds: they touch the line */
+    const G_ = GRIDPX, q = (x0, y0, x1, y1) => { const s = c.pic.at0(x0, y0), e = c.pic.at0(x1, y1); return frame(p, s[0], s[1], e[0] - s[0], e[1] - s[1], CL.mark, 7); }, stubs = [q(G_[4] - 6, G_[4] - 5, G_[8] + 5, G_[5] + 5), q(G_[8] - 5, G_[3] - 1, G_[9] + 6, G_[4] + 5)]; stubs.forEach((e, i) => tw(e, { o: 1 }, tB + i * .35, .25)); const n = pill(p, '連著線的格線，還在', null, { x: 1322, y: 690, bg: CL.mark, ink: ROOMS.ink, size: 32 }), tn = last(tB + .6, part(m('stub'), D, .45)); popIn(n, tn); fill(tB + .6, D, .65, (t, i) => i % 3 === 2 && t > tn + .4 ? thump(n, t, 1.06) : throb(stubs[i % 3 % 2], t, 7)); S.thresh = { a, b, c, g, z, bar, n1, n2, pB, pG, stubs, n, lay, tL, tD };
+  }],
+
+  ['q2', '小測驗：中間有邊緣嗎', (m, D) => {
+    const p = panel(0); plain(p); S.q2 = {}; const x = 60, y = 220, w = 740, im = pix(p, 'pair', { x, y, w, line: ROOMS.ink }), tP = last(m('pair', -.1), .7), tG = last(m('grey', -.1), tP + 1.4), tQ = last(m('what', -.1), tG + 1.4); COME(im, .1); const ts = [tP, last(tP + .6, part(m('pair'), m('grey'), .5))], two = [[PAIR.left, CH[2], .25], [PAIR.right, CH[1], .75]].map(([v, c, q], i) => { const g = G(p, { x: x + w * q, y: 172, o: 0 }); T(g, c[0] + '色', { y: -22, size: 44, weight: 800, fill: c[1], anchor: 'middle' }); T(g, show3(v), { y: 26, size: 34, weight: 700, fill: ROOMS.ink, anchor: 'middle', font: MONO }); popIn(g, last(ts[i] + .1, part(m('pair'), m('grey'), [.2, .71][i])), .35); return g; }), half = pointer(p, w / 2 - 14, w * .6 - 14, CL.mark, 9); steps(half, [[x + w / 4, y + w * .3], [x + w * .75, y + w * .3]], ts, .25); tw(half, { o: 0 }, tG, .2); fill(last(ts[1] + .5, part(m('pair'), m('grey'), .8)), tG, .7, t => thump(two[1], t, 1.07)); fill(ts[0] + .1, tG, .7, t => throb(half.r, t, 9));
+    const gr = [PAIR.gray_left, PAIR.gray_right].map((v, i) => { const n = note(p, `灰階 ${v}`, x + w * (.25 + i * .5), 724, ROOMS.ink, { size: 38 }); popIn(n, last(tG + i * .4, part(m('grey'), m('what'), [.1, .54][i]))); return n; }); fill(last(tG + .2, part(m('grey'), m('what'), .15)), part(m('grey'), m('what'), .54), .7, t => thump(gr[0], t, 1.07)); fill(last(tG + .9, part(m('grey'), m('what'), .66)), tQ + .3, .7, t => gr.forEach(n => thump(n, t, 1.1))); const Q = G(p), q = bigQ(Q, x + w / 2, y + w * .3, 150, ROOMS.ink); popIn(q, tQ); fill(tQ + .5, D, .8, t => thump(q, t, 1.07)); const A = G(p); Object.assign(S.q2, { q: Q, mark: q, im, two, gr, ans: A });
+    S.q2.show = () => { if (A.childNodes.length) return; fx(Q, { o: 0 }, 0, .2); put(A, { o: 0 }); pix(A, 'pair_gray', { x, y, w, line: ROOMS.ink }); put(note(A, '一樣的灰，沒有差別', x + w / 2, y + w * .3, ROOMS.ink, { size: 40 }), { o: 1 }); fx(A, { o: 1 }, .2, .5); };
+  }, { ask: done => quiz(Q_CARD, [Q2], done, bi('小測驗', 'Quick check')) }],
+
+  ['same', '沒有差別，就沒有邊緣', (m, D) => {
+    const p = panel(0); plain(p); const top = G(p, { y: 190 }), w = 400, y = 90, X = [60, 600, 1140], heads = ['你看到的', '灰階', 'Canny 的結果'], ks = ['pair', 'pair_gray', 'pair_edges'], t2 = last(m('two', -.1), .8), tN = last(m('nojump', -.1), t2 + 1.4), rooms = X.map((x, i) => i && dashed(top, x, y, w, 240)); X.forEach((x, i) => { T(top, heads[i], { x: x + w / 2, y: 66, size: 32, weight: 800, fill: ROOMS.ink, anchor: 'middle' }); });
+    const g = ks.map((k, i) => { const e = G(top, { o: 0 }); e.pic = pix(e, k, { x: X[i], y, w, line: ROOMS.ink }); if (!i) tw(e, { o: 1 }, .05, .25); return e; }), go = (i, t, lag, d) => { arrowGrow(top, [X[i - 1] + w + 24, y + 120], [X[i] - 24, y + 120], ROOMS.ink, t, { w: 9, d: .3 }); tw(g[i], { o: 1 }, t + lag, .05); prog(q => g[i].pic.cols(q), t + lag, d, soft); return t + lag + d; }, e1 = go(1, t2, within(part(m('two'), m('nojump'), .18) - t2, .25, .9), within((m('nojump') - m('two')) * .3, .6, 1.3)), e2 = go(2, tN, within((m('slow') - m('nojump')) * .13, .25, .5), within((m('slow') - m('nojump')) * .27, .6, 1)); fill(.3, t2, .6, t => throb(rooms[1], t, 4));
+    const label = (e, s, x, size, t) => { const q = G(e, { x, y: y + 120, o: 0 }); T(q, s, { y: size * .36, size, weight: 800, fill: '#fff', anchor: 'middle' }); popIn(q, t, .3); return q; }; [CH[2], CH[1]].forEach((c, i) => label(g[0], c[0], X[0] + w * (.25 + i * .5), 44, .2 + i * .2)); const v76 = [PAIR.gray_left, PAIR.gray_right].map((v, i) => label(g[1], String(v), X[1] + w * (.25 + i * .5), 48, last(e1 - .3, part(m('two'), m('nojump'), .5)) + i * .3)); fill(last(e1 + .4, part(m('two'), m('nojump'), .65)), tN + .9, .6, t => v76.forEach(e => thump(e, t, 1.12))); const none = label(g[2], `邊緣 ${PAIR.edge_pixels} 個`, X[2] + w / 2, 40, last(e2, part(m('nojump'), m('slow'), .4)));
+    /* and a slow change: sixteen steps from black to white, each square against the next */
+    const V = RAMP.ramp16.steps, c = 86, tS = last(m('slow', -.1), e2 + .8), tT = last(m('step', -.1), tS + 1.2), tE = last(m('see', -.1), tT + 1.6), r = cells(p, [V], { x: 69, y: 430, c, size: 32 }); tw(top, { y: 0 }, tS - .4, .45, soft); put(r, { o: 0 }); tw(r, { o: 1 }, tS, .1); const ws = within(tT - tS - .3, .7, 3); wave(r.face, tS, ws); wave(r.n, tS + .1, ws); fill(last(e2 + .4, part(m('nojump'), m('slow'), .5)), tS, .6, t => thump(none, t, 1.08)); const h1 = T(p, '慢慢變亮', { x: 69, y: 412, size: 34, weight: 800, fill: ROOMS.ink, o: 0 }); tw(h1, { o: 1 }, tS + .1, .2);
+    const ds = V.slice(1).map((v, i) => v - V[i]), lo = Math.min(...ds), hi = Math.max(...ds), n = note2(p, `每一格，只差 ${lo} 或 ${hi}`, 300, 400, ROOMS.dim, { size: 34 }), tR = last(tT + 1, part(m('step'), m('see'), .62)), pr = pointer(p, 2 * c, c + 6, CL.mark, 8), ev = within((tE - tT) / 16, .1, .25); popIn(n, last(tT + .3, part(m('step'), m('see'), .3))); steps(pr, ds.map((_, i) => [69 + (i + 1) * c, 430 + c / 2]), ds.map((_, i) => tT + i * ev), ev * .6); tw(pr, { o: 0 }, tT + 16.5 * ev, .2);
+    const res = G(p, { o: 0 }), ex = pix(res, 'ramp16_edges', { x: 69, y: 548, w: 17 * c, view: [91, 60, 17, 1], line: ROOMS.ink }); ex.svg.setAttribute('height', 62); ex.querySelector('rect').setAttribute('height', 66); T(res, `Canny 的結果（門檻 ${DEFS.join('、')}）：邊緣 ${RAMP.ramp16.edge_pixels} 個`, { x: 800, y: 591, size: 34, weight: 800, fill: '#fff', anchor: 'middle' }); tw(res, { o: 1 }, tR, .3);
+    const n2 = pill(p, '你看得到的，程式不一定看得到', null, { x: 800, y: 706, bg: ROBOT.eye17.body, size: 48 }); popIn(n2, last(tE, tR + .4)); const lamp = pointer(p, w + 18, 258, CL.mark, 9), lamps = [[X[0] + w / 2, y + 120], [X[2] + w / 2, y + 120]]; { const t0 = last(tE + .2, tR + .5); steps(lamp, [0, 1, 0, 1].map(k => lamps[k]), [0, .3, .6, .8].map((q, i) => last(t0 + i * .35, part(m('see'), D, q))), .25); fill(t0 + .1, D, .6, t => throb(lamp.r, t, 9)); } S.same = { g, r, n, res, n2, v76, none, pr };
+  }],
+
+  ['send', '結果也是一張圖', (m, D) => {
+    const p = panel(0); plain(p); const w = 400, Y = 30, L = [30, 1170], N = PAIRS.length, bk = last(m('back', -.1), 1.5), tT = last(m('time', -.1), bk + 1.5), tW = last(m('who', -.1), tT + 1.6), tF = last(m('fps', -.1), tW + 1.4), r1_ = last(tF + .3, part(m('fps'), D, .365)), S0 = +PAIRS[0].a.slice(6), rec = PAIRS.map(q => +q.a.slice(6) - S0), len = rec.at(-1) + 1 / 30, r2 = last(r1_ + len + .25, part(m('fps'), D, .775)), sec = r1_ / N;
+    /* what goes in and what comes out, one pair after another: slowly at first, once through; then, when the voice counts, twice as they were recorded, 24 pairs in 0.8 s */
+    const real = (t, t0) => { let i = 0; while (i < N - 1 && rec[i + 1] <= t - t0) i++; return i; }, idx = t => t < r1_ ? Math.min(N - 1, Math.floor(t / sec)) : real(t, t < r2 ? r1_ : r2);
+    const a = pix(p, 'burger_a', { x: L[0], y: Y, w }), way = G(p), ends = [[[434, 350], [622, 350]], [[978, 350], [1160, 350]]], t1 = tube(p, ...ends[0], '/image', { dy: -46 }), t2 = tube(p, ...ends[1], '/image_edges', { dy: -46, px: 1046 }), on = G(p), rb = program(p, { x: 800, y: 512, s: 1.12, pose: 'takeBoth', name: true }), scr = monitor(p, { x: L[1], y: Y, w, h: 300 }), b = pix(p, 'burger_b', { x: L[1], y: Y, w }); rb.eyes(.1, -.9, 0).eyes(bk, .9, 0).eyes(tT, 0, .8).eyes(tF, 0, .1).face(r1_, 'happy').live(D);
+    /* each pair on its way, just before it is up: in through one tube, out through the other */
+    const at = (e, q) => lerp(...e, q); for (let i = 1; i < N; i++) { const t = i * sec, d = sec * .42; [0, 1].forEach(k => { const e = bit(on), [q0, q1] = [at(ends[k], .1), at(ends[k], .9)]; put(e, { x: q0[0], y: q0[1], o: 0 }); const s = t - sec * (.92 - k * .46); tw(e, { o: 1 }, s, .05); tw(e, { x: q1[0] }, s, d, soft); tw(e, { o: 0 }, s + d, .05); }); }
+    const st_ = ['a', 'b', 'a'].map((k, i) => { const e = pill(p, '時間 ' + PAIRS[0].a, null, { x: L[i % 2] + w / 2, y: 474, bg: '#fffdf8', ink: ROOMS.ink, line: ROOMS.yellowDk, size: 26, font: MONO }); e.t = e.querySelector('text'); e.k = k; return e; }); let was = -1; clockRun(t => { const i = idx(t); if (i === was) return; was = i; a.frame(i); b.frame(i); st_.forEach(e => setT(e.t, '時間 ' + PAIRS[i][e.k])); }, D, { tail: true }); rateBadge(p, [[.2, r1_, 1 / (30 * sec)]]); const rb2 = pill(p, '真的速度', '一秒 30 張', { x: 0, y: 852, bg: '#3d3833', ink: '#fff', size: 24 }); put(rb2, { x: 1584 - rb2.w / 2 }); [[r1_, r2], [r2, 1e9]].forEach(([a, b]) => { tw(rb2, { o: .92 }, a + .2, .15); if (a + len + .7 < b) tw(rb2, { o: 0 }, a + len + .3, .2); });   /* only while they run */
+    camera17(p, { x: 78, y: 374, s: .48, name: '' }); nodeName(p, 'cam2image', 250, 414); nodeName(p, 'rqt_image_view', 1370, 414);
+    /* the time is copied, from the one to the other */
+    const cd = G(p, { o: 0 }), cp = codeP(cd, [codeOf('toMsg'), codeOf('header')], { x: 380, y: 560, w: 840, title: 'edge_detector.py' }); tw(cd, { o: 1 }, bk, .3); tw(cp.row(0).bar, { o: 1 }, bk + .2, .2); tw(cp.row(0).bar, { o: 0 }, tT, .2); tw(cp.row(1).bar, { o: 1 }, tT, .2); popIn(st_[0], tT + .15); const tc = last(tT + .7, part(m('time'), m('who'), .38)), tl = tc + .9; p.append(st_[2]); tw(st_[2], { o: 1 }, tc, .05); tw(st_[2], { x: L[1] + w / 2 }, tc, .9, soft); tw(st_[2], { o: 0 }, tl, .1); put(st_[1], { o: 0 }); tw(st_[1], { o: 1 }, tl - .02, .08); fill(tl + .2, tW, .7, t => { thump(st_[0], t, 1.05); thump(st_[1], t, 1.05); });
+    const nw = pill(p, '同一個時間＝同一張的結果', null, { x: 800, y: 740, bg: ROOMS.yellowDk, size: 34 }), tw9 = last(tW + .2, tl + .2, part(m('who'), m('fps'), .41)); popIn(nw, tw9); fill(tW - .2, tw9 + .4, .7, t => [0, 1].forEach(k => thump(st_[k], t, 1.06))); fill(tw9 + .5, tF, .8, (t, i) => i % 2 ? thump(nw, t, 1.05) : [0, 1].forEach(k => thump(st_[k], t, 1.06)));
+    /* as fast as the camera: two recorded terminals */
+    [cd, nw].forEach(e => tw(e, { o: 0 }, tF, .2)); fill(tF, r1_ + .3, .7, t => [0, 1].forEach(k => thump(st_[k], t, 1.06))); const h_ = C.hz.filter(l => l.startsWith('average')).at(-1), e_ = shortTs(C.edge.findLast(l => l.includes('30 images/s'))), T1 = [C.hz[0], SKIP, h_], T2 = [C.edge[0], SKIP, e_], ta = term22(p, T1, { x: 20, y: 540, w: 400 }), tb = term22(p, T2, { x: 440, y: 540, w: 1140 }), bx = [[ta, T1, 'average rate: 30', r1_], [tb, T2, '30 images/s', r2]].map(([tp, ls, s, t], i) => { tp.show(3); put(tp, { o: 0 }); tw(tp, { o: 1 }, i ? within(part(m('fps'), D, .645), r1_ + .5, r2 - .25) : tF + .1, .25); const e = termBox(tp, 2, ls[2], s); tw(e, { o: 1 }, t + .2, .2); return e; }); fill(r1_ + .5, r2, .6, t => throb(bx[0], t, 3)); fill(r2 + .5, D, .6, (t, i) => throb(bx[i % 2], t, 3)); S.send = { a, b, rb, cp, cd, ta, tb, bx, st: st_, nw, idx, r1: r1_, r2, sec, len, tl, real: rb2 };
+  }],
+
+  ['name', '名字不一樣', (m, D) => {
+    const p = panel(0); plain(p); const w0 = C.wait.map(shortTs), tK = last(m('cam', -.1), 1.6), tN = last(m('names', -.1), tK + 1.6), tR = last(m('remap', -.1), tN + 2.2), R = C.remap.map(shortTs), ty = typing(tR + .2, 0, R[0], within((R[0].length - 2) / Math.max(.1, part(m('remap'), m('go'), .55) - tR - .25), 30, 55)), tG = last(m('go', -.1), ty[1] + .3), tp = term22(p, w0, { x: 20, y: 20, w: 1000 }, { rows: 5 }); COME(tp, .1);
+    /* a line a second, as it was */
+    clockRun(t => tp.show(Math.min(w0.length, 1 + Math.max(0, Math.floor(t + .3)))), D, { tail: true }); tw(tp, { o: 0 }, tR, .2);
+    const cam = camera17(p, { x: 150, y: 578, s: 1 }), sees = G(p, { o: 0 }), pc = pix(sees, 'burger_a', { x: 170, y: 340, w: 200, line: ROOMS.ink }); tw(cam, { o: 1 }, .1, .1); tw(sees, { o: 1 }, tK, .3); const rb = program(p, { x: 1370, y: 740, s: 1.08, pose: 'reachL', name: true }); rb.eyes(.2, -.8, 0).face(.1, 'flat').eyes(tR, -.5, -.9).eyes(tG, -.9, 0); fill(.8, tK, 1.3, (t, i) => { rb.eyes(t, i % 2 ? -.8 : -.6, i % 2 ? 0 : -.9); });
+    const ht = [1370 - 1.08 * 172, 740 - 1.08 * 150], y = ht[1], cn = C.infoCam[0].split(' ').at(-1), inn = C.info[0].split(' ').at(-1), under = G(p), t1 = tube(p, [236, y], [640, y], cn, { open: 'b', dy: -56, px: 470 }), t2 = tube(p, [880, y], [ht[0], y], inn, { open: 'a', dy: -56 }), j = tube(p, [640, y], [ht[0], y], cn, { dy: -56, px: 890 }), on = G(p); COME(t1, tK + .1); put(t2, { o: 0 }); tw(t2, { o: 1 }, .2, .3); const nq = bigQ(p, 760, y, 90); popIn(nq, tN);
+    /* the camera's pictures: before, out of the end that nobody holds; after, all the way */
+    const drop = q => q < .55 ? [part(250, 650, q / .55), y] : [650 + 60 * (q - .55) / .45, y + 150 * Math.pow((q - .55) / .45, 2)]; for (let t = tK + .5; t < tG - 1.2; t += .75) { const e = mini(on); ride(e, drop, t, 1.05); }
+    /* who sends and who listens, for either name */
+    const info = (L, key, y0, t) => { const ls = [L[0], SKIP, L.find(l => l.startsWith(key))], e = term22(p, ls, { x: 1050, y: y0, w: 530 }); e.show(3); put(e, { o: 0 }); tw(e, { o: 1 }, t, .3); e.bx = termBox(e, 2, ls[2], ls[2]); tw(e.bx, { o: 1 }, t + .3, .2); return e; }, i1 = info(C.infoCam, 'Subscription', 20, tN + .3), i2 = info(C.info, 'Publisher', 190, last(tN + 1.1, part(m('names'), m('remap'), .4))); [i1, i2].forEach(e => tw(e, { o: 0 }, tR, .2)); fill(tN + .5, tR, .6, (t, i) => i % 3 === 2 ? thump(nq, t, 1.1) : thump([t1, t2][i % 3].plate, t, 1.12));
+    /* started again with the camera's name: now its hand is on the same tube */
+    const t2p = term22(p, R.slice(0, 4), { x: 20, y: 20, w: 1126 }, { rows: 4 }); put(t2p, { o: 0 }); tw(t2p, { o: 1 }, tR, .2); runTerm(t2p, R.slice(0, 4), [[0, 0, 0, 2], ty[0], [ty[1], 1], [tG + .5, 2], [tG + 1, 3], [tG + 1.5, 4]], D); const bx = termBox(t2p, 0, R[0], R[0].slice(R[0].indexOf('--ros-args'))); tw(bx, { o: 1 }, ty[1], .2); fill(ty[1] + .2, tG, .6, t => throb(bx, t, 3)); [t1.plate, t2, nq].forEach(e => tw(e, { o: 0 }, tG - .1, .2)); put(j, { o: 0 }); tw(t1.querySelector('ellipse'), { o: 0 }, tG, .2); const jl = [...j.querySelectorAll(':scope > path')], X1 = ht[0]; put(j.plate, { o: 0 }); tw(j.plate, { o: 1 }, tG + .25, .15); prog(q => { put(j, { o: q ? 1 : 0 }); jl.forEach(e => setD(e, `M640 ${y}L${r1(part(641, X1, q))} ${y}`)); }, tG, .35, soft);
+    const tI = tG + .35; for (let t = tI - .2; t < D - .7; t += .5) ride(mini(on), lerp.bind(null, [250, y], [ht[0] - 10, y]), t, .55); const n = note(p, '接上了', 960, y + 70, CL.good, { size: 38 }); popIn(n, tI); rb.face(tI + .2, 'happy').hop(tI + .2, 12).hop(tI + .9, 10).live(D); S.name = { tp, cam, sees, rb, t1, t2, i1, i2, nq, t2p, j, n, tG, tI };
+  }],
+
+  ['flip', '影像的 Y 往下', (m, D) => {
+    /* the recorded walk: straight on, then round to the left and up. Every picture shows the same second of it, u(t); it is played again for each new picture */
+    const p = panel(0); plain(p); const s = 476, y = 122, W = turtlesimWin(p, { x: 36, y, size: s }), P_ = POSE.p, T0 = POSE.cmd[0][0], T9 = P_.at(-1)[0], gap = P_.findIndex((q, i) => i > 1 && q[0] - P_[i - 1][0] > 1), A1 = P_[gap - 1][0], B0 = P_[gap][0] - .01, d2 = (a, b, k) => within((b - a - k) / 2, .55, 1.15), back = .35;
+    const tT = last(m('turtle', -.1), .7), dA = within(part(m('turtle'), m('up'), .8) - tT, .8, A1 - T0), tU = last(m('up', -.1), tT + dA + .1, part(m('up'), m('down'), .39)), dB = within(part(m('up'), m('down'), .8) - tU, .9, T9 - B0), tD = last(m('down', -.1), tU + dB), tY = last(tD + .2, part(m('down'), m('wrong'), .42)), tW = last(m('wrong', -.1), tY + .9), dW = d2(m('wrong'), m('fix'), .9), w0 = tW + back, w1 = w0 + 2 * dW, tF = last(m('fix', -.1), w1 + .3), dF = d2(tF, D, 1.05), f0 = tF + back, f1 = f0 + 2 * dF, again = (t, d) => [[t, T0 - .01], [t + d, A1], [t + d + .001, B0], [t + 2 * d, T9]], u = pw([0, 0], [tT, T0], [tT + dA, A1], [tU - .001, A1], [tU, B0], [tU + dB, T9], [tW, T9], ...again(w0, dW), [tF + .1, T9], ...again(f0, dF), [D + 99, T9 + .1]);
+    const sheet = dashed(p, 562, y, s, s), sheet2 = dashed(p, 1088, y, s, s); COME(W.g, .1); const tu = runTurtle(W, P_, u, D); rateBadge(p, [[tT, tT + dA, (A1 - T0) / dA], [tU, tU + dB, (T9 - B0) / dB], [w0, w1, (T9 - B0) / dW], [f0, f1, (T9 - B0) / dF]]); fill(.6, tT, .7, (t, i) => i % 2 ? thumpAt(tu, t, s / 330, 1.15) : throb(i % 4 ? sheet2 : sheet, t, 4));
+    /* each of our own pictures: drawn from the same poses, and at the end of a run the captured one */
+    const im = (x, key, flip, t, runs) => { const e = G(p, { o: 0 }); e.live = livePath(e, P_, u, D, { x, y, w: s, flip }); mk('rect', { x: x - 2, y: y - 2, width: s + 4, height: s + 4, rx: 3, fill: 'none', stroke: '#5f5a52', 'stroke-width': 4 }, e); e.pic = pix(e, key, { x, y, w: s, soft: true }); put(e.pic, { o: 0 }); runs.forEach(([a, b]) => { tw(e.pic, { o: 1 }, a, .2); if (b) tw(e.pic, { o: 0 }, b, .1); }); tw(e, { o: 1 }, t, .25); return e; };
+    const yAxis = (x, up, col, t) => { const [a, b] = up ? [y + s - 50, y + 60] : [y + 60, y + s - 50], e = arrowGrow(p, [x, a], [x, b], col, t, { w: 12, d: 1 }), l = T(p, 'Y', { x: x + 24, y: b + (up ? 24 : 4), size: 44, weight: 800, fill: col, o: 0 }); tw(l, { o: 1 }, t + .8, .2); return e; };
+    const n1 = note(p, '烏龜：越往上，Y 越大', 274, 640, ROOMS.ink, { size: 32 }), n2 = note(p, '影像：越往下，Y 越大', 800, 640, ROOMS.ink, { size: 32 }), blank = put(mk('rect', { x: 562, y, width: s, height: s, fill: '#fff', stroke: '#5f5a52', 'stroke-width': 4 }, p), { o: 0 }); tw(blank, { o: 1 }, tD - .1, .2); const b = im(562, 'traj_flip', true, tW + .25, [[w1, tF], [f1]]), c = im(1088, 'traj', false, tF + .25, [[f1]]), ax1 = yAxis(66, true, '#ffe27a', tU), ax2 = yAxis(592, false, ROOMS.ink, tY); fill(tT + dA + .1, tU, .65, t => thumpAt(tu, t, s / 330, 1.15)); fill(tD, tY + .4, .6, t => throb(blank, t, 4)); popIn(n1, last(tU + .3, part(m('up'), m('down'), .63))); popIn(n2, last(tY + .4, part(m('down'), m('wrong'), .68))); fill(last(tU + dB, part(m('up'), m('down'), .72)), tD + .4, .7, t => thump(n1, t, 1.05)); fill(last(tY + 1, part(m('down'), m('wrong'), .78)), tW + .3, .7, t => thump(n2, t, 1.05));
+    const h1 = pill(p, '直接照抄', null, { x: 800, y: 74, bg: ROOMS.ink, size: 34 }), h2 = pill(p, '用高度減掉', null, { x: 1326, y: 74, bg: ROOMS.ink, size: 34 }), no = cross(p, 920, 74, 24), yes = tickMark(p, 1462, 74, 24); popIn(h1, tW + .1); popIn(h2, last(tF + .1, part(m('fix'), D, .27))); popIn(no, w1 + .15); popIn(yes, f1 + .15);
+    const F = DIFF.flip.filter(l => /^[<>]/.test(l)).map(l => l.slice(2)), wrong = codeP(p, [F[1]], { x: 420, y: 686, w: 760, title: '直接照抄' }), right = codeP(p, [F[0]], { x: 640, y: 686, w: 940, title: 'turtle_trajectory.py' }); [wrong, right].forEach(e => put(e, { o: 0 })); tw(wrong, { o: 1 }, tW + .2, .3); tw(wrong, { o: 0 }, tF, .2); tw(right, { o: 1 }, tF + .2, .3); const x1 = wrong.box(0, 'y * SCALE'), x2 = right.box(0, 'SIZE - y * SCALE'); tw(x1, { o: 1 }, tW + .7, .2); tw(x2, { o: 1 }, last(tF + .7, part(m('fix'), D, .53)), .2); fill(w1, tF, .6, t => thump(no, t, 1.15)); fill(f1 - .1, D, .6, t => { throb(x2, t, 3.5); thump(yes, t, 1.15); }); S.flip = { W, tu, b, c, n1, n2, no, yes, h1, h2, wrong, right, ax1, ax2, w1, f1 };
+  }],
+
+  ['click', '按鈕是畫出來的方塊', (m, D) => {
+    const p = panel(0); plain(p); const W = cvWindow(p, 'btn', 'turtle buttons', { x: 34, y: 60 }), lit = pix(p, 'btn_lit', { x: 34, y: 60, w: 800, line: null }), [[, ux, uy], [, ox, oy]] = CLICK.at, tM = last(m('mouse', -.1), 1.8), tI = last(m('in', -.1), tM + 2), tG = last(m('go', -.1), tI + 1), tg = last(tG + .35, part(m('go'), m('out'), .45)), tO = last(m('out', -.1), tg + 1.6); COME(W, .1); put(lit, { o: 0 });
+    const A = W.at(ux, uy), B = W.at(ox, oy), src = codeP(p, ['up', 'left', 'down', 'right'].map(k => CODE[k]), { x: 30, y: 526, w: 640, title: 'button_teleop.py' }); put(src, { o: 0 }); tw(src, { o: 1 }, .25, .3);
+    /* four blocks: each row of the program is one of them */
+    const at4 = ['UP', 'LEFT', 'DOWN', 'RIGHT'].map(k => { const [x, y, w, h_] = BUTTONS[k], q = W.at(x + w / 2, y + h_ / 2); return q; }), hop = pointer(p, 208, 168, CL.mark, 8), t4 = at4.map((_, i) => .6 + i * within((tM - .9) / 4, .25, 1.1)); steps(hop, at4, t4); tw(hop, { o: 0 }, tM - .1, .15); t4.forEach((t, i) => { tw(src.row(i).bar, { o: 1 }, t, .12); tw(src.row(i).bar, { o: 0 }, i < 3 ? t4[i + 1] : tM - .1, .12); });
+    const M = mouse(p, 700, 540, tM - .2), tc = M.click(M.go(tM, A[0], A[1], .7) + .15) - .2; tw(lit, { o: 1 }, tc + .05, .05); tw(lit, { o: 0 }, tc + .55, .1); const tb = last(tO + .5, part(m('out'), D, .3)); M.go(tO - .1, B[0], B[1], .55); M.click(tb);
+    const say = (q, x, y, dx, dy, t, t9) => { const e = pill(p, `x ${x}, y ${y}`, null, { x: q[0] + dx, y: q[1] + dy, bg: ROBOT.eye17.body, size: 32, font: MONO }); popIn(e, t); if (t9) tw(e, { o: 0 }, t9, .2); return e; }, ts1 = last(tc + .4, part(m('mouse'), m('in'), .5)), s1 = say(A, ux, uy, 270, 0, ts1, tO - .1), s2 = say(B, ox, oy, 136, 58, tb + .15); fill(part(m('mouse'), m('in'), .6), tI, .7, t => thump(s1, t, 1.08)); fill(tc + .3, ts1, .6, t => thump(M, t, 1.2)); if (ts1 > tc + 1.2) lightRun(p, lerp.bind(null, A, [A[0] + 125, A[1]]), ts1 - .6, .45);
+    /* the block it falls in, as the program lists it: left, top, width, height */
+    const [bx, by, bw, bh] = BUTTONS.UP, q = W.at(bx, by), fr = frame(p, q[0], q[1], bw * 2, bh * 2, CL.mark, 9), nb = src.box(0, `(${BUTTONS.UP.join(', ')})`); tw(fr, { o: 1 }, tI, .25); tw(src.row(0).bar, { o: 1 }, tI, .2); tw(nb, { o: 1 }, tI + .3, .2); [fr, src.row(0).bar, nb].forEach(e => tw(e, { o: 0 }, tO - .1, .2)); fill(tI + .3, tg + .5, .65, (t, i) => throb(i % 2 ? nb : fr, t, i % 2 ? 3.5 : 9)); p.append(M);
+    /* its log, then the turtle: both as recorded, the two clicks 2.2 s apart */
+    const ts = turtlesimWin(p, { x: 1010, y: 90, size: 500 }), u = pw([0, -4], [tg, 0], [tg + 1.05, 1.05], [tb, CLICK.at[1][0]], [D + 99, CLICK.p.at(-1)[0] + 9]); COME(ts.g, .2); const tu = runTurtle(ts, CLICK.p, u, D), x0 = CLICK.p[0][1], x1 = CLICK.p.at(-1)[1], n = note(p, `x ${f2(x0)} → ${f2(x1)}`, 1330, 636, ROOMS.ink, { size: 34, font: MONO }); popIn(n, tg + 1.15); fill(tg + 1.5, tO, .7, t => thump(n, t, 1.07));
+    const ls = C.btn.map(shortTs), tp = term22(p, [ls[1]], { x: 700, y: 690, w: 884 }); tp.show(1); put(tp, { o: 0 }); tw(tp, { o: 1 }, tG, .2); const no = note(p, '空白的地方：什麼事也沒有', 0, 0, ROOMS.ink, { size: 32 }); put(no, { x: 700 + no.w / 2, y: 636 }); popIn(no, last(tb + .4, part(m('out'), D, .5))); fill(tb + 1.2, D + .3, .6, (t, i) => thump(i % 2 ? s2 : no, t, 1.06));
+    const tip = T(p, '剛開好的時候，第一下可能沒送到，再按一次', { x: 34, y: 762, size: 26, weight: 600, fill: ROOMS.dim, o: 0 }); tw(tip, { o: 1 }, tg + 1.3, .3); S.click = { W, lit, s1, s2, fr, src, ts, tu, n, tp, no, tip, M, A, B, tc, tb, tg };
+  }],
+
+  ['waitkey', '不要忘記 waitKey', (m, D) => {
+    /* the right way alone in the middle; it moves aside when the other one comes */
+    const p = panel(0); plain(p); const g = G(p, { x: 383 }), L2 = [CODE.show, codeOf('wait')], cp = codeP(g, L2, { x: 34, y: 24, w: 640, title: '有 waitKey' }), tW = last(m('wait', -.1), 1.6), tk = last(tW + .5, part(m('wait'), m('paint'), .55)), tP = last(m('paint', -.1), tk + .8), tH = last(m('hear', -.1), last(tP, part(m('paint'), m('hear'), .4)) + 1.1), tG = last(m('gone', -.1), tH + 2), tX = last(m('dead', -.1), tG + 1.7); COME(cp, .1); const name_ = cp.lastChild; put(name_, { o: 0 }); tw(name_, { o: 1 }, tk, .25);
+    const room = dashed(g, 34, 236, 800, 440), gap = frame(g, 46, cp.row(1).top + 2, 616, cp.lineH - 4, SCREENS.str, 3.5); gap.setAttribute('stroke-dasharray', '10 8'); put(cp.row(1).text, { o: 0 }); const tg = last(.5, part(0, m('wait'), .34)); tw(gap, { o: 1 }, tg, .2); fill(tg + .2, tk + .4, .6, t => throb(gap, t, 3.5)); tw(cp.row(0).bar, { o: 1 }, tW, .2); tw(cp.row(0).bar, { o: 0 }, tk, .2); tw(gap, { o: 0 }, tk, .15); tw(cp.row(1).text, { o: 1 }, tk, .25); tw(cp.row(1).bar, { o: 1 }, tk + .1, .2); const bx = cp.box(1, 'cv2.waitKey(1)'); tw(bx, { o: 1 }, last(tk + .3, part(m('wait'), m('paint'), .7)), .2); fill(last(tk + .2, part(m('wait'), m('paint'), .65)), tP, .5, (t, i) => i % 2 ? throb(bx, t, 3.5) : throb(room, t, 4));
+    /* what happens in that line: the window is drawn, the mouse is heard */
+    const w1 = cvWindow(g, 'btn', 'turtle buttons', { x: 34, y: 236 }), lit = pix(g, 'btn_lit', { x: 34, y: 236, w: 800, line: null }), from = [250, cp.row(1).top + 20], t1 = last(tP, part(m('paint'), m('hear'), .4)), d1 = lightRun(g, lerp.bind(null, from, [434, 300]), t1, .45); fill(tP - .2, t1 + .5, .45, (t, i) => i % 2 ? throb(bx, t, 3.5) : throb(room, t, 4)); put(w1, { o: 0 }); w1.pic.rows(0); tw(w1, { o: 1 }, d1.end, .1); prog(q => w1.pic.rows(q), d1.end, .5, soft); tw(room, { o: 0 }, d1.end + .5, .1); put(lit, { o: 0 }); const l1 = note2(g, '1　視窗在這時候才畫出來', 34, 720, ROOMS.ink, { size: 30 }), l2 = note2(g, '2　滑鼠也是', 34 + l1.w + 20, 720, ROOMS.ink, { size: 30 }), tl = last(d1.end + .4, part(m('paint'), m('hear'), .62)); popIn(l1, tl); fill(tl + .5, tH, .7, (t, i) => i % 2 ? thump(l1, t, 1.05) : throb(bx, t, 3.5));
+    const A = w1.at(CLICK.at[0][1], CLICK.at[0][2]), M = mouse(g, 700, 640, tH), tc = M.click(M.go(tH + .1, A[0], A[1], .6) + .1) - .2, d2 = lightRun(g, lerp.bind(null, A, from), last(tc + .1, part(m('hear'), m('gone'), .36)), .45); tw(lit, { o: 1 }, d2.end, .05); throb(bx, d2.end, 3.5); const t2 = last(d2.end + .1, part(m('hear'), m('gone'), .66)); popIn(l2, t2); fill(t2 + .5, tG, .7, t => thump(l2, t, 1.06)); tw(lit, { o: 0 }, tG, .2); tw(g, { x: 0 }, tG, .6, soft); tw(M, { o: 0 }, tG, .2);
+    const c2 = codeP(p, L2, { x: 930, y: 24, w: 640, title: '少了 waitKey', tint: '#f7a072' }), w2 = cvWindow(p, 'nokey', '', { x: 1152, y: 300 }), [nw, nh] = SIZES.nokey, sz = note(p, `只有 ${nw} × ${nh} 格，裡面沒有按鈕`, 1250, 500, ROOMS.ink, { size: 32 }); put(c2, { o: 0 }); tw(c2, { o: 1 }, tG + .25, .3); tw(c2.strike(1), { o: 1 }, tG + .6, .2); put(w2, { o: 0 }); tw(w2, { o: 1 }, last(tG + .9, part(m('gone'), m('dead'), .4)), .25); popIn(sz, last(tG + 1.3, part(m('gone'), m('dead'), .65)));
+    const M2 = mouse(p, 1480, 640, tX - .1), hit = w2.at(nw / 2, nh / 2), th = M2.go(tX, hit[0], hit[1], .5), no = pill(p, '點了，沒有反應', null, { x: 1250, y: 610, bg: ROBOT.eye17.body, size: 40 }); M2.click(th + .1); for (let t = th + .6; t < D - .45; t += .5) M2.click(t); popIn(no, last(th + .6, part(m('dead'), D, .5))); S.waitkey = { g, cp, bx, gap, w1, lit, d1, d2, c2, w2, sz, no, l1, l2, M, M2, tc, A };
+  }],
+
+  ['wrap', '整理', (m, D) => {
+    const p = panel(0); plain(p); const at = [[16, 16], [808, 16], [16, 400], [808, 400]], W = 776, H = 372, tk = []; ['one', 'two', 'three', 'four'].forEach((k, i) => tk.push(last(m(k, -.15), i ? tk[i - 1] + 1.8 : .9))); const hd = pill(p, '影像', '程式怎麼看一張圖', { x: 800, y: 390, bg: ROBOT.eye17.body, size: 56 }), nx = i => i < 3 ? tk[i + 1] : D, mk_ = ['one', 'two', 'three', 'four'], in_ = (i, q) => part(m(mk_[i]), i < 3 ? m(mk_[i + 1]) : D, q); popIn(hd, .1); fill(.6, tk[0], .6, t => thump(hd, t, 1.03)); gone(hd, tk[0] - .15, .2);
+    const gs = at.map(([x, y], i) => { const g = G(p, { y: 26, o: 0 }); mk('rect', { x, y, width: W, height: H, rx: 18, fill: '#fffdf8', stroke: '#e0d8c6', 'stroke-width': 3 }, g); tw(g, { o: 1 }, tk[i], .25); tw(g, { y: 0 }, tk[i], .35, soft); put(stepTag(g, i + 1, ['一張圖，就是很多數字', '照著標籤，把紙帶拼成圖', '邊緣：隔壁的數字差很多', '開了視窗，要 waitKey'][i], { x: x + 42, y: y + 44, color: ROBOT.eye17.body, size: 30 }), { o: 1 }); return g; });
+    { const g = gs[0], c1 = cells(g, PATCH.g.slice(3, 6).map(r => r.slice(2, 6)), { x: 56, y: 116, c: 76 }), tr = triple(g, COLOURS.RED, { x: 410, y: 172, w: 104, h: 104, size: 42 }), t3 = last(tk[0] + 1, in_(0, .52)), od = T(g, '順序：藍、綠、紅', { x: 572, y: 334, size: 32, weight: 800, fill: ROOMS.ink, anchor: 'middle', o: 0 }); { const t0 = last(tk[0] + .3, in_(0, .2)); wave(c1.n, t0, within(in_(0, .4) - t0, .5, 1.8)); } od.textContent = ''; const od_ = ['順序：', '藍、', '綠、', '紅'].map((q, i) => { const e = mk('tspan', {}, od); e.textContent = q; if (i) put(e, { 'a_fill-opacity': 0 }); return e; }); tw(od, { o: 1 }, t3, .2); tr.trio.forEach((e, i) => { const t = last(t3 + .2 + i * .3, in_(0, [.665, .8, .895][i])); tw(od_[i + 1], { 'a_fill-opacity': 1 }, t, .2); put(e, { o: 0 }); tw(e, { o: 1 }, t, .2); throb(e.box, t + .1, 7); tw(e.box, { o: 1 }, t, .1); tw(e.box, { o: 0 }, t + .5, .2); }); }
+    { const g = gs[1], t = tk[1], tp = tape(g, TAPE.burger.px.flat().slice(6), { x: 858, y: 300, c: 61, h: 54, tail: [32, 32], size: 24 }), e = tag(g, [lineOf(C.echo, 'encoding:'), lineOf(C.echo, 'step:')], { x: 850, y: 116, size: 28, o: 1, tie: [960, 300] }), s = screensWidth('cv_bridge', 24) + 26, im = pix(g, 'burger_a', { x: 1342, y: 160, w: 220 }), sg = G(g, { x: 1452, y: 360 }), ta = last(t + .8, in_(1, .56)), te = last(ta + .9, in_(1, .85)); mk('rect', { x: -s / 2, y: -20, width: s, height: 38, rx: 7, fill: '#fffdf8', stroke: CL.woodDk, 'stroke-width': 4 }, sg); T(sg, 'cv_bridge', { y: 7, size: 24, weight: 800, fill: '#8a3c1f', anchor: 'middle', font: MONO }); popIn(sg, t + .2, .3); put(e, { o: 1 }); [0, 1].forEach(i => { const u = last(t + .5 + i * .25, in_(1, .28 + i * .1)); tw(e.row(i), { o: 1 }, u, .15); }); arrowGrow(g, [1270, 270], [1326, 270], ROOMS.ink, ta, { w: 9, d: .3 }); put(im, { o: 0 }); tw(im, { o: 1 }, ta + .2, .05); prog(q => im.rows(q), ta + .2, te - ta - .2, lin); for (let u = ta + .15; u < te - .3; u += .35) ride(bit(g), lerp.bind(null, [1250, 316], [1350, 165 + 165 * clamp01((u + .3 - ta) / (te - ta))]), u, .3); }
+    { const g = gs[2], [r, c] = PATCH.run, v = PATCH.g[r].slice(c, c + 4), t = tk[2]; cells(g, [v], { x: 90, y: 560, c: 130, size: 46 }); const wl = put(path(g, `M${90 + 3 * 130} 548V702`, { stroke: CL.mark, 'stroke-width': 14 }), { o: 0 }), df = G(g, { x: 90 + 3 * 130, y: 516, o: 0 }), ed = G(g, { x: 684, y: 626, o: 0 }), pr = pointer(g, 268, 142, CL.mark, 8), u = [t + .4, last(t + .8, in_(2, .3)), last(t + 1.2, in_(2, .55))]; T(df, `差 ${v[3] - v[2]}`, { y: 14, size: 40, weight: 800, fill: '#a86200', anchor: 'middle' }); T(ed, '邊緣', { y: 14, size: 44, weight: 800, fill: '#a86200', anchor: 'middle' }); steps(pr, [[220, 625], [350, 625], [480, 625]], u, .2); popIn(df, u[2] + .25, .3); tw(wl, { o: 1 }, u[2] + .25, .15); popIn(ed, u[2] + .6, .3); }
+    { const g = gs[3], t = tk[3], cp = codeP(g, [CODE.show, codeOf('wait')], { x: 836, y: 500, w: 540, title: 'button_teleop.py' }), bx = cp.box(1, 'cv2.waitKey(1)'), im = pix(g, 'btn_lit', { x: 1392, y: 540, w: 176, line: ROOMS.ink, soft: true }), u = last(t + .6, in_(3, .48)); tw(cp.row(0).bar, { o: 1 }, t + .3, .2); tw(cp.row(0).bar, { o: 0 }, u, .2); tw(cp.row(1).bar, { o: 1 }, u, .2); tw(bx, { o: 1 }, u, .2); const l = lightRun(g, lerp.bind(null, [1100, cp.row(1).top + 18], [1392, 590]), u + .15, .4); put(im, { o: 0 }); tw(im, { o: 1 }, l.end, .2); const e = T(g, '畫視窗、收滑鼠，都在這一行', { x: 836, y: 700, size: 32, weight: 700, fill: ROOMS.ink, o: 0 }); tw(e, { o: 1 }, l.end + .2, .25); fill(u + .4, D, .6, k => throb(bx, k, 3.5)); } S.wrap = { gs };
+  }],
+
+  ['final1', '本章練習', () => { panel(0); }, { ask: done => quiz(SCREEN, PRACTICE, done, bi('本章練習', 'Chapter practice')) }],
+
+  ['finish', '全書的角色', (m, D) => {
+    /* everyone the book has had, each drawn as in its own chapter, walks in: first the two that talk, then those of the road, then all */
+    const p = panel(0), t1 = last(m('first', -.1), .8), t2 = last(m('road', -.1), t1 + 2), t3 = last(m('all', -.1), t2 + 2.4), tX = last(m('exam', -.1), t3 + 2), F1 = 276, F2 = 548, s = .66, on_ = (e, t) => { put(e, { o: 0 }); tw(e, { o: 1 }, t, .35); return e; }; mk('rect', { x: -400, y: -100, width: 2400, height: F1 + 86, fill: '#ece1cf' }, p); mk('rect', { x: -400, y: F1 - 14, width: 2400, height: 40, fill: CL.woodLt }, p); mk('rect', { x: -400, y: F1 + 26, width: 2400, height: F2 - F1 - 6, fill: '#e3cfa9' }, p);
+    const names = {}, all = [], wear = (rb, k) => { if (!rb.plate) rb.plate = plate(rb, ROBOT[k].name); if (TEAM[k]) put(rb.plate, { y: -66 }); names[k] = rb; all.push(rb); return rb; };
+    /* from the side it stands nearer to, at a pace that brings it there in d seconds */
+    const enter = (rb, from, x, t, d) => { const a = rb.walk(t, x, Math.abs(x - from) / Math.max(.2, d - .3)); rb.eyes(t, x > from ? .8 : -.8, 0).eyes(a, 0, 0); rb.at17 = a; return a; };
+    const row2 = [['helper', x => robot(p, 'helper', { x, y: F1, s })], ['counter', x => counterBot(p, D, { x, y: F1, s }).count(3)], ['server', x => robot(p, 'server', { x, y: F1, s })], ['client', x => robot(p, 'client', { x, y: F1, s })], ['client2', x => robot(p, 'client2', { x, y: F1, s })], ['param', x => robot(p, 'param', { x, y: F1, s })], ['bag', x => bagBot(p, { x, y: F1, s, full: 6 })], ['bridge', x => translator(p, { x, y: F1, s, pose: 'rest' })]], stand = [100, 290, 480, 670, 860, 1050, 1250, 1500];
+    row2.forEach(([k, f], i) => { const L_ = i < 4, from = L_ ? stand[i] - 770 : stand[i] + 840; enter(wear(f(from), k), from, stand[i], t3 + (L_ ? 3 - i : i - 4) * .1, 2.2); });
+    const front = [['talker', 90, -240, t1, 1.1], ['listener', 258, -100, t1, 1.1], ['eye17', 1488, 1488, .1, 0]].map(([k, x, from, t, d]) => { const rb = wear(k === 'eye17' ? program(p, { x: from, y: F2, s, name: true }) : robot(p, k, { x: from, y: F2, s }), k); if (d) enter(rb, from, x, t, d); return rb; }), [tk, ls, me] = front;
+    /* the first chapter again: one says, the other hears */
+    const tt = [tk.at17 + .1, last(tk.at17 + .9, part(m('first'), m('road'), .7))]; tt.forEach((t, i) => { const e = G(p, { o: 0 }); mk('rect', { x: -15, y: -11, width: 30, height: 22, rx: 4, fill: ROOMS.yellow, stroke: ROOMS.yellowDk, 'stroke-width': 3 }, e); tk.to(t, 'reachR', .2).to(t + .5, 'rest', .2).flash(t); const h_ = t + .22; ride(e, curve([148, F2 - 96], [206, F2 - 96], -46).at, h_, .4); ls.face(h_ + .4, 'happy').hop(h_ + .4, 10); }); tk.eyes(tt[0], .8, 0); ls.eyes(tt[0], -.8, 0); me.face(.3, 'happy').to(.4, 'cheer', .3).hop(.6, 14).hop(1.2, 14).flash(.6).to(last(1.9, t1 - .7), 'rest', .35).face(t1, 'smile'); fill(1.2, t1 - .3, .75, t => me.hop(t, 14)); me.eyes(t1, -1, 0);
+    /* those that walk, those that make a map and find the way on it, and the one that looks at pictures */
+    const tm = last(t2 + .4, part(m('road'), m('all'), .3)), ti = last(tm + .8, part(m('road'), m('all'), .71)), g1 = on_(G(p), t2), g2 = on_(G(p), tm), box = (g, x, f, c) => mk('rect', { x, y: F2 - 118, width: 128, height: 118, rx: 6, fill: f, stroke: c, 'stroke-width': 8 }, g); box(g1, 356, CL.ts, CL.tsChrome); const pen = path(g1, 'M0 0', { stroke: CL.pen, 'stroke-width': 5, fill: 'none' }), tu = turtle(g1, { x: 380, y: F2 - 60, s: 1.1 }), cx = 420, cy = F2 - 59, loop = q => [cx + 34 * Math.cos(q), cy + 30 * Math.sin(q)], th0 = Math.PI * .75; let was = -1; clockRun(t => { const k = Math.floor(Math.max(0, t - t2 - .3) * 20) / 20 * 1.1; if (k === was) return; was = k; const q = th0 + k, [x, y] = loop(q); put(tu, { x: r1(x), y: r1(y), r: r1(Math.atan2(30 * Math.cos(q), -34 * Math.sin(q)) * 180 / Math.PI) }); let d = ''; for (let a = 0; a <= Math.min(k, 6.2); a += .2) d += (d ? 'L' : 'M') + loop(th0 + a).map(r1).join(' '); setD(pen, d || 'M0 0'); }, D, { tail: true });
+    box(g2, 498, '#fff', '#2a2a2a'); const cr = car(g2, { x: 534, y: F2 - 58, u: 300 }); tw(cr, { x: 588 }, tm + .3, 1.2, soft); [1, 2, 3, 4, 5].forEach(i => tw(cr, { x: i % 2 ? 536 : 588 }, tm + .3 + i * 1.5, 1.2, soft));
+    ['amcl', 'plan', 'ctrl', 'boss'].forEach((k, i) => { const x = 722 + i * 152, from = x + 960, mt = mate(p, k, { x: from, y: F2, s }); p.insertBefore(mt, me); const rb = mt.rb; names[k] = rb; all.push(rb); rb.plate = plate(rb, ROBOT[k].name); put(rb.plate, { y: -66 }); enter(rb, 0, x - from, t2 + .1 + i * .1, 2.3); });
+    const im = on_(G(p), ti); pix(im, 'burger_b', { x: 1254, y: F2 - 110, w: 132, line: '#2a2a2a', soft: true }); me.to(ti, 'pointL', .3).eyes(ti, -.9, .2).hop(ti + .1, 12).to(ti + 1.1, 'rest', .3);
+    /* all here: a jump that runs along the rows; then a hand for next week */
+    const ta = Math.max(...all.map(e => e.at17 || 0)) + .1; [0, 1].forEach(k => all.forEach(e => { const x = stand[row2.findIndex(q => names[q[0]] === e)] ?? null; e.hop(ta + k * 1.5 + (x ?? 0) / 4000 + (x === null ? .15 : 0), 16); })); all.forEach((e, i) => { e.face(ta, 'happy'); if (e !== names.bag) e.to(tX + (i % 5) * .12, i % 2 ? 'raiseL' : 'raiseR', .35).to(tX + 1.7 + (i % 5) * .1, 'rest', .4); e.hop(tX + .9 + (i % 5) * .12, 10); e.live(D); }); S.finish = { names, all, tk, ls, me, g1, g2, im, t3, ta, tX };
+  }, { ask: () => { finishCard(); document.querySelector('.card.screen.fin').classList.add('cast'); } }],
+].map(([id, title, run, extra]) => ({ id, title, run, ...extra }));
+
+/* ---------- questions: every answer and every explanation from the captures (tools/ros2/ch17/answers.py) ---------- */
+/* Card texts are bi(Chinese, English). */
+const nowrap = str => { const e = h('span', '', [str]); e.style.whiteSpace = 'nowrap'; return e; }, mono = str => { const e = h('code', '', [str]); e.style.cssText = `font-family: ${MONO}; font-size: .92em; white-space: nowrap;`; return e; };
+const Q1 = { id: 'c-order', prompt: [mono(Q1LINE), h('br'), bi('畫出來的線，是什麼顏色？', 'What colour is the line it draws?')],
+  build: choice([[bi('紅色', 'Red')], [bi('藍色', 'Blue')], [bi('沒有線，程式會出現錯誤', 'No line: the program stops with an error')]], 1,
+    bi('第一個數字是藍色。255 寫在第一個，就是最藍。', 'The first number is blue. With 255 in the first place, the line is as blue as it can be.'),
+    [bi(`紅色是第三個數字，要寫成 ${show3(COLOURS.RED)}。`, `Red is the third number. It would be ${show3(COLOURS.RED)}.`), null, bi('三個 0 到 255 的數字，都是正確的寫法，照樣畫得出來。', 'Any three numbers from 0 to 255 are allowed, so it draws a line all the same.')],
+    () => S.q1.show()) };
+const Q2 = { id: 'c-grey', prompt: [bi([`左邊紅色 ${show3(PAIR.left)}，右邊綠色 ${show3(PAIR.right)}。`, nowrap(`變成灰階，兩邊都是 ${PAIR.gray_left}。`), nowrap('Canny 找得到中間的邊緣嗎？')], [`Red ${show3(PAIR.left)} on the left, green ${show3(PAIR.right)} on the right. In grey, both are ${PAIR.gray_left}. Does Canny find the edge between them?`])],
+  build: choice([[bi('找得到，紅色和綠色差很多', 'Yes, red and green are very different')], [bi('把門檻調低，就找得到', 'Yes, with lower thresholds')], [bi('找不到，兩邊的灰階一樣', 'No, both sides are the same grey')]], 2,
+    bi(`交給 Canny 的是灰階圖。${PAIR.gray_left} 和 ${PAIR.gray_right}，一點差別也沒有。`, `Canny is given the grey picture. ${PAIR.gray_left} and ${PAIR.gray_right}: no difference at all.`),
+    [bi('顏色差很多，但是交給 Canny 的是灰階圖，顏色已經不見了。', 'The colours are very different, but Canny is given the grey picture, and the colours are gone.'), bi('差別是 0。門檻再低，也沒有東西超過它。', 'The difference is 0. However low the thresholds are, nothing is above them.'), null],
+    () => S.q2.show()) };
+
+/* ---------- chapter practice (full screen) ---------- */
+const PRACTICE = [
+  { id: 'p-steps', prompt: [bi('edge_detector 用的工具，各做哪一步？', 'Which step does each tool in edge_detector do?')],
+    build: grid([
+      { parts: [bi('找出數字突然差很多的地方', 'Find the places where the numbers jump')], ans: ['canny'], why: bi('Canny：找邊緣，結果也是一張圖。', 'Canny finds the edges. Its result is an image too.') },
+      { parts: [bi('把紙帶拼回一張圖', 'Put the tape back together as an image')], ans: ['tocv'], why: bi('imgmsg_to_cv2：從 ROS 的訊息（imgmsg），變成 OpenCV 的圖（cv2）。', 'imgmsg_to_cv2: from a ROS message (imgmsg) to an OpenCV image (cv2).') },
+      { parts: [bi('把圖變成紙帶，準備送出去', 'Turn an image into a tape, ready to send')], ans: ['tomsg'], why: bi('cv2_to_imgmsg：反過來，從 OpenCV 的圖變成 ROS 的訊息。', 'cv2_to_imgmsg: the other way, from an OpenCV image to a ROS message.') },
+    ], [['tocv', 'imgmsg_to_cv2', ROOMS.violetDk], ['canny', 'Canny', '#8a5200'], ['tomsg', 'cv2_to_imgmsg', '#8a3c1f']], { multi: false, text: true }) },
+  { id: 'p-flip', prompt: [bi(['自己寫的軌跡圖，上下顛倒了。', nowrap('要改哪裡？')], ["Your own picture of the turtle's path is upside down. ", nowrap('What do you change?')])],
+    build: choice([[bi('用圖的高度，減掉 y', 'Subtract y from the height of the image')], [bi('把 x 和 y 對調', 'Swap x and y')], [bi('把顏色的順序反過來', 'Reverse the order of the colours')]], 0,
+      bi('影像的 y 往下變大，烏龜的 y 往上變大。用 SIZE - y * SCALE，就轉正了。', "In an image y grows downwards; for the turtle it grows upwards. With SIZE - y * SCALE it comes out the right way up."),
+      [null, bi('x 和 y 對調，圖會沿著對角線翻過去，不是上下顛倒。', 'Swapping x and y flips the picture along its diagonal, not upside down.'), bi('顏色的順序只會換顏色，不會動位置。', 'The order of the colours changes only the colours, not where things are.')]) },
+  { id: 'p-name', prompt: [bi(['edge_detector 一直印 ', nowrap('waiting for image。'), nowrap('相機開著，'), nowrap('topic 叫 /camera/image。'), nowrap('怎麼辦？')], ['edge_detector keeps printing ', nowrap('waiting for image'), '. The camera is running, and its topic is called ', nowrap('/camera/image'), '. ', nowrap('What do you do?')])],
+    build: choice([[bi('把 Canny 的門檻調低', "Lower Canny's thresholds")], [bi('重新安裝 cv_bridge', 'Install cv_bridge again')], [bi('啟動時加上 --ros-args -r image:=/camera/image', 'Start it with --ros-args -r image:=/camera/image')]], 2,
+      bi('它在等 /image，相機送的是 /camera/image。換了名字，就接上了。', 'It waits for /image, and the camera sends /camera/image. With the name changed, they connect.'),
+      [bi('影像還沒進來，門檻還沒有用到。', 'No image has come in yet, so the thresholds are not used at all.'), bi('cv_bridge 沒有出現錯誤。影像根本還沒有送到它手上。', 'cv_bridge reports no error. No image has reached it yet.'), null]) },
+];
+boot();
+</script>
+</body>
+</html>

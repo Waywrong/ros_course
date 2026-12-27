@@ -13,7 +13,7 @@
 - `src/w14_nav2/rviz/` 的 `.rviz` 設定檔：改自 ROBOTIS 的 turtlebot3_navigation2，Apache License 2.0（`LICENSE-turtlebot3`）。
 - `src/w15_web/www/roslib.min.js`：roslibjs，BSD 3-Clause 授權（`LICENSE-roslibjs`）。
 
-引用的第三方素材（例如圖片）依其原本的授權，會在使用的地方註明出處。
+引用的第三方素材（例如圖片）依其原本的授權，會在使用的地方註明出處。動畫 ch17 的漢堡圖（`docs/ch17/img/burger_a.png`、`burger_b.png`）是 ROS 2 範例程式 `cam2image` 的畫面，和經過 Canny 處理的結果；漢堡的圖案來自 `image_tools`（<https://github.com/ros2/demos>），Copyright 2016 Open Source Robotics Foundation, Inc.，Apache License 2.0（全文：<https://www.apache.org/licenses/LICENSE-2.0>）。
 課程網頁使用的播放器與繪圖程式（Papermorph engine）有自己的 MIT 授權，隨網頁一起附上。
 
 Copyright (c) 2026 Waywrong
@@ -35,7 +35,7 @@ In short: you may share and adapt them, with attribution, not for commercial pur
 - The `.rviz` files in `src/w14_nav2/rviz/`: adapted from ROBOTIS's turtlebot3_navigation2, Apache License 2.0 (`LICENSE-turtlebot3`).
 - `src/w15_web/www/roslib.min.js`: roslibjs, BSD 3-Clause license (`LICENSE-roslibjs`).
 
-Third-party material (such as images) keeps its own license and is credited where it is used.
+Third-party material (such as images) keeps its own license and is credited where it is used. The burger pictures in the animated chapter ch17 (`docs/ch17/img/burger_a.png`, `burger_b.png`) are what the ROS 2 demo `cam2image` draws, and that after Canny; the burger comes from `image_tools` (<https://github.com/ros2/demos>), Copyright 2016 Open Source Robotics Foundation, Inc., Apache License 2.0 (full text: <https://www.apache.org/licenses/LICENSE-2.0>).
 The player and drawing code used by the course web pages (the Papermorph engine) has its own MIT license, shipped with the pages.
 
 Copyright (c) 2026 Waywrong

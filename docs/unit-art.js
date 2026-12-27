@@ -57,5 +57,10 @@
       P('M352 52q8 12 0 24t0 24M468 52q-8 12 0 24t0 24', 'a faint') + P('M340 134H480M340 146H480M356 134v12M384 134v12M410 134v12M436 134v12M464 134v12') +
       P('M396 74h28v22h-28Z') + C(404, 85, 2) + C(416, 85, 2) + P('M400 100h20v24h-20Z') + P('M404 124v10M416 124v10') + P('M328 104Q364 122 400 110M420 110H492', 'a') +
       `<rect class="t hop" x="-9" y="-6" width="18" height="12" fill="currentColor" stroke="none" style="--k:${k++};offset-path:path('M332 106Q364 122 396 111')"/>`),
+    // W16 images: a small picture, one piece of it enlarged into squares with numbers, and the edge where the numbers jump.
+    reset(P('M236 62h104v78h-104Z') + P('M254 128Q262 78 288 78T322 128') + P('M278 72h20v16h-20Z', 'a') + P('M298 72L392 58M298 88L392 142', 'a faint') +
+      [0, 1, 2].map(r => [0, 1, 2, 3].map(c => P(`M${392 + c * 46} ${58 + r * 28}h46v28h-46Z`)).join('')).join('') +
+      [[0, 0, 181, 255], [0, 45, 244, 244], [0, 145, 255, 200]].map((R, r) => R.map((n, c) => Tx(415 + c * 46, 78 + r * 28, n, 16, '', 'middle')).join('')).join('') +
+      P('M484 58V86H438V142', 'a')),
   ];
 })();
