@@ -1,0 +1,617 @@
+<!doctype html>
+<html lang="zh-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rosbridge：網頁怎麼和 ROS 說話</title>
+<link rel="stylesheet" href="../lib/engine.css">
+<link rel="expect" href="#bar" blocking="render"><!-- hold the first frame until the player exists, so the page transition can run -->
+</head>
+<body>
+<script src="../lib/engine.js"></script>
+<script src="../lib/rooms.js"></script>
+<script src="../lib/robots.js"></script>
+<script src="../lib/screens.js"></script>
+<script src="captured.js"></script>
+<script src="audio/zh-TW/timings.js"></script>
+<script src="captions.en.js"></script>
+<script>
+'use strict';
+/* Chapter 16, tier 2: rosbridge. A river from above: the left bank is the browser with the course's own page, the right bank is ROS (turtlesim, the
+   topics' violet tubes, the services' windows of chapter 8). On the bridge stands a small white robot with a headset, the translator: rosbridge.
+   In its left hand the phone line to the page (WebSocket, green while it is open), in its right hand the tubes. On the line travel white slips with
+   green tape (JSON, as captured, shortened by whole fields only: …), and small ones without words: a position each, five a second, only while the
+   recorded page was getting any; in the tubes the yellow slips of ROS, as ros2 topic echo prints them.
+   A recorded run has one clock u (seconds since the page was opened): what the page shows, its message box and the turtle are read from the recording
+   (captured.js, from tools/ros2/ch16/data.py) at the same second. */
+const CHAPTER = { number: 16, title: 'rosbridge：網頁怎麼和 ROS 說話', minutes: 7, language: 'zh-TW', languages: ['en'], lead: false };   /* every opening is timed by hand */
+
+/* ---------- the captures (captured.js) ---------- */
+const C = CAPTURED, SKIP = '⋮', MONO = ROOMS.mono;
+const shortTs = l => l.replace(/\[\d+\.\d+\]/, '[…]');
+const clock_ = l => l.replace(/^\[[^\]]*\]/, '[…]');                                                  /* the time in front of a line of the message box */
+const lineOf = (L, s) => { const l = L.find(x => x.includes(s)); if (!l) throw new Error(`ch16: no line with ${s}`); return l; };
+
+/* ---------- colours ---------- */
+const CL = { wall: '#f3ebdd', bad: '#e0503f', good: '#3f8a4d', grey: '#b3ada3', greyDk: '#8d877d', ts: '#4556ff', pen: '#b3b8ff', tsChrome: '#d9d3c8',
+  left: '#f6ead6', right: '#e9eedb', river: '#a9d5e8', riverLt: '#c9e6f1', riverDk: '#7fb9d2', deck: '#c9955c', deckDk: '#9e6f3d', deckLt: '#dbb07c', booth: '#f6ead2', trim: '#2d64a6', inside: '#4a4038' };
+const LINE = '#2f9e5b', LINEDK = '#1f7441', SLIP = '#fffef9';                                          /* the phone line and the tape on its slips */
+/* the translator: white with dark seams and a headset; no other robot of the book is white */
+ROBOT.bridge = { body: '#fbfaf5', dark: '#46505f', light: '#e4e9ef', name: 'rosbridge' };
+ROBOT_POSE.phone = { L: [86, 92], R: [10, -4], head: -4 };                                             /* left hand out: the phone line */
+ROBOT_POSE.both = { L: [86, 92], R: [86, 92], head: 0 };                                               /* the line in one hand, a tube in the other */
+ROBOT_POSE.tubeOnly = { L: [10, -4], R: [86, 92], head: 4 };
+const Q_CARD = { x: 870, y: 24, w: 700, cls: 'side', maxH: 840 };
+
+/* ---------- small helpers (as in ch04-ch15) ---------- */
+const clamp01 = q => Math.max(0, Math.min(1, q));
+const ease2 = q => q < .5 ? 2 * q * q : 1 - 2 * (1 - q) * (1 - q);
+const popIn = (e, t, d = .45) => { put(e, { o: 0, s: .6 }); tw(e, { o: 1, s: 1 }, t, d, back); return e; };
+const fadeIn = (e, t, d = .4) => { put(e, { o: 0 }); tw(e, { o: 1 }, t, d); return e; };
+function pill(p, main, sub, { x, y, bg, ink = '#fff', size = 28, point = 0, side = 'down', px = 0, line, font = UI } = {}) {
+  const g = G(p, { x, y, o: 0 });
+  ctx2d.font = `700 ${size}px ${font}`; const w1 = ctx2d.measureText(main).width;
+  ctx2d.font = `500 ${size * .82}px ${font}`; const w2 = sub ? ctx2d.measureText(' ' + sub).width : 0;
+  const w = w1 + w2 + size * 1.1, h = size * 1.55, k = side === 'up' ? -1 : 1, attrs = { fill: bg, stroke: line || 'none', 'stroke-width': 3 };
+  const sx = side === 'right' ? -1 : 1;
+  if (point) path(g, side === 'left' || side === 'right' ? `M${sx * (-w / 2 + 4)} ${px - 12}L${sx * (-w / 2 - point)} ${px}L${sx * (-w / 2 + 4)} ${px + 12}Z`
+    : `M${px - 13} ${k * (h / 2 - 2)}L${px} ${k * (h / 2 + point)}L${px + 13} ${k * (h / 2 - 2)}Z`, attrs);
+  mk('rect', { x: -w / 2, y: -h / 2, width: w, height: h, rx: h / 2, ...attrs }, g);
+  if (point && line) path(g, side === 'left' || side === 'right' ? `M${sx * (-w / 2 + 5.5)} ${px - 10}V${px + 10}` : `M${px - 11} ${k * (h / 2 - 1.5)}H${px + 11}`, { stroke: bg, 'stroke-width': 4 });
+  const t = put(mk('text', { 'font-size': size, 'font-weight': 700, 'font-family': font, fill: ink }, g), { x: -w / 2 + size * .55, y: size * .36 });
+  t.textContent = main; t.style.whiteSpace = 'pre';
+  if (sub) { const ts = mk('tspan', { 'font-size': size * .82, 'font-weight': 500 }, t); ts.textContent = ' ' + sub; }
+  return Object.assign(g, { w, h });
+}
+const note = (p, words, x, y, color = ROOMS.ink, o = {}) => pill(p, words, null, { x, y, bg: '#fffdf8', ink: ROOMS.ink, line: color, size: 26, ...o });
+function stepTag(p, k, words, { x, y, color = ROOMS.ink, size = 32, side = 'right', o = 0 }) {
+  const g = G(p, { x, y, o }), r = size * .95;
+  const pl = pill(g, words, null, { x: 0, y: 0, bg: '#fffdf8', ink: ROOMS.ink, line: color, size });
+  put(pl, { o: 1, x: (side === 'left' ? -1 : 1) * (pl.w / 2 + r * .7) });
+  mk('circle', { r, fill: color, stroke: '#fffdf8', 'stroke-width': 4 }, g);
+  T(g, String(k), { y: size * .36, size: size * 1.05, weight: 800, fill: '#fff', anchor: 'middle' });
+  return Object.assign(g, { pill: pl });
+}
+const tokenBox = (p, x, y, w, size, stroke) => { const top = y - .78 * size - 4, bot = y + .24 * size + 6; return put(mk('rect', { x: x - 4, y: top, width: w + 8, height: bot - top, rx: 6, fill: 'none', stroke, 'stroke-width': 3 }, p), { o: 0 }); };
+function termBox(tp, row, line, str, { stroke = SCREENS.str, nth = 0 } = {}) {
+  let k = -1; for (let i = 0; i <= nth; i++) k = line.indexOf(str, k + 1);
+  return tokenBox(tp, tp.x + 14 + screensWidth(line.slice(0, k), tp.size), tp.y + 34 + 10 + (row + .7) * tp.lineH, screensWidth(str, tp.size), tp.size, stroke);
+}
+const dim = (list, t0, o = .35, d = .4) => list.forEach(e => e && tw(e, { o }, t0, d));
+const term = (p, lines, at, { rows = 4, size = 22, title, o = 0, y } = {}) => termPanel(p, lines, { ...at, ...(y != null ? { y } : {}), rows, size, title, titleSize: 22, o });
+const gone = (e, t, d = .3) => tw(e, { o: 0 }, t, d);
+const note2 = (p, words, x, y, color, o = {}) => { const e = note(p, words, 0, y, color, o); put(e, { x: x + e.w / 2 }); return e; };   /* placed by its left edge */
+const plain = p => mk('rect', { x: -400, y: -100, width: 2400, height: 1100, fill: CL.wall }, p);
+const arrowTo = (p, [ax, ay], [bx, by], color, { w = 6, dash, o = 0 } = {}) => {
+  const a = Math.atan2(by - ay, bx - ax), h = 8 + w * 1.6, g = G(p, { o });
+  path(g, `M${ax} ${ay}L${bx} ${by}`, { stroke: color, 'stroke-width': w, ...(dash ? { 'stroke-dasharray': dash } : {}) });
+  path(g, `M${bx - h * Math.cos(a - .5)} ${by - h * Math.sin(a - .5)}L${bx} ${by}L${bx - h * Math.cos(a + .5)} ${by - h * Math.sin(a + .5)}`, { stroke: color, 'stroke-width': w }); return g;
+};
+const cross = (p, x, y, r = 16, o = 0) => { const g = G(p, { x, y, o }); mk('circle', { r, fill: CL.bad, stroke: '#fffdf8', 'stroke-width': 4 }, g); path(g, `M${-r * .4} ${-r * .4}L${r * .4} ${r * .4}M${r * .4} ${-r * .4}L${-r * .4} ${r * .4}`, { stroke: '#fff', 'stroke-width': 4.5 }); return g; };
+const tickMark = (p, x, y, r = 16, o = 0) => { const g = G(p, { x, y, o }); mk('circle', { r, fill: CL.good, stroke: '#fffdf8', 'stroke-width': 4 }, g); path(g, `M${-r * .45} 0L${-r * .1} ${r * .38}L${r * .48} ${-r * .34}`, { stroke: '#fff', 'stroke-width': 4.5 }); return g; };
+const last = (...ts) => Math.max(...ts);                                                             /* the latest of these times: a mark, and the end of what must come first */
+const lerp = (a, b, q) => [a[0] + (b[0] - a[0]) * q, a[1] + (b[1] - a[1]) * q], r1 = v => Math.round(v * 10) / 10;
+const setD = (e, d) => { if (e.getAttribute('d') !== d) e.setAttribute('d', d); };
+const pw = (...pts) => t => { let i = 0; while (i < pts.length - 2 && t >= pts[i + 1][0]) i++; const [a, b] = [pts[i], pts[i + 1]]; return a[1] + (b[1] - a[1]) * clamp01((t - a[0]) / (b[0] - a[0])); };      /* bag seconds by the beat's clock */
+const setT = (e, s) => { if (e.textContent !== s) e.textContent = s; };
+const board = (p, x, y, w, h, line = '#e0d8c6', o = 1) => { const g = G(p, { o }); mk('rect', { x, y, width: w, height: h, rx: 18, fill: '#fffdf8', stroke: line, 'stroke-width': 4 }, g); return g; };
+const words = (p, s, x, y, o = {}) => T(p, s, { x, y, size: 30, weight: 700, fill: ROOMS.ink, anchor: 'middle', ...o });
+const bigQ = (p, x, y, size = 120, color = CL.bad) => { const g = G(p, { x, y, o: 0 }); mk('circle', { r: size * .62, fill: '#fffdf8', stroke: color, 'stroke-width': 6 }, g); T(g, '?', { y: size * .36, size, weight: 800, fill: color, anchor: 'middle' }); return g; };/* squared paper under a map: a line every quarter metre (five cells) */
+function mouse(p, x, y, t) { const g = G(p, { x, y, o: 0 }), ring = put(mk('circle', { r: 26, fill: 'none', stroke: CL.bad, 'stroke-width': 6 }, g), { o: 0, s: .3 }); path(g, 'M0 0L0 34L9 27L15 42L22 39L16 25L27 24Z', { fill: '#fff', stroke: ROOMS.ink, 'stroke-width': 3.5, 'stroke-linejoin': 'round' }); tw(g, { o: 1 }, t, .15); g.go = (t0, x1, y1, d = .5) => { tw(g, { x: x1, y: y1 }, t0, d, soft); return t0 + d; }; g.click = t0 => { tw(ring, { o: 1, s: 1 }, t0, .12); tw(ring, { o: 0 }, t0 + .15, .2); tw(ring, { s: .3 }, t0 + .4, .01); return t0 + .2; }; return g; }
+const part = (a, b, q) => a + (b - a) * q;
+const popIn2 = (e, t, s, d = .45) => { put(e, { o: 0, s: s * .6 }); tw(e, { o: 1, s }, t, d, back); return e; };
+function runTerm(tp, lines, plan, D, { until = Infinity } = {}) {
+  const cur = put(mk('rect', { x: 0, y: -tp.size * .82, width: tp.size * .56, height: tp.size * 1.06, fill: '#ece6da' }, tp), { o: 0 });
+  clockRun(t => {
+    let q = null; for (const s of plan) if (t >= s[0]) q = s;
+    if (!q) { tp.show(0); return put(cur, { o: 0, x: tp.x, y: tp.y }); }
+    const [t0, n, k0, k1, cps = 40] = q, ty = k1 != null, k = ty ? Math.min(k1, k0 + Math.max(0, Math.floor((t - t0) * cps))) : 0; tp.show(n, k);
+    const all = n + (k ? 1 : 0), used = Math.min(all, tp.rows), end = ty || used >= tp.rows, str = !all ? '' : ty ? lines[n].slice(0, k) : end ? lines[all - 1] : '', w = str ? screensWidth(str, tp.size) : 0, busy = ty && k > k0 && k < k1;
+    put(cur, { x: Math.round(tp.x + 14 + (str ? w + 3 : 0)), y: Math.round(tp.y + 44 + ((end ? Math.max(1, used) - 1 : used) + .7) * tp.lineH), o: t < until && (busy || t % 1 < .55) && w < tp.w - 26 - tp.size * .56 ? .85 : 0 });
+  }, D, { tail: true });
+  return tp;
+}
+const typeLen = (k0, k1, cps = 40) => (k1 - k0) / cps + .05;
+const typing = (t, n, line, cps = 40) => [[t, n, 2, line.length, cps], t + typeLen(2, line.length, cps)];
+const throb = (e, t, w) => { tw(e, { 'a_stroke-width': w * 2.4 }, t, .15); tw(e, { 'a_stroke-width': w }, t + .2, .25); };
+const fold = (l, n) => { const out = []; let r = l; while (r.length > n) { let k = r.lastIndexOf(' ', n); if (k < 12) k = n; out.push(r.slice(0, k)); r = '  ' + r.slice(k + 1); } out.push(r); return out; };
+/* a voice that takes its time, and small answers to it (as in chapter 15) */
+const headD = ([x, y], n, h) => `M${r1(x - h * Math.cos(n - .5))} ${r1(y - h * Math.sin(n - .5))}L${r1(x)} ${r1(y)}L${r1(x - h * Math.cos(n + .5))} ${r1(y - h * Math.sin(n + .5))}`;
+function arrowGrow(p, a, b, color, t, { w = 6, d = .35 } = {}) {
+  const g = arrowTo(p, a, b, color, { w }), n = Math.atan2(b[1] - a[1], b[0] - a[0]), [s, e] = g.querySelectorAll('path'); tw(g, { o: 1 }, t, .02);
+  prog(q => { const c = lerp(a, b, Math.max(.06, q)); setD(s, `M${a[0]} ${a[1]}L${r1(c[0])} ${r1(c[1])}`); setD(e, headD(c, n, 8 + w * 1.6)); }, t, d, soft); g.end = t + d; return g;
+}
+const hang = (e, t) => { put(e, { o: 0, r: -16 }); tw(e, { o: 1 }, t, .12); tw(e, { r: 9 }, t, .22, soft); tw(e, { r: -4 }, t + .22, .2, soft); tw(e, { r: 0 }, t + .42, .2, soft); return t + .45; };
+const shake = (e, t, dx = 7) => { const x = st(e).x || 0; [dx, -dx, dx * .6, 0].forEach((v, i) => tw(e, { x: x + v }, t + i * .07, .07)); return t + .28; };
+const thump = (e, t, k = 1.12) => { tw(e, { s: k }, t, .12, out); tw(e, { s: 1 }, t + .12, .25); return t + .37; };
+const fill = (a, b, every, f) => { for (let t = a + every, k = 0; t < b - .6; t += every, k++) f(t, k); };
+const thumpAt = (e, t, s, k = 1.15) => { tw(e, { s: s * k }, t, .12, out); tw(e, { s }, t + .12, .25); };
+const along = (...pts) => { const L = pts.slice(1).map((q, i) => Math.hypot(q[0] - pts[i][0], q[1] - pts[i][1])), sum = L.reduce((a, b) => a + b, 0); return q => { let s = q * sum, i = 0; while (i < L.length - 1 && s > L[i]) s -= L[i++]; return lerp(pts[i], pts[i + 1], L[i] ? Math.min(1, s / L[i]) : 1); }; };
+function rateBadge(p, spans) { spans.forEach(([t0, t1, rate]) => { if (Math.abs(rate - 1) < .08) return; const slow = rate < 1, k = slow ? 1 / rate : rate, b = pill(p, slow ? '放慢' : '快轉', `${+k.toFixed(1)} 倍`, { x: 0, y: 852, bg: '#3d3833', ink: '#fff', size: 24 }); put(b, { x: 1584 - b.w / 2 }); tw(b, { o: .92 }, t0, .3); if (t1 != null) tw(b, { o: 0 }, t1, .3); }); }
+function lightRun(p, at, t, d, { color = '#ffb300', r = 13, back = false } = {}) { const g = G(p, { o: 0 }), a = at(0); mk('circle', { r: r * 1.8, fill: color, 'fill-opacity': .28 }, g); mk('circle', { r, fill: color, stroke: '#fffdf6', 'stroke-width': 4 }, g); put(g, { x: a[0], y: a[1] }); tw(g, { o: 1 }, t, .06); prog(q => { const [x, y] = at(back ? (q < .7 ? q / .7 : 1 - .16 * Math.sin((q - .7) / .3 * Math.PI)) : q); put(g, { x: r1(x), y: r1(y) }); }, t, d, soft); tw(g, { o: 0 }, t + d + .15, .2); g.end = t + d; return g; }
+const term22 = (p, lines, at, o = {}) => { const tp = term(p, lines, at, { rows: lines.length, size: 22, title: '終端機', o: 1, ...o }); if (tp.size < 21.9) throw new Error(`ch16: terminal type ${tp.size}: ${lines[0]}`); return tp; };
+const curve = (a, b, sag) => { const c = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2 + sag]; return { d: `M${a.map(r1).join(' ')}Q${c.map(r1).join(' ')} ${b.map(r1).join(' ')}`, at: q => lerp(lerp(a, c, q), lerp(c, b, q), q) }; };
+/* something that travels: at(q) for q from 0 to 1, from t over d; it is there only on its way (or stays at the end) */
+function ride(e, at, t, d, { stay = false } = {}) { const [x, y] = at(0); put(e, { x, y, o: 0 }); tw(e, { o: 1 }, t, .12); prog(q => { const [a, b] = at(q); put(e, { x: r1(a), y: r1(b) }); }, t, d, soft); if (!stay) tw(e, { o: 0 }, t + d, .15); return t + d; }
+/* a frame round something, laid on when it is spoken of */
+const frame = (p, x, y, w, h, color = CL.bad, sw = 5) => put(mk('rect', { x, y, width: w, height: h, rx: 10, fill: 'none', stroke: color, 'stroke-width': sw }, p), { o: 0 });
+
+/* ---------- a recorded run, read at second u ---------- */
+const EV = (n, what, pg = '1') => RUNS[n].ev.filter(e => e[1] === pg && e[2] === what);
+/* what page pg shows at second u: its status, the position, the lines of its message box (F5 empties it) */
+function pageAt(n, u, pg = '1') {
+  const s = { status: '', pose: '', log: [] };
+  for (const [t, p, what, text] of RUNS[n].ev) { if (t > u) break; if (p !== pg) continue; if (what === 'press' && text === 'F5') s.log = []; if (what === 'status') s.status = text; if (what === 'pose') s.pose = text; if (what === 'log') s.log.push(clock_(text)); }
+  return s;
+}
+const xAt = (n, u) => { const L = RUNS[n].x; let i = 0; while (i < L.length - 1 && L[i + 1][0] <= u) i++; return L[i][1]; };
+const X0 = RUNS.talk.x[0][1], X1 = RUNS.talk.x.at(-1)[1], FIELD = 2 * X0, f2 = v => v.toFixed(2);          /* turtle1 starts in the middle of its field */
+const PRESS = Object.fromEntries(['talk', 'typo', 'sim', 'away_ip'].map(n => [n, EV(n, 'press').find(e => e[3] === 'forward')[0]]));
+
+/* ---------- the set: two banks, the river, the bridge ---------- */
+const R0 = 590, R1 = 1010, DECK = 690, BOT = { x: 850, y: 696, s: .74 };
+function world(p, { r0 = R0, r1: rr = R1, deck = DECK, bridge = true, label = true, botX = BOT.x } = {}) {
+  const g = G(p), edge = (x, k, back) => { let d = ''; const n = 6, h = 1100 / n; for (let i = 0; i < n; i++) { const y = back ? 1000 - i * h : -100 + i * h, s = (i % 2 ? 1 : -1) * k, dy = back ? -h : h; d += `Q${x + s} ${y + dy / 2} ${x} ${y + dy}`; } return d; };
+  mk('rect', { x: -400, y: -100, width: 1400, height: 1100, fill: CL.left }, g); mk('rect', { x: (r0 + rr) / 2, y: -100, width: 1600, height: 1100, fill: CL.right }, g);
+  path(g, `M${r0} -100${edge(r0, 22)}L${rr} 1000${edge(rr, 22, true)}Z`, { fill: CL.river, stroke: '#fffdf6', 'stroke-width': 10 });
+  let w = ''; for (let i = 0; i < 9; i++) { const y = 30 + i * 100, x = r0 + 24 + (rr - r0 - 156) * (i % 2 ? .15 : .85); w += `M${x} ${y}q18 -12 36 0t36 0t36 0`; } path(g, w, { stroke: CL.riverLt, 'stroke-width': 7, fill: 'none' });
+  const b = g.bridge = G(g, { o: bridge ? 1 : 0 }), x0 = r0 - 34, x1 = rr + 34, W = x1 - x0;
+  mk('rect', { x: x0, y: deck + 52, width: W, height: 16, rx: 4, fill: CL.riverDk, 'fill-opacity': .5 }, b); mk('rect', { x: x0, y: deck - 8, width: W, height: 62, rx: 6, fill: CL.deck, stroke: CL.deckDk, 'stroke-width': 4 }, b);
+  let pl = ''; for (let x = x0 + 40; x < x1; x += 40) pl += `M${x} ${deck - 6}V${deck + 52}`; path(b, pl, { stroke: CL.deckDk, 'stroke-width': 2.5 });
+  /* laid plank by plank from the left bank, from t over d: a strip of river over what is not there yet is not needed, the planks are drawn on */
+  g.build = (t, d) => { put(b, { o: 0 }); const n = Math.round(W / 40), P_ = [...Array(n)].map((_, i) => { const e = G(g, { o: 0, y: -26 }); mk('rect', { x: x0 + i * W / n, y: deck - 8, width: W / n, height: 62, fill: CL.deck, stroke: CL.deckDk, 'stroke-width': 3 }, e); const t0 = t + d * i / n; tw(e, { o: 1 }, t0, .1); tw(e, { y: 0 }, t0, .16, out); return e; }); tw(b, { o: 1 }, t + d + .1, .15); P_.forEach(e => tw(e, { o: 0 }, t + d + .3, .1)); return t + d + .3; };
+  [x0 + 6, x1 - 24].forEach(x => mk('rect', { x, y: deck - 50, width: 18, height: 112, rx: 6, fill: CL.deckLt, stroke: CL.deckDk, 'stroke-width': 4 }, b));
+  if (label) { g.name = pill(b, 'rosbridge', null, { x: botX, y: deck + 26, bg: ROBOT.bridge.dark, size: 26 }); put(g.name, { o: 1 }); }
+  return g;
+}
+/* the translator: a listener's body in white, a headset over it, on its chest a slip's braces and a tube's end */
+function translator(p, { x = BOT.x, y = BOT.y, s = BOT.s, pose = 'both', o = 1 } = {}) {
+  const rb = robot(p, 'bridge', { x, y, s, pose, o }), body = rb.tag.parentNode, head = rb.glow.parentNode.parentNode, C_ = ROBOT.bridge;
+  rb.querySelectorAll('rect').forEach(e => { if (e.getAttribute('fill') === C_.body && +e.getAttribute('width') > 100) { e.setAttribute('stroke', C_.dark); e.setAttribute('stroke-width', 6); } });
+  head.querySelectorAll('path').forEach(e => { if (e.getAttribute('fill') === C_.dark) e.remove(); });                                    /* the shade under the chin shows past a white head */
+  const ch = mk('g', {}, body); body.insertBefore(ch, rb.tag); mk('rect', { x: -54, y: -158, width: 108, height: 82, rx: 14, fill: '#fff', stroke: C_.dark, 'stroke-width': 4 }, ch); path(ch, 'M0 -156V-78', { stroke: C_.dark, 'stroke-width': 3 });
+  path(ch, 'M-32 -138q-8 0 -8 9q0 11 -7 12q7 1 7 12q0 9 8 9M-20 -138q8 0 8 9q0 11 7 12q-7 1 -7 12q0 9 -8 9', { stroke: LINE, 'stroke-width': 5, fill: 'none' });
+  mk('circle', { cx: 28, cy: -117, r: 15, fill: ROOMS.glass, stroke: ROOMS.violet, 'stroke-width': 7 }, ch);
+  path(head, 'M-88 -8Q-92 -78 0 -78Q92 -78 88 -8', { stroke: C_.dark, 'stroke-width': 11, fill: 'none' }); path(head, 'M-86 16Q-84 50 -40 46', { stroke: C_.dark, 'stroke-width': 6, fill: 'none' }); mk('circle', { cx: -36, cy: 45, r: 8, fill: LINE, stroke: C_.dark, 'stroke-width': 3 }, head);
+  return rb;
+}
+const handOf = (k, { x = BOT.x, y = BOT.y, s = BOT.s } = {}) => [x + (k === 'L' ? -1 : 1) * s * (76 + 50 * Math.sin(86 * Math.PI / 180) + 46), y + s * (-154 + 4)];
+/* the phone line from the page to the translator's hand: green while it is open; cut: two loose ends, grey */
+function phoneLine(p, a, b, { sag = 60, cut = false, o = 1, plug = true } = {}) {
+  const g = G(p, { o }), K = curve(a, b, sag);
+  if (cut) { const m1 = K.at(.3), m2 = K.at(.72); path(g, `M${a.map(r1).join(' ')}Q${r1((a[0] + m1[0]) / 2)} ${r1(m1[1] + 10)} ${r1(m1[0])} ${r1(m1[1] + 34)}M${b.map(r1).join(' ')}Q${r1(m2[0] + 6)} ${r1(b[1] + 30)} ${r1(m2[0])} ${r1(b[1] + 62)}`, { stroke: CL.greyDk, 'stroke-width': 12, fill: 'none' }); }
+  else { path(g, K.d, { stroke: LINEDK, 'stroke-width': 15, fill: 'none' }); g.core = path(g, K.d, { stroke: '#8ee0a9', 'stroke-width': 5, fill: 'none' }); }
+  if (plug) [a, b].forEach(q => mk('circle', { cx: q[0], cy: q[1], r: 11, fill: cut ? CL.greyDk : LINE, stroke: '#fffdf6', 'stroke-width': 4 }, g));
+  /* laid from its first end to the other, from t over d */
+  g.lay = (t, d = .6) => { const [c0, c1] = g.querySelectorAll('circle'); put(g, { o: 0 }); tw(g, { o: 1 }, t, .06); g.querySelectorAll('path').forEach(e => { put(e, { d: 0 }); tw(e, { d: 1 }, t, d, soft); }); if (c1) { put(c1, { o: 0 }); tw(c1, { o: 1 }, t + d - .05, .1); } return t + d; };
+  return Object.assign(g, { at: K.at, a, b, K });
+}
+/* a topic's tube, as in the other chapters: violet glass, its name on a plate. end 'open': nobody at the far end */
+function tube(p, a, b, name, { end = '', o = 1, dy = -44, size = 24, px } = {}) {
+  const g = G(p, { o }), d = `M${a[0]} ${a[1]}L${b[0]} ${b[1]}`; path(g, d, { stroke: ROOMS.violet, 'stroke-width': 24 }); path(g, d, { stroke: ROOMS.glass, 'stroke-width': 12 });
+  if (end === 'open') mk('ellipse', { cx: b[0], cy: b[1], rx: 8, ry: 17, fill: '#3c2f63', stroke: ROOMS.violet, 'stroke-width': 5 }, g);
+  if (name) { g.plate = pill(g, name, null, { x: px ?? (a[0] + b[0]) / 2, y: (a[1] + b[1]) / 2 + dy, bg: ROOMS.violet, size, font: MONO, line: ROOMS.violetDk }); put(g.plate, { o: 1 }); }
+  g.lay = (t, d = .5) => { put(g, { o: 0 }); tw(g, { o: 1 }, t, .06); g.querySelectorAll(':scope > path').forEach(e => { put(e, { d: 0 }); tw(e, { d: 1 }, t, d, soft); }); const m_ = g.querySelector(':scope > ellipse'); if (m_) { put(m_, { o: 0 }); tw(m_, { o: 1 }, t + d - .05, .1); } if (g.plate) popIn(g.plate, t + d * .6, .3); return t + d; };
+  return Object.assign(g, { at: q => lerp(a, b, q), a, b });
+}
+/* ROS's own yellow slip: rows as ros2 topic echo prints them */
+function rosSlip(p, rows, { x = 0, y = 0, o = 0, size = 22 } = {}) { const g = G(p, { x, y, o }), w = Math.max(...rows.map(r => screensWidth(r, size))) + 32, h_ = rows.length * size * 1.3 + 20; mk('rect', { x: -w / 2, y: -h_ / 2, width: w, height: h_, rx: 8, fill: ROOMS.paper, stroke: ROOMS.yellowDk, 'stroke-width': 3 }, g); rows.forEach((r, i) => { const t = T(g, r, { x: -w / 2 + 16, y: -h_ / 2 + 10 + (i + .78) * size * 1.3, size, weight: 700, fill: ROOMS.ink, font: MONO }); t.style.whiteSpace = 'pre'; }); g.setAttribute('data-k', 'ros'); return Object.assign(g, { w, h: h_ }); }
+
+/* ---------- the JSON slips ---------- */
+/* keep: which fields stay ({ op: 1, msg: { linear: { x: 1 } } }); every run of fields left out becomes one … */
+function pieces(f, keep) { const out = []; for (const [name, text, sub] of f) { if (!keep[name]) { if (out.at(-1) !== '…') out.push('…'); } else out.push(`"${name}":` + (sub && typeof keep[name] === 'object' ? `{${joined(pieces(sub, keep[name]))}}` : text)); } return out; }
+const joined = L => L.map((s, i) => s + (i < L.length - 1 ? ',' + (s === '…' || L[i + 1] === '…' ? ' ' : '') : '')).join('');
+/* its rows: a field a row, a … on the row of the field before it; flat: all in one row */
+function slipRows(key, keep, flat) { const L = pieces(SLIPS[key].f, keep); if (flat) return [`{${joined(L)}}`]; const rows = []; L.forEach((s, i) => { const t = s + (i < L.length - 1 ? ',' : '}'); if (s === '…' && rows.length) rows[rows.length - 1] += ' ' + t; else rows.push((rows.length ? ' ' : '{') + t); }); return rows; }
+function jsonColour(t, line) { const re = /("[^"]*")(:?)|\b(-?\d+(?:\.\d+)?|true|false)\b/g; let at = 0, m; const add = (s, fill) => { if (!s) return; const e = mk('tspan', fill ? { fill } : {}, t); e.textContent = s; }; while ((m = re.exec(line))) { add(line.slice(at, m.index)); if (m[1]) { add(m[1], m[2] ? '#2f5f8f' : '#9c4a12'); add(m[2]); } else add(m[3], '#c0322b'); at = m.index + m[0].length; } add(line.slice(at)); }
+/* drawn from its top left corner, or (mid) round its middle */
+function jslip(p, key, keep, { x, y, size = 24, flat = false, o = 0, mid = false } = {}) {
+  const rows = slipRows(key, keep, flat), lh = size * 1.5, w = Math.max(...rows.map(r => screensWidth(r, size))) + 50, hh = rows.length * lh + 22, g = G(p, { x, y, o }), dx = mid ? -w / 2 : 0, dy = mid ? -hh / 2 : 0;
+  mk('rect', { x: dx + 5, y: dy + 7, width: w, height: hh, rx: 6, fill: ROBOT.shadow, 'fill-opacity': .16 }, g); mk('rect', { x: dx, y: dy, width: w, height: hh, rx: 6, fill: SLIP, stroke: LINEDK, 'stroke-width': 3 }, g); mk('rect', { x: dx, y: dy, width: 14, height: hh, rx: 4, fill: LINE }, g);
+  const bars = rows.map((r, i) => put(mk('rect', { x: dx + 18, y: dy + 11 + i * lh, width: w - 24, height: lh, rx: 6, fill: '#ffe07a', 'fill-opacity': .75 }, g), { o: 0 }));
+  const txt = rows.map((r, i) => { const t = put(mk('text', { 'font-size': size, 'font-family': MONO, 'font-weight': 600, fill: ROOMS.ink }, g), { x: dx + 30, y: dy + 11 + (i + .7) * lh }); t.style.whiteSpace = 'pre'; jsonColour(t, r); return t; });
+  g.setAttribute('data-k', 'slip');
+  return Object.assign(g, { txt, w, h: hh, rows, bars, rowY: i => y + dy + 11 + (i + .5) * lh, right: x + dx + w, box: (i, str, color = CL.bad) => { const k = rows[i].indexOf(str); if (k < 0) throw new Error(`ch16: no ${str} in ${rows[i]}`); return tokenBox(g, dx + 30 + screensWidth(rows[i].slice(0, k), size), dy + 11 + (i + .7) * lh, screensWidth(str, size), size, color); } });
+}
+const SMALL = { op: 1 };                                                                              /* the slip on its way: only what to do */
+
+/* ---------- the course's page in a browser window ---------- */
+const PT = 22, PW = (s, size = PT, weight = 500) => { ctx2d.font = `${weight} ${size}px ${UI}`; return ctx2d.measureText(s).width; };
+/* a line of the message box folded where the box ends, as a browser does: after a space, a slash or a Chinese character */
+function wrapTo(s, w) { const out = []; let r = s; while (PW(r) > w) { let k = r.length; while (PW(r.slice(0, k)) > w) k--; let j = k; while (j > 1 && /[\w./=]/.test(r[j - 1]) && /[\w.=]/.test(r[j] || ' ') && r[j - 1] !== '/') j--; if (j < 4) j = k; out.push(r.slice(0, j).trimEnd()); r = r.slice(j).trimStart(); } out.push(r); return out; }
+/* show: which parts of the page are in the window, from the top; logRows: how many rows of the message box. Its words are the page's own (LABEL). */
+function browser(p, { x = 10, y = 24, w = 568, show = ['title', 'status', 'buttons', 'pose', 'log'], logRows = 3, o = 1, torn = false } = {}) {
+  const g = G(p, { o }), pad = 14, X = x + pad, W = w - 2 * pad, two = W < 480, H = { title: 52, status: 40, buttons: two ? 114 : 62, pose: 66, log: 30 + logRows * 30 + 14 }, h_ = 44 + 12 + show.reduce((a, k) => a + H[k], 0) + 12; g.setAttribute('data-k', 'page');
+  mk('rect', { x: x + 6, y: y + 8, width: w, height: h_, rx: 12, fill: ROBOT.shadow, 'fill-opacity': .16 }, g); mk('rect', { x, y, width: w, height: h_, rx: 12, fill: '#fff', stroke: '#8a939e', 'stroke-width': 4 }, g);
+  path(g, `M${x} ${y + 44}V${y + 12}Q${x} ${y} ${x + 12} ${y}H${x + w - 12}Q${x + w} ${y} ${x + w} ${y + 12}V${y + 44}Z`, { fill: '#cfd6de', stroke: '#8a939e', 'stroke-width': 4 }); ['#e8743b', '#e6b93d', '#6fae5d'].forEach((c, i) => mk('circle', { cx: x + 22 + i * 20, cy: y + 22, r: 6.5, fill: c }, g));
+  mk('rect', { x: x + 88, y: y + 7, width: w - 104, height: 30, rx: 15, fill: '#fff' }, g); T(g, LABEL.file, { x: x + 106, y: y + 30, size: 22, fill: '#59636f', weight: 500 });
+  let cy = y + 56; const at = {}, tx = (s, tx_, ty, o_ = {}) => T(g, s, { x: tx_, y: ty, size: PT, weight: 500, fill: '#1d1f22', ...o_ }), btn = (s, bx, by, size) => { const bw = PW(s, size) + 28, b = G(g, { x: bx + bw / 2, y: by + 23 }); const face = mk('rect', { x: -bw / 2, y: -23, width: bw, height: 46, rx: 7, fill: '#eceef0', stroke: '#6d747c', 'stroke-width': 2.5 }, b); T(b, s, { y: size * .36, size, weight: 600, fill: '#1d1f22', anchor: 'middle' }); return Object.assign(b, { face, w: bw, mid: [bx + bw / 2, by + 23], right: bx + bw }); };
+  let status, pose, rows = [];
+  for (const k of show) { at[k] = [cy, cy + H[k]];
+    if (k === 'title') tx(LABEL.title, X, cy + 34, { size: 32, weight: 800 });
+    if (k === 'status') { tx(LABEL.status, X, cy + 26); status = tx('', X + PW(LABEL.status), cy + 26); }
+    if (k === 'buttons') { g.fwd = btn(LABEL.forward, X, cy + 6, 24); tx(LABEL.name, g.fwd.right + 10, cy + 37); const ix = g.fwd.right + 16 + PW(LABEL.name); mk('rect', { x: ix, y: cy + 10, width: 56, height: 38, rx: 4, fill: '#fff', stroke: '#6d747c', 'stroke-width': 2.5 }, g); tx(LABEL.kk, ix + 10, cy + 37); g.add = two ? btn(LABEL.spawn, X, cy + 58, 22) : btn(LABEL.spawn, ix + 66, cy + 6, 22);   /* a narrow window folds the row, as a browser does */ }
+    if (k === 'pose') { tx(LABEL.pose, X, cy + 26); pose = tx('', X, cy + 56); }
+    if (k === 'log') { tx(LABEL.log, X, cy + 24); mk('rect', { x: X, y: cy + 32, width: W, height: logRows * 30 + 8, rx: 4, fill: '#fff', stroke: '#6d747c', 'stroke-width': 2.5 }, g); rows = [...Array(logRows)].map((_, i) => tx('', X + 8, cy + 32 + 25 + i * 30)); }
+    cy += H[k]; }
+  /* torn: the window goes on below, but the picture stops here */
+  if (torn) { let d = `M${x - 6} ${y + h_ - 14}`; for (let i = 0; i < 18; i++) d += `L${x - 6 + (i + .5) * (w + 12) / 18} ${y + h_ - (i % 2 ? 2 : 26)}`; path(g, d + `L${x + w + 6} ${y + h_ - 14}V${y + h_ + 12}H${x - 6}Z`, { fill: CL.left, stroke: 'none' }); }
+  let was = ''; const set = s => { const id = JSON.stringify(s); if (id === was) return g; was = id; g.now = s; if (status) setT(status, s.status); if (pose) setT(pose, s.pose); if (rows.length) { const L = s.log.flatMap(l => wrapTo(l, W - 16)), v = L.slice(-logRows); rows.forEach((e, i) => setT(e, v[i] || '')); } return g; };
+  /* follow a recorded run: what it shows at second u(t); uq: the position's own clock, where the picture takes longer than the run did (there the
+     turtle set off 14 ms before the line in the message box was written, and here the slip has to cross the river first) */
+  g.follow = (n, u, D, pg = '1', uq = u) => { clockRun(t => { const s = pageAt(n, u(t), pg); if (uq !== u) s.pose = pageAt(n, uq(t), pg).pose; set(s); }, D, { tail: true }); return g; };
+  /* a button pushed at t */
+  g.push = (b, t) => { tw(b, { s: .93 }, t, .08); tw(b, { s: 1 }, t + .1, .15); return t + .1; };
+  return Object.assign(g, { set, at, x, y, w, h: h_, plug: [x + w, y + h_ * .62], hi: (k, color = CL.bad) => frame(g, x + 8, at[k][0] + 1, w - 16, at[k][1] - at[k][0] - 4, color), words: { get status() { return status; }, get pose() { return pose; } }, statusBox: s => frame(g, X + PW(LABEL.status) - 6, at.status[0] + 3, PW(s) + 12, 34, CL.bad, 4), poseBox: s => frame(g, X - 6, at.pose[0] + 32, PW(s) + 12, 34, CL.bad, 4), logRow: (i, color = CL.bad, n = 1) => frame(g, X + 3, at.log[0] + 34 + i * 30, W - 6, 30 * n + 2, color, 4) });
+}
+/* two pieces of the page: the button above, and .box, the last line of the message box; what is between them is not in the picture */
+function pageParts(p, { x, y, w, log }) {
+  const g = browser(p, { x, y, w, show: ['buttons'], torn: true }), L = wrapTo(log, w - 60), y0 = y + g.h + 24, hh = 48 + L.length * 30 + 22, b = g.box = G(p); let d = `M${x} ${y0 + 12}`; for (let i = 0; i < 16; i++) d += `L${x + (i + .5) * w / 16} ${y0 + (i % 2 ? 22 : 2)}`; path(b, d + `L${x + w} ${y0 + 12}V${y0 + hh}H${x}Z`, { fill: '#fff', stroke: '#8a939e', 'stroke-width': 4 });
+  b.setAttribute('data-k', 'page'); T(b, LABEL.log, { x: x + 18, y: y0 + 42, size: PT, weight: 500, fill: '#1d1f22' }); mk('rect', { x: x + 18, y: y0 + 50, width: w - 36, height: L.length * 30 + 8, rx: 4, fill: '#fff', stroke: '#6d747c', 'stroke-width': 2.5 }, b); L.forEach((l, i) => T(b, l, { x: x + 28, y: y0 + 75 + i * 30, size: PT, weight: 500, fill: '#1d1f22' })); return g;
+}
+/* ---------- turtlesim, as in chapters 8 to 10 ---------- */
+function turtlesimWin(p, { x = 1298, y = 310, size = 290, o = 1 } = {}) {
+  const g = G(p, { o }); mk('rect', { x: x - 8, y: y - 40, width: size + 16, height: size + 48, rx: 10, fill: CL.tsChrome }, g); T(g, 'TurtleSim', { x: x + size / 2, y: y - 12, size: 22, weight: 700, fill: '#57524b', anchor: 'middle' }); mk('rect', { x, y, width: size, height: size, fill: CL.ts }, g);
+  return Object.assign(g, { pen: G(g), top: G(g), at: (tx, ty) => [x + tx / FIELD * size, y + size - ty / FIELD * size], x, y, size });
+}
+function turtle(p, { x, y, s = 1, who = 'turtle1', o = 1 }) {
+  const g = G(p, { x, y, s, o }), skin = '#b7dc8f', line = '#2c4d26', shell = who === 'turtle1' ? '#6fae5d' : '#c49a55';
+  [[11, 15], [11, -15], [-11, 15], [-11, -15]].forEach(([lx, ly]) => mk('ellipse', { cx: lx, cy: ly, rx: 7, ry: 5, fill: skin, stroke: line, 'stroke-width': 2 }, g)); path(g, 'M-20 -3L-31 0L-20 3Z', { fill: skin, stroke: line, 'stroke-width': 2 });
+  mk('circle', { cx: 24, cy: 0, r: 8, fill: skin, stroke: line, 'stroke-width': 2 }, g); [-3.5, 3.5].forEach(ey => mk('circle', { cx: 27, cy: ey, r: 1.8, fill: '#26331f' }, g)); mk('ellipse', { rx: 20, ry: 16, fill: shell, stroke: line, 'stroke-width': 3 }, g);
+  path(g, 'M-7 -6L7 -6L11 0L7 6L-7 6L-11 0Z M-7 -6L-12 -13M7 -6L12 -13M-7 6L-12 13M7 6L12 13', { stroke: line, 'stroke-width': 2, fill: 'none' }); return g;
+}
+/* turtle1 in its window by a run's clock, its pen's line behind it (from second u0 of the run) */
+function turtle1(W, n, u, D, u0 = 0) { const e = turtle(W.top, { x: 0, y: 0, s: W.size / 300 }), ln = path(W.pen, 'M0 0', { stroke: CL.pen, 'stroke-width': 4 }); e.setAttribute('data-k', 'turtle1'); let was = null; clockRun(t => { const x = xAt(n, u(t)); if (x === was) return; was = x; const a = W.at(xAt(n, u0), X0), b = W.at(x, X0); put(e, { x: r1(b[0]), y: r1(b[1]) }); setD(ln, `M${a.map(r1).join(' ')}L${b.map(r1).join(' ')}`); }, D, { tail: true }); return e; }
+/* a service's window: a dark opening, a counter, its name over it (chapter 8); empty: there is no such window */
+function serviceWin(p, { x, y, w = 150, h: hh = 96, name, empty = false, o = 1 }) {
+  const g = G(p, { x, y, o }), sw = screensWidth(name, 24) + 32;
+  if (empty) mk('rect', { x: -w / 2, y: -hh, width: w, height: hh + 14, rx: 8, fill: 'none', stroke: CL.greyDk, 'stroke-width': 4, 'stroke-dasharray': '10 9' }, g);
+  else { mk('rect', { x: -w / 2 - 8, y: -hh - 8, width: w + 16, height: hh + 26, rx: 8, fill: CL.booth, stroke: CL.trim, 'stroke-width': 5 }, g); mk('rect', { x: -w / 2 + 8, y: -hh + 6, width: w - 16, height: hh - 14, rx: 4, fill: CL.inside }, g); mk('rect', { x: -w / 2 - 14, y: -4, width: w + 28, height: 14, rx: 5, fill: CL.deck }, g); }
+  mk('rect', { x: -sw / 2, y: -hh - 56, width: sw, height: 42, rx: 9, fill: '#fffdf8', stroke: empty ? CL.greyDk : CL.trim, 'stroke-width': 4, ...(empty ? { 'stroke-dasharray': '10 9' } : {}) }, g); T(g, name, { y: -hh - 27, size: 24, weight: 700, fill: empty ? CL.greyDk : ROOMS.ink, anchor: 'middle', font: MONO });
+  return Object.assign(g, { mouth: [x, y - hh / 2], counter: [x, y - 24] });
+}
+/* a node's name on a post in the right bank */
+function namePost(p, name, { x, y, size = 24, color = ROBOT.bridge.dark, o = 1 } = {}) { const g = G(p, { x, y, o }), w = screensWidth(name, size) + 34; mk('rect', { x: -6, y: 0, width: 12, height: 50, fill: CL.deckDk }, g); mk('rect', { x: -w / 2, y: -24, width: w, height: 48, rx: 9, fill: '#fffdf8', stroke: color, 'stroke-width': 4 }, g); T(g, name, { y: size * .36, size, weight: 700, fill: ROOMS.ink, anchor: 'middle', font: MONO }); return Object.assign(g, { w }); }
+const keyCap = (p, str, x, y, { s = 1, o = 0 } = {}) => { const g = G(p, { x, y, s, o }); mk('rect', { x: -48, y: -34, width: 96, height: 76, rx: 12, fill: '#c9c0ae' }, g); mk('rect', { x: -48, y: -42, width: 96, height: 76, rx: 12, fill: '#fffdf8', stroke: ROOMS.ink, 'stroke-width': 4 }, g); T(g, str, { y: 10, size: 36, weight: 800, fill: ROOMS.ink, anchor: 'middle' }); return g; };
+/* the lines of the course's page, as in the file (its comments left out) */
+const SCRIPT = PAGE.map(l => l.replace(/\s*\/\/.*$/, m => m.includes("'") ? m : '')), codeOf = (from, ...ks) => { let i = SCRIPT.findIndex(l => l.includes(from)); if (i < 0) throw new Error(`ch16: no code ${from}`); const out = [SCRIPT[i]]; for (const k of ks) { let j = i + 1; while (j < SCRIPT.length && !SCRIPT[j].includes(k)) j++; if (j === SCRIPT.length) throw new Error(`ch16: no code ${k}`); if (SCRIPT.slice(i + 1, j).some(l => l.trim())) out.push(SKIP); out.push(SCRIPT[j]); i = j; } return out; };
+const codeP = (p, src, o) => { const cp = codePanel(p, src, { size: 22, ...o, title: '' }); if (o.title) T(cp, o.title, { x: o.x + 18, y: o.y + 27, size: 22, weight: 700, fill: o.tint || SCREENS.kw }); if (cp.size < 21.9) throw new Error('ch16: code size ' + cp.size); return cp; };
+
+/* what the chapter says about the captures, checked here: a recapture that changes it stops the page */
+{
+  const op = k => JSON.parse(SLIPS[k].raw).op, n1 = C.nodes.slice(1).join();
+  const ok = op('forward') === 'publish' && op('pose') === 'publish' && op('subscribe') === 'subscribe' && op('call') === 'call_service' && op('reply') === 'service_response' && n1 === '/rosapi,/rosbridge_websocket,/turtlesim' && f2(X0) === '5.54' && f2(X1) === '7.56' && f2(RUNS.two.x.at(-1)[1]) === '9.58'
+    && C.typoInfo.includes('Subscription count: 0') && C.twoInfo.includes('Publisher count: 1') && C.echo.filter(l => l === '---').length === 1 && pageAt('sim', 9).status === '已連線' && pageAt('again', 14).status.startsWith('已斷線') && Math.round(RATE.slow) === 5 && Math.floor(RATE.hz.at(-1)) === 62;
+  if (!ok) throw new Error('ch16: the captures changed');
+}
+/* the page while nothing has happened yet: just connected, the turtle in the middle */
+const READY = 1, ECHO2 = [C.echo[1], C.echo[2]];                                                       /* linear:, x: 2.0 */
+
+/* ---------- the whole picture: page, line, translator, tube, turtlesim ---------- */
+/* parts are left out with false; n, u: the run and its clock (ul, uq: the page's own, for its words and for the position, which has to cross the river first);
+   line: 'live', 'cut' or false */
+const FLY = .7;                                                                                       /* seconds a slip takes over the phone line, on the stage */
+function whole(p, D, { n = 'talk', u, ul = u, uq = ul, line = 'live', page = {}, bot = {}, pipe = '/turtle1/cmd_vel', sim = {}, from = 0, wd = {} } = {}) {
+  const W = { set: world(p, wd), back: G(p), low: G(p), u }; W.page = page && browser(p, page); if (W.page && n) W.page.follow(n, ul, D, '1', uq);
+  W.tubes = G(p); W.wires = G(p); W.sim = sim && turtlesimWin(p, sim); if (W.sim && n && RUNS[n].x.length) W.t1 = turtle1(W.sim, n, u, D, from);
+  if (pipe) W.pipe = tube(W.tubes, handOf('R', bot || {}), [1291, 585], pipe); if (line) W.line = phoneLine(W.wires, W.page.plug, handOf('L', bot || {}), { cut: line === 'cut' });
+  if (bot) { W.bot = translator(p, bot); W.bot.live(D); } W.mid = G(p); W.top = G(p); return W;
+}
+/* where a slip hangs that is at a on the line, q of the way from the page to the translator: beside the line, never over a face */
+const CARRY = (a, q) => [a[0] + 170 * (1 - q) ** 3 - 110 * (1 - (1 - q) ** 2), a[1] + 48 + 4 * q];
+const COME = (e, t) => fadeIn(e, t, .35);
+
+/* ---------- things that move by themselves ---------- */
+/* a stream of small things without words along at(q): one leaves at each of `times` and arrives fly later. Pure: drawn from t. g.n: how many are on their way */
+function flow(p, at, D, times, fly, make) {
+  let most = 1; times.forEach((t, i) => { let k = i; while (k < times.length && times[k] < t + fly) k++; most = Math.max(most, k - i); }); const g = G(p), E = [...Array(most + 1)].map(() => make(G(g, { o: 0 }))); g.n = 0;
+  clockRun(t => { const on = new Set(); let i = times.findIndex(v => v > t - fly); g.n = 0; for (; i >= 0 && i < times.length && times[i] <= t; i++) { const q = (t - times[i]) / fly; if (q < 0 || q >= 1) continue; const k = i % E.length, [x, y] = at(q); on.add(k); g.n++; put(E[k], { o: 1, x: r1(x), y: r1(y) }); } E.forEach((e, k) => { if (!on.has(k)) put(e, { o: 0, x: 0, y: 0 }); }); }, D, { tail: true }); return Object.assign(g, { times });
+}
+const jsonChip = g => { mk('rect', { x: -15, y: -10, width: 30, height: 20, rx: 4, fill: SLIP, stroke: LINEDK, 'stroke-width': 3 }, g); mk('rect', { x: -15, y: -10, width: 8, height: 20, fill: LINE }, g); return g; };
+const rosChip = g => { mk('rect', { x: -7, y: -7, width: 14, height: 14, rx: 3, fill: ROOMS.yellow, stroke: ROOMS.yellowDk, 'stroke-width': 2.5 }, g); return g; };
+/* the positions on their way to a page that gets them: five a second (throttle_rate 200), from a to b on the beat's clock */
+const every = (a, b, dt = .2) => { const L = []; for (let k = 0; a + k * dt < b; k++) L.push(a + k * dt); return L; };
+const poses = (W, D, a = 0, b = D + 1, L = W.line) => flow(W.mid, q => L.at(1 - q), D, every(a, b), FLY, jsonChip);
+
+/* ---------- one step after another: each takes the moment it starts and returns the moment it is over ---------- */
+/* a window that opens or shuts round its own middle c */
+function popWin(e, t, [cx, cy]) { put(e, { o: 0, s: .86, x: cx * .14, y: cy * .14 }); tw(e, { o: 1 }, t, .15); tw(e, { s: 1, x: 0, y: 0 }, t, .3, out); return t + .3; }
+function shut(e, t, [cx, cy]) { put(e, { s: 1, x: 0, y: 0 }); tw(e, { s: .86, x: cx * .14, y: cy * .14 }, t, .25, soft); tw(e, { o: 0 }, t + .1, .2); return t + .3; }
+/* the first part of a line's curve, as points */
+const pathTo = (K, q) => 'M' + [...Array(13)].map((_, i) => K.at(q * i / 12).map(r1).join(' ')).join('L');
+/* a slip written by the page: it grows out of the page and stops at its place */
+function write(s, t, { from = [500, 180], d = .45 } = {}) { const { x, y } = st(s), X = x, Y = y; put(s, { x: from[0], y: from[1], s: .12, o: 0 }); tw(s, { o: 1 }, t, .1); tw(s, { x: X, y: Y, s: 1 }, t, d, soft); return t + d; }
+/* its rows, written when they are spoken of */
+const row_ = (s, i, t) => { put(s.txt[i], { o: 0 }); tw(s.txt[i], { o: 1 }, t, .2); tw(s.bars[i], { o: 1 }, t, .15); return t + .25; };
+/* the small slip over the line to the translator, or back to the page; until: when it is put away */
+function carry(W, key, t, { back: bk = false, line = W.line, d = FLY, until = t + d + .35, way = CARRY } = {}) { const s = jslip(W.top, key, SMALL, { x: 0, y: 0, size: 22, flat: true, mid: true }); ride(s, q => way(line.at(bk ? 1 - q : q), bk ? 1 - q : q), t, d, { stay: true }); tw(s, { o: 0 }, until, .15); s.end = t + d; return s; }
+/* the translator reads what is in its left hand, then turns to the right */
+const reads = (W, a) => W.bot.eyes(a - .3, -.9, .35).to(a, { ...ROBOT_POSE.both, head: -9 }, .2);
+const turns = (W, t) => { W.bot.eyes(t - .1, .9, .3).to(t - .1, { ...ROBOT_POSE.both, head: 7 }, .2).hop(t, 9, .35).eyes(t + 1, 0, 0).to(t + 1, 'both', .3); };
+/* ROS's yellow slip from the translator's right hand along a tube: held from t, gone into it at t + .3 + d */
+function along_(W, rows, t, { d = .6, y = 640, x0 = 1010, x1 = 1205, hold = .3, end = .12 } = {}) { const s = rosSlip(W.top, rows, { x: x0, y }); popIn(s, t, .25); tw(s, { x: x1 }, t + hold, d, soft); tw(s, { o: 0 }, t + hold + d - .02, end); s.end = t + hold + d; return s; }
+/* the turtle's next second: from the first recorded change of run n after second u */
+const moveOf = (n, u) => { const L = RUNS[n].x, i = L.findIndex(q => q[0] > u && L[Math.max(0, L.indexOf(q) - 1)] && q[1] !== X0), a = L[i][0]; let k = i; while (k + 1 < L.length && L[k + 1][0] - L[k][0] < .3) k++; return [a, L[k][0]]; };
+const MV = moveOf('talk', PRESS.talk);
+
+/* ---------- beats: [id, title, run(m, D), extra] ---------- */
+const BEATS = [
+  ['open', '網頁和烏龜', (m, D) => {
+    const p = panel(0); world(p, { bridge: false }); const br = browser(p, { y: 300, show: ['buttons'], torn: true }), f = br.fwd.mid, n1 = note(p, '網頁', 286, 250, LINEDK, { size: 34 }); fadeIn(br, .05, .3); popIn(n1, .35);   /* the first frame, under the title card, has only the river */
+    const hi = frame(br, f[0] - br.fwd.w / 2 - 8, f[1] - 32, br.fwd.w + 16, 64), tb = last(.8, part(0, m('turtle'), .5)); tw(hi, { o: 1 }, tb, .2); fill(tb, m('turtle'), .7, t => throb(hi, t, 5));
+    const tT = last(m('turtle', -.1), tb + .6), g = COME(G(p), tT), W = turtlesimWin(g, { x: 1180, y: 250, size: 330 }), b = W.at(X0, X0), tu = turtle(W.top, { x: b[0], y: b[1], s: 1.25 }), n2 = note(g, 'ROS', 1345, 170, ROOMS.violetDk, { size: 34 }), tR = last(tT + .5, part(m('turtle'), m('press'), .4)); popIn(n2, tR);
+    const tP = last(m('press', -.1), tR + .5), M = mouse(p, 330, 520, tP - .2); tw(hi, { o: 0 }, tP, .2); fill(tR + .3, tP, .7, (t, i) => i % 2 ? thump(n2, t, 1.06) : thumpAt(tu, t, 1.25, 1.12)); const tc = M.click(last(M.go(tP, f[0] + 6, f[1] + 6, .6), part(m('press'), m('river'), .5))) - .2; br.push(br.fwd, tc);
+    /* the press gets as far as the river, again and again */
+    const way = along([f[0] + 60, 420], [300, 470], [572, 470]), tV = last(m('river', -.1), tc + 1), tQ = last(tV + .3, part(m('river'), m('two'), .4)), tW = last(m('two', -.1), tQ + .6), t2 = last(tW + .4, part(m('two'), D, .45)), first = lightRun(p, way, tc + .15, .9, { back: true }); fill(tc + .3, D - .3, 1.25, t => { if (t < tW + .1) lightRun(p, way, t, .9, { back: true }); });
+    const q = bigQ(p, 790, 420, 110); popIn(q, tQ); fill(tQ + .3, tW, .8, t => { thump(q, t, 1.1); thumpAt(tu, t + .15, 1.25, 1.12); });
+    const a = robotSay(p, '{ … }', { x: 300, y: 560, to: [250, 470], size: 40, o: 0 }), c = robotSay(p, 'topic、service', { x: 1330, y: 690, to: [1290, 604], size: 36, o: 0 }), nd = note(p, '兩邊說不同的話', 790, 570, CL.bad, { size: 32 }); popIn(a, tW); popIn(c, tW + .35); popIn(nd, t2); fill(t2 + .3, D, .8, (t, i) => { thump(i % 2 ? a : c, t, 1.06); }); S.open = { f: br.fwd, hi, g, first, q, a, c, nd, M };
+  }],
+
+  ['bridge', '橋上的翻譯', (m, D) => {
+    const p = panel(0), w = world(p, { bridge: false, label: false }), tE = w.build(.3, last(.8, part(0, m('span'), .4) - .3)), br = browser(p, { y: 300, show: ['buttons'], torn: true }), g = G(p), sim = turtlesimWin(g, {}), b = sim.at(X0, X0), tu = turtle(sim.top, { x: b[0], y: b[1], s: .9 }); const nw = note(p, '網頁', 286, 250, LINEDK, { size: 34 }), nr = note(g, 'ROS', 1443, 236, ROOMS.violetDk, { size: 34 }); [nw, nr].forEach(e => popIn(e, .1));
+    const wires = G(p), mid = G(p), rb = translator(p, { x: 1130, pose: 'rest', o: 0 }).live(D), t0 = last(tE - .2, part(0, m('span'), .45)); tw(rb, { o: 1 }, t0, .15); const arr = rb.walk(t0, BOT.x, 260), nt = note(p, '翻譯', 850, 400, ROBOT.bridge.dark, { size: 34 }); popIn(nt, arr); rb.face(arr, 'happy').hop(arr, 14);
+    const tN = last(arr + .5, part(m('span'), m('left'), .5)), nm = pill(p, 'rosbridge', null, { x: 850, y: DECK + 26, bg: ROBOT.bridge.dark, size: 34 }); popIn(nm, tN); const tL = last(m('left', -.1), tN + .6); fill(tN + .3, tL, .8, (t, i) => i % 2 ? rb.hop(t, 8) : thump(nm, t, 1.07));
+    /* one hand to the page, the other to ROS */
+    const L = handOf('L'), R = handOf('R'), pl = phoneLine(wires, [578, 404], L, { sag: 50 }); rb.to(tL, 'phone', .35).eyes(tL, -.8, .1); const tl = pl.lay(tL + .2, .6), n1 = note(p, '聽得懂網頁的話', 390, 520, LINEDK, { size: 28 }); popIn(n1, last(tl, part(m('left'), m('right'), .4))); const tR = last(m('right', -.1), tl + .8);
+    flow(mid, pl.at, D, every(tl + .1, D + 1, .55), .9, jsonChip); rb.to(tR, 'both', .35).eyes(tR, .8, .1); const tb = tube(wires, R, [1290, 585], null), tr = tb.lay(tR + .2, .5), n2 = note(p, '會說 ROS 的話', 1140, 530, ROOMS.violetDk, { size: 28 }); popIn(n2, last(tr, part(m('right'), m('node'), .4))); flow(mid, q => tb.at(1 - q), D, every(tr + .1, D + 1, .4), .9, rosChip);
+    const tO = last(m('node', -.1), tr + .8), post = namePost(p, C.nodes[2], { x: 1180, y: 700 }); hang(post, tO); rb.eyes(tO, .8, .7).hop(tO, 8); const tq = last(tO + .5, part(m('node'), D, .64)), pn = pill(p, 'node', null, { x: 1400, y: 700, bg: ROOMS.violetDk, size: 30 }); popIn(pn, tq); fill(tq + .2, D, .7, t => thump(pn, t, 1.08)); S.bridge = { rb, nt, nm, pl, n1, tb, n2, post, pn, w };
+  }],
+
+  ['line', '一直通著的電話線', (m, D) => {
+    const p = panel(0), a = G(p), b = G(p, { o: 0 });
+    /* a common web page: a question, an answer, and it is over */
+    mk('rect', { x: -10, y: -10, width: 1620, height: 920, fill: CL.left }, a); const box = (x, str, ico) => { const g = G(a, { x, y: 330 }); mk('rect', { x: -170, y: -130, width: 340, height: 250, rx: 16, fill: '#fff', stroke: '#8a939e', 'stroke-width': 5 }, g); mk('rect', { x: -170, y: -130, width: 340, height: 44, rx: 14, fill: '#cfd6de' }, g); ico(g); T(g, str, { y: 170, size: 34, weight: 700, fill: ROOMS.ink, anchor: 'middle' }); return g; };
+    const bx = box(300, '瀏覽器', g => path(g, 'M-120 -50H120M-120 -10H120M-120 30H40', { stroke: '#c3cad2', 'stroke-width': 14 })), by = box(1300, '一般的網站', g => [-60, -5, 50].forEach(y => { mk('rect', { x: -110, y: y - 20, width: 220, height: 42, rx: 8, fill: '#e6eaee', stroke: '#8a939e', 'stroke-width': 4 }, g); mk('circle', { cx: 80, cy: y + 1, r: 8, fill: CL.good }, g); }));
+    const letter = (str, y, x0, x1, t, color) => { const g = G(a, { o: 0 }), d = 1; mk('rect', { x: -62, y: -40, width: 124, height: 80, rx: 6, fill: '#fffef9', stroke: color, 'stroke-width': 4 }, g); path(g, 'M-60 -38L0 8L60 -38', { stroke: color, 'stroke-width': 4, fill: 'none' }); put(pill(g, str, null, { x: 0, y: 66, bg: color, size: 30 }), { o: 1 }); ride(g, q => [x0 + (x1 - x0) * q, y], t, d, { stay: true }); g.end = t + d; return g; };
+    thump(bx, .15, 1.03); const l1 = letter('問一次', 230, 540, 1060, last(.5, part(0, m('letter'), .5)), '#5d6a78'); thump(by, l1.end, 1.04); const l2 = letter('答一次', 400, 1060, 540, last(l1.end + .1, part(0, m('letter'), .8)), CL.good); thump(bx, l2.end, 1.04);
+    const tO = last(m('letter', -.1), l2.end + .2), tw_ = last(m('wire', -.1), tO + 1.1), over = note(a, '結束了', 800, 315, CL.greyDk, { size: 42 }); [l1, l2].forEach(e => tw(e, { o: 0 }, tO, .3)); [bx, by].forEach(e => tw(e, { o: .5 }, tO + .3, .4)); popIn(over, last(tO + .3, part(m('letter'), m('wire'), .35))); fill(tO + .6, tw_, .8, t => thump(over, t, 1.05));
+    /* here: a line that stays. The page calls, it is answered, and the line stays green */
+    tw(a, { o: 0 }, tw_, .2); tw(b, { o: 1 }, tw_ + .2, .2); const tA = last(tw_ + .7, part(m('wire'), m('both'), .24)), dA = last(.7, (m('both') - m('wire')) * .22), tl = tA + dA, u = pw([0, .001], [tl, .003], [tl + .15, .0166], [tl + .35, .04], [tl + .35 + FLY, .092], [D + 1, .093]), W = whole(b, D, { u, pipe: false }); W.line.lay(tA, dA); W.bot.eyes(tA, -.9, -.2).hop(tl, 12).face(tl, 'happy');
+    const n1 = note(W.top, '一直通著', 800, 262, LINEDK, { size: 34 }); popIn(n1, last(tl + .2, part(m('wire'), m('both'), .48))); const ps = poses(W, D, tl + .35), tB = last(m('both', -.1), tl + 1), ar = [[720, 894], [894, 720]].map(([x0, x1], i) => arrowGrow(W.top, [x0, 316 + i * 34], [x1, 316 + i * 34], LINEDK, last(tB + i * .5, part(m('both'), m('name'), .3 + i * .15)), { w: 9, d: .4 })), n2 = note(W.top, '兩邊隨時都可以說話', 850, 399, LINEDK, { size: 30 }); popIn(n2, last(ar[1].end + .1, part(m('both'), m('name'), .55)));
+    const tN = last(m('name', -.1), ar[1].end + .6), ws = pill(W.top, 'WebSocket', null, { x: 800, y: 80, bg: LINEDK, size: 52 }), url = pill(W.top, LABEL.url, null, { x: 800, y: 160, bg: '#fffdf8', ink: ROOMS.ink, line: LINEDK, size: 30, font: MONO }); popIn(ws, last(tN, part(m('name'), D, .47))); popIn(url, last(tN + .4, part(m('name'), D, .74))); S.line = { l1, l2, over, W, ps, n1, ar, n2, ws, url, tl };
+  }],
+
+  ['press', '按一次前進', (m, D) => {
+    /* every step waits for the one before it: button, slip, phone line, translator, tube, turtle; and only then the new position comes back */
+    const p = panel(0), P0 = PRESS.talk, tP = last(.95, part(0, m('slip'), .72)), tS = last(m('slip', -.1), tP + .3, part(m('slip'), m('op'), .28)), t1 = last(m('op', .1), tS + .6), t2 = last(m('to', .1), t1 + .5), t3 = last(m('val', .1), t2 + .5), tC = last(m('send', -.1), t3 + .5), tc = last(tC + .25, part(m('send'), m('msg'), .16)), dC = Math.min(1.3, last(FLY, (m('msg') - m('send')) * .33)), tA = tc + dC, tM = last(m('msg', .1), tA + .35, part(m('msg'), m('go'), .18)), tH = last(tM, part(m('msg'), m('go'), .48)), dY = last(.6, (m('go') - tH) * .7), tY = tH + .3 + dY, tG = last(tY, part(m('go'), m('json'), .28)), dM = MV[1] - MV[0];
+    const u = pw([0, P0 - .1], [tG, MV[0] - .01], [tG + dM + .01, MV[1]], [D + 1, MV[1] + .3]), ul = pw([0, P0 - .1], [tP, P0], [tS + .2, P0 + .1], [tS + .5, P0 + .15], [D + 1, P0 + .2]), uq = pw([0, P0 - .1], [tG + FLY, MV[0] - .01], [tG + FLY + dM + .22, MV[1] + .22], [D + 2, MV[1] + .3]), W = whole(p, D, { u, ul, uq });
+    const f = W.page.fwd.mid, M = mouse(W.top, 200, 330, .1); M.go(.3, f[0], f[1], tP - .45); M.click(tP); W.page.push(W.page.fwd, tP); tw(M, { o: 0 }, tP + .7, .2);
+    const s = jslip(W.top, 'forward', { op: 1, topic: 1, msg: { linear: { x: 1 } } }, { x: 600, y: 24, size: 26 }); s.txt.forEach((_, i) => row_(s, i, [t1, t2, t3][i])); write(s, tS); fill(tS + .3, t1, .6, t => thumpAt(s, t, 1, 1.02)); const ns = ['要做什麼', '送給誰', '速度'].map((str, i) => { const n = note2(W.top, str, s.right + 14, s.rowY(i), LINEDK, { size: 24 }); popIn(n, [last(t1 + .2, part(m('op'), m('to'), .54)), last(t2 + .2, part(m('to'), m('val'), .4)), last(t3 + .15, part(m('val'), m('send'), .3))][i]); return n; });
+    [[t1, t2], [t2, t3], [t3, tC]].forEach(([a, b], i) => fill(a + .4, b, .8, t => { tw(s.bars[i], { o: .35 }, t, .15); tw(s.bars[i], { o: 1 }, t + .2, .2); }));
+    const c = carry(W, 'forward', tc, { until: tM, d: dC }); reads(W, c.end); fill(c.end + .3, tM, .7, t => thumpAt(c, t, 1, 1.05)); thumpAt(s, tC, 1, 1.02); turns(W, tM);
+    const y = along_(W, ECHO2, tM + .05, { hold: tH - tM + .25, d: dY }); fill(tY - .3, tG, .7, t => lightRun(W.mid, W.pipe.at, t, .5)); const ps = poses(W, D, tG); W.bot.face(tG + .3, 'happy');
+    const n = note(W.top, `x ${f2(X0)} → ${f2(X1)}`, 1443, 650, ROOMS.ink, { size: 30, font: MONO }); popIn(n, tG + dM + .1); const pb = W.page.poseBox(pageAt('talk', MV[1] + .3).pose); tw(pb, { o: 1 }, tG + dM + FLY + .25, .2); const tJ = last(m('json', -.1), tG + dM + .2), js = pill(W.top, 'JSON', null, { x: 700, y: 212, bg: LINEDK, size: 44 }); thumpAt(s, tJ, 1, 1.03); popIn(js, last(tJ + .3, part(m('json'), D, .66))); S.press = { W, s, ns, c, y, ps, n, js, M, tG };
+  }],
+
+  ['q1', '小測驗：看得到網頁嗎', (m, D) => {
+    /* the page is connected and gets its positions, as in the beats before: nothing here says who is on the list */
+    const p = panel(0), B = { x: 715, y: 506, s: .62 }; world(p, { deck: 500, botX: 1200, label: false }); S.q1 = {}; const u = pw([0, READY], [D, READY + .001]), br = browser(p, { y: 16, logRows: 2 }); br.follow('talk', u, D); const ln = phoneLine(p, [578, 300], handOf('L', B)), rb = translator(p, { ...B, pose: 'phone' }); rb.live(D); put(pill(p, 'rosbridge', null, { x: 715, y: 526, bg: ROBOT.bridge.dark, size: 24 }), { o: 1 }); flow(p, q => ln.at(1 - q), D, every(0, D + 1), FLY, g => { jsonChip(G(g, { s: .62 })); return g; });
+    const Q = G(p), Qb = G(br), hs = br.statusBox('已連線'); Qb.append(hs); const tH = last(m('qz', .1), .8), tC = last(m('cmd', -.1), tH + .6), L = C.nodes, tp = term22(p, L, { x: 16, y: 592, w: 834 }); p.append(Q); tw(hs, { o: 1 }, last(tH, part(m('qz'), m('cmd'), .38)), .2); fill(tH + .4, tC, .7, t => throb(hs, t, 4)); COME(tp, .4);
+    const ty = last(tC + .2, part(m('cmd'), m('what'), .25)), k = 22; runTerm(tp, L, [[0, 0, 0, 2], [ty, 0, 2, L[0].length, k]], D); const tQ = last(m('what', -.1), ty + typeLen(2, L[0].length, k) + .3), q = bigQ(Q, 640, 696, 96); popIn(q, tQ); fill(tQ + .3, D, .8, t => thump(q, t, 1.1));             /* what only asks is in Q and Qb, so that an early answer can take it away whole */
+    const A = S.q1.ans = G(p, { o: 0 }); Object.assign(S.q1, { q: Q, mark: q, tp, page: br, ln, rb });
+    /* only when it is answered (at any moment): what the command really prints, line by line */
+    S.q1.show = () => { if (A.childNodes.length) return; [Q, Qb].forEach(e => fx(e, { o: 0 }, 0, .2)); const t2 = term22(A, L, { x: 16, y: 592, w: 834 }); t2.show(1); put(A, { o: 1 }); fxp(v => t2.show(1 + Math.floor(v * 3 + 1e-6)), .3, .9, lin); const b = termBox(t2, 2, L[2], L[2]); fx(b, { o: 1 }, 1.4, .25); const n = note2(A, '有翻譯，沒有網頁', 400, 700, CL.bad, { size: 28 }); fx(n, { o: 1 }, 1.8, .25); };
+  }, { ask: done => quiz(Q_CARD, [Q1], done, bi('小測驗', 'Quick check')) }],
+
+  ['who', 'ROS 只認得翻譯', (m, D) => {
+    const p = panel(0), P2 = EV('two', 'press', '2')[0][0], P1 = EV('two', 'press', '1')[0][0], [A0, A1] = moveOf('two', P2), [B0, B1] = moveOf('two', P1), O2 = EV('two', 'open', '2')[0][0], C2 = EV('two', 'status', '2').find(e => e[3] === '已連線')[0];
+    const tT = last(m('three', -.1), 1.3), tb = last(tT + .4, part(m('three'), m('pub'), .32)), tn = last(tb + .7, part(m('three'), m('pub'), .62)), tP = last(m('pub', -.1), tn + .6), tb2 = last(tP + .5, part(m('pub'), m('second'), .56)), t2 = last(m('second', -.1), tb2 + .7), tl = last(t2 + .7, part(m('second'), m('share'), .24)), t3 = last(tl + .75, part(m('second'), m('share'), .5)), tn2 = last(t3 + .7, part(m('second'), m('share'), .72)), tS = last(m('share', -.45), tn2 + .4);
+    /* the two pushes: the second page's, then the first one's */
+    const chain = t => ({ t, c: t + .2, a: t + .2 + .55, y: t + .95, g: t + 1.55 }), a = chain(tS + .25), b = chain(tS + .25 + 1.15), u = pw([0, READY], [t2, READY + .4], [t2 + .1, O2 - .001], [a.g, A0 - .01], [a.g + A1 - A0, A1], [b.g, B0 - .01], [b.g + B1 - B0, B1], [D + 9, B1 + .3]), lag = FLY - .1, up = pw([0, READY], [t2, READY + .4], [t2 + .1, O2 - .001], [tl + .5, O2 + .001], [tl + .6, C2 + .016], [tl + .6 + FLY, C2 + .1], [a.g + lag, A0 - .01], [a.g + lag + A1 - A0, A1], [b.g + lag, B0 - .01], [b.g + lag + B1 - B0 + .2, B1 + .2], [D + 9, B1 + .3]);
+    const w = world(p), sim = turtlesimWin(p, {}), t1_ = turtle1(sim, 'two', u, D), show = ['status', 'buttons', 'pose'], b1 = browser(p, { y: 24, show }), b2 = browser(p, { y: 330, show }); b1.follow('two', up, D, '1'); b2.follow('two', up, D, '2'); const wires = G(p), l1 = phoneLine(wires, [578, 180], handOf('L'), { sag: 90 }), l2 = phoneLine(wires, [578, 480], handOf('L'), { sag: 30 }), pipe = tube(wires, handOf('R'), [1291, 585], '/turtle1/cmd_vel'), rb = translator(p); rb.live(D); const W = { bot: rb, mid: G(p), top: G(p), line: l1 };
+    put(b2, { o: 0, y: 60 }); tw(b2, { o: 1 }, t2, .2); tw(b2, { y: 0 }, t2, .35, out); l2.lay(tl, .5); poses(W, D, 0); poses(W, D, tl + .6, D + 1, l2);
+    /* the list: name after name, and no page among them */
+    const L = C.nodes, ga = G(p), tp = term22(ga, L, { x: 600, y: 24, w: 420 }); tp.show(L.length); COME(ga, .2); [1, 2, 3].forEach(i => { const v = last(.5, part(0, tT, .3)) + (i - 1) * .35; tw(tp.bar(i), { o: 1 }, v, .1); tw(tp.bar(i), { o: 0 }, v + .4, .2); }); const bx = termBox(tp, 2, L[2], L[2]); tw(bx, { o: 1 }, tb, .2); rb.eyes(tb, -.2, -.9).hop(tb, 12).face(tb, 'happy'); const no = note(ga, '網頁不在名單上', 810, 246, CL.bad, { size: 28 }); popIn(no, tn); thumpAt(b1, tn + .1, 1, 1.02);
+    const I = C.info, LI = [I[0], SKIP, I[I.indexOf('Publisher count: 1')], I.find(l => l.startsWith('Node name:'))], tq = term22(p, LI, { x: 1040, y: 24, w: 544 }); tq.show(LI.length); COME(tq, tP); const b2x = termBox(tq, 3, LI[3], 'rosbridge_websocket'); tw(b2x, { o: 1 }, tb2, .2); lightRun(W.mid, pipe.at, tP + .3, .7); fill(tP + .6, t2, 1.1, t => lightRun(W.mid, pipe.at, t, .7)); rb.eyes(tP, .8, -.2);
+    [ga, tq].forEach(e => tw(e, { o: 0 }, t2, .25)); const tr = term22(p, C.twoInfo, { x: 1040, y: 24, w: 544 }); tr.show(4); COME(tr, t3); const b3 = termBox(tr, 2, C.twoInfo[2], C.twoInfo[2]); tw(b3, { o: 1 }, t3 + .4, .2); const nn = note(p, '兩個網頁，同一個翻譯', 806, 330, ROBOT.bridge.dark, { size: 28 }); popIn(nn, tn2); tw(nn, { o: 0 }, tS + .1, .2);
+    const M = mouse(W.top, 320, 640, tS - .1), hit = (br, q) => { M.go(q.t - .35, br.fwd.mid[0], br.fwd.mid[1], .3); M.click(q.t); br.push(br.fwd, q.t); }; hit(b2, a); hit(b1, b); const s2 = carry(W, 'forward', a.c, { line: l2, d: .55, until: a.y, way: (_, q) => [600 + 13 * q, 598 + 40 * q] }), s1 = carry(W, 'forward', b.c, { line: l1, d: .55, until: b.y }), [y2, y1] = [a, b].map(q => { turns(W, q.y); return along_(W, ECHO2, q.y, { d: .35, hold: .15 }); });
+    const n = note(p, `x ${f2(X0)} → ${f2(RUNS.two.x.at(-1)[1])}`, 1443, 650, ROOMS.ink, { size: 30, font: MONO }); popIn(n, b.g + B1 - B0 + .05); S.who = { b1, b2, l2, tp, bx, no, tq, b2x, tr, b3, nn, sim, t1: t1_, s2, s1, y2, y1, n };
+  }],
+
+  ['back', '把位置送回來', (m, D) => {
+    /* the page has only just connected: it has asked for nothing yet, and shows 還沒收到 */
+    const p = panel(0), t0 = last(m('sub', -.1), 1.2), t1 = t0 + .5, t2 = last(t1 + .4, part(m('sub'), m('flow'), .45)), tC = last(t2 + .4, part(m('sub'), m('flow'), .62)), tA = tC + FLY, tU = tA + .3, tF = last(m('flow', -.1), tU + .7), tf = tF + .2, tM = last(m('many', -.1), tf + 2.2), dS = last(1.8, (m('slow') - tM) * .62), tm2 = last(tM + dS * .8, part(m('many'), m('slow'), .79)), tL = last(m('slow', -.1), tM + dS + .3), t4 = last(tL + .5, part(m('slow'), D, .25)), t5 = last(t4 + .4, part(m('slow'), D, .5));
+    const u = pw([0, .04], [tf + FLY, .06], [tf + FLY + .05, .1], [D + 1, .2]), W = whole(p, D, { u, pipe: false }); W.pipe = tube(W.tubes, handOf('R'), [1291, 585], '/turtle1/pose'); W.pipe.lay(tU, .5);
+    [0, 1].forEach(i => lightRun(W.mid, q => W.line.at(1 - q), .3 + i * .8, .7, { color: '#8ee0a9' })); fill(1.7, t0, .8, t => lightRun(W.mid, q => W.line.at(1 - q), t, .7, { color: '#8ee0a9' }));
+    const s = jslip(W.top, 'subscribe', { op: 1, topic: 1 }, { x: 590, y: 24 }); row_(s, 0, t1); row_(s, 1, t2); write(s, t0); const nk = note2(W.top, '我想知道烏龜在哪裡', s.right + 14, s.rowY(0), LINEDK, { size: 28 }); popIn(nk, last(t1 + .2, part(m('sub'), m('flow'), .28))); fill(t1 + 1.4, tC, .8, t => thump(nk, t, 1.05)); const c = carry(W, 'subscribe', tC, { until: tU }); reads(W, tA); turns(W, tU);
+    /* the turtle's positions come through the tube, thick and fast; the translator sends some of them on. From `many` on both go at the same slower rate: one recorded second in dS */
+    const K = TICKS.all, KS = TICKS.slow, fp = .5, fa = [...every(tf - fp, tM, 1 / RATE.hz.at(-1))].filter(v => v > tU + .55), fb = [], fc = every(tf, tM, .2), fd = []; for (let k = 0; tM + k * dS < D + 1; k++) { K.forEach(v => fb.push(tM + (k + v) * dS)); KS.forEach(v => fd.push(tM + (k + v) * dS)); }
+    const dots = flow(W.mid, q => W.pipe.at(1 - q), D, [...fa, ...fb], fp, rosChip), ps = flow(W.mid, q => W.line.at(1 - q), D, [...fc, ...fd], FLY, jsonChip); rateBadge(p, [[tM, null, 1 / dS]]);
+    const gs = jslip(W.top, 'pose', { op: 1, topic: 1, msg: { x: 1 } }, { x: 590, y: 148, size: 22 }); put(gs, { o: 0 }); tw(gs, { o: 1 }, last(tf + .3, part(m('flow'), m('many'), .35)), .3); const pb = W.page.poseBox(pageAt('talk', READY).pose); tw(pb, { o: 1 }, tf + FLY + .1, .2); fill(tf + 1, tM, .8, t => throb(pb, t, 4)); [gs, pb, s, nk].forEach(e => tw(e, { o: 0 }, tM - .15, .2));
+    /* one second of each: a stroke for every message, when it comes */
+    const X = 790, WID = 580, lane = (y, t, name, list, color, say, sw) => { const g = G(W.top); mk('rect', { x: 590, y: y - 42, width: 996, height: 76, rx: 12, fill: '#fffdf8', stroke: color, 'stroke-width': 4 }, g); T(g, name, { x: 610, y: y + 6, size: 28, weight: 700, fill: color }); const pt = path(g, 'M0 0', { stroke: color, 'stroke-width': 5 }), cur = path(g, `M0 ${y - 34}V${y + 26}`, { stroke: '#ffb300', 'stroke-width': 5 }), w_ = T(g, '', { x: 1396, y: y + 6, size: 28, weight: 800, fill: color }); let n = -1; clockRun(v => { const q = (v - sw) / dS, k = q < 0 ? 0 : q >= 1 ? list.length : list.filter(z => z <= q).length; put(cur, { x: r1(X + WID * (q < 0 ? 0 : q % 1)), o: v < sw ? 0 : 1 }); if (k !== n) { n = k; setD(pt, k ? list.slice(0, k).map(z => `M${r1(X + z * WID)} ${y - 26}V${y + 18}`).join('') : 'M0 0'); setT(w_, k === list.length ? say : ''); } }, D, { tail: true }); COME(g, t); g.pt = pt; g.say = w_; return g; };
+    const s2 = tM + dS * Math.ceil((tL + .5 - tM) / dS), l1 = lane(70, tM, '管子裡', K, ROOMS.violetDk, `一秒約 ${Math.floor(RATE.hz.at(-1))} 筆`, tM), l2 = lane(166, tL + .1, '電話線上', KS, LINEDK, `一秒約 ${Math.round(RATE.slow)} 筆`, s2), tm_ = note(W.top, '太多了', 1530, 160, CL.bad, { size: 28 }); popIn(tm_, tm2); W.bot.face(tM + .4, 'o').to(tM + .4, { ...ROBOT_POSE.both, head: 8 }, .3).face(tL, 'smile').to(tL, 'both', .3); fill(tm2 + .2, tL, .7, t => thump(tm_, t, 1.08)); prog(() => {}, 0, s2 + dS + .2); tw(tm_, { o: 0 }, tL, .2);
+    const f = jslip(W.top, 'subscribe', { op: 1, throttle_rate: 1 }, { x: 606, y: 226, size: 24 }); write(f, tL); const b = f.box(1, '"throttle_rate":200'); tw(b, { o: 1 }, t4, .2); const ne = note2(W.top, '每 0.2 秒一筆', f.right + 14, f.rowY(1), CL.bad, { size: 28 }); popIn(ne, t4 + .2); S.back = { W, s, nk, c, dots, ps, gs, l1, l2, tm: tm_, f, b, ne, dS, tM, tf };
+  }],
+
+  ['ask', '網頁也能用 service', (m, D) => {
+    /* button, slip, translator, window; the new turtle; and then the reply all the way back to the message box */
+    const p = panel(0), P1 = EV('talk', 'press').find(e => e[3] === 'spawn')[0], rep = EV('talk', 'in').find(e => e[3].includes('service_response'))[0], tP = last(1, part(0, m('call'), .72)), t0 = last(m('call', -.1), tP + .3, part(m('call'), m('window'), .14)), t1 = last(t0 + .45, part(m('call'), m('window'), .42)), t2 = last(t1 + .35, part(m('call'), m('window'), .58)), tC = last(t2 + .3, part(m('call'), m('window'), .74)), tA = tC + FLY, tW = last(m('window', -.1), tA + .3), ty = last(tW + .35, part(m('window'), m('born'), .34)), tY = ty + .65, tB = last(m('born', .1), tY + .35, part(m('born'), m('reply'), .35)), tk = last(tB, part(m('born'), m('reply'), .7)), tR = last(m('reply', -.1), tk + .7), tr1 = last(tR + .6, part(m('reply'), D, .3)), tr2 = last(tr1 + .5, part(m('reply'), D, .48)), tE = tr2 + .2 + FLY;
+    const u = pw([0, P1 - .5], [tP, P1], [tP + .3, P1 + .03], [tE, rep - .001], [tE + .15, rep + .03], [D + 2, rep + .2]), W = whole(p, D, { u, pipe: false }), kk = JSON.parse(SLIPS.call.raw).args; poses(W, D);
+    const ti = pill(W.top, 'service', '一問一答', { x: 1300, y: 60, bg: CL.trim, size: 40 }); popIn(ti, .2); const win = serviceWin(W.low, { x: 1150, y: 640, name: '/spawn' }); thumpAt(win, .7, 1, 1.05);
+    const M = mouse(W.top, 440, 330, .3), f = W.page.add.mid; M.go(.45, f[0], f[1], tP - .6); M.click(tP); W.page.push(W.page.add, tP); tw(M, { o: 0 }, tP + .7, .2);
+    const s = jslip(W.top, 'call', { op: 1, service: 1, args: { x: 1, y: 1, name: 1 } }, { x: 590, y: 100 }); row_(s, 0, t1); [1, 2].forEach(i => { put(s.txt[i], { o: 0 }); tw(s.txt[i], { o: 1 }, last(t1 + .1, t2 - .3) + i * .15, .2); }); write(s, t0, { from: [520, 180] }); fill(t0 + .3, t1, .6, t => thumpAt(s, t, 1, 1.02)); const c = carry(W, 'call', tC, { until: tW }); reads(W, tA); turns(W, tW);
+    /* at the window */
+    const y = rosSlip(W.top, Object.entries(kk).filter(([k]) => k !== 'theta').map(([k, v]) => `${k}: ${v}`), { x: 1010, y: 540 }); popIn(y, tW, .25); tw(y, { x: 1150, y: 592 }, ty, .6, soft); tw(y, { o: 0 }, tY + .1, .2); tw(win, { y: 646 }, tY + .15, .1); tw(win, { y: 640 }, tY + .25, .15); fill(tY + .3, tB, .7, t => { lightRun(W.mid, along([1225, 600], [1300, 560], W.sim.at(2, 2)), t, .55); });
+    const b = W.sim.at(kk.x, kk.y), k2 = turtle(W.sim.top, { x: b[0], y: b[1], s: .9, who: 'kk', o: 0 }); popIn2(k2, tB, .9); const nk = pill(W.top, kk.name, null, { x: b[0] + 62, y: b[1], bg: '#8a6a2f', size: 26, font: MONO }); popIn(nk, tk); fill(tk + .3, tR, .8, t => { thump(nk, t, 1.1); thumpAt(k2, t, .9, 1.12); });
+    /* the answer: from the window to the translator, and as a slip back to the page */
+    const ya = rosSlip(W.top, [`name: ${JSON.parse(SLIPS.reply.raw).values.name}`], { x: 1150, y: 592 }); put(ya, { o: 0 }); tw(ya, { o: 1 }, tR, .12); tw(ya, { x: 1030, y: 540 }, tR + .1, .45, soft); tw(ya, { o: 0 }, tr1 + .1, .15); W.bot.eyes(tR, .9, .2).eyes(tr1, -.9, .2).hop(tr1, 9, .35);
+    const r = jslip(W.top, 'reply', { op: 1, values: 1 }, { x: 590, y: 238 }); write(r, tr1, { from: [800, 480] }); const bx = r.box(1, '"kk"', CL.good); tw(bx, { o: 1 }, tr1 + .5, .2); const sr = carry(W, 'reply', tr2 + .2, { back: true, until: tE + .02 }); const lr = W.page.logRow(2, CL.good); tw(lr, { o: 1 }, tE + .25, .2); S.ask = { W, s, c, y, win, k2, nk, ya, r, sr, lr };
+  }],
+
+  ['code', 'roslibjs 幫你寫紙條', (m, D) => {
+    const p = panel(0); plain(p); const G1 = codeOf('new ROSLIB.Ros('), G2 = codeOf('const cmdVel = new ROSLIB.Topic(', "name: '/turtle1/cmd_vel'", '});', 'cmdVel.advertise();'), G3 = codeOf('const spawnClient = new ROSLIB.Service(', "name: '/spawn'", '});', 'spawnClient.callService(request,');
+    /* write them all yourself? No: there is a tool for that */
+    const slips = [['forward', 250], ['subscribe', 400], ['call', 550]].map(([k, y], i) => { const e = jslip(p, k, SMALL, { x: 560, y, size: 30, flat: true, mid: true }); popIn(e, .2 + i * .3, .3); return e; }), tN = last(1.3, part(0, m('lib'), .53)), x0 = cross(p, 900, 400, 46), n0 = note(p, '自己寫？', 1090, 400, CL.bad, { size: 44 }); popIn(n0, tN); popIn(x0, tN + .35); const tl = last(m('lib', -.1), tN + 1), t0 = last(tl + .5, part(m('lib'), m('c1'), .28)), tT = last(t0 + .35, part(m('lib'), m('c1'), .36)); fill(tN + .5, tl, .8, (t, i) => thump(slips[i % 3], t, 1.05));
+    const lib = pill(p, 'roslibjs', '幫你寫紙條', { x: 440, y: 48, bg: ROBOT.bridge.dark, size: 38 }), src = note(p, SCRIPT_TAG, 1230, 48, ROBOT.bridge.dark, { size: 24, font: MONO }); [n0, x0].forEach(e => tw(e, { o: 0 }, last(tl, t0 - .3), .2)); fill(tl - .1, t0, .8, (t, i) => i % 2 ? thump(slips[(i >> 1) % 3], t, 1.05) : thumpAt(x0, t, 1, 1.12)); popIn(lib, t0); slips.forEach((e, i) => { const t = t0 + .15 + i * .15; tw(e, { x: 440, y: 110, s: .2 }, t, .4, soft); tw(e, { o: 0 }, t + .22, .12); }); popIn(src, tT); fill(tT + .2, m('c1'), .8, (t, i) => thump(i % 2 ? src : lib, t, 1.04));
+    const tP = last(tT + .5, part(m('lib'), m('c1'), .5)), at = [[92, G1, '① 打電話給翻譯', '#8ee0a9'], [214, G2, '② 要用哪一個 topic', '#b79cf2'], [490, G3, '③ 要用哪一個 service', '#5b93d6']], cp = at.map(([y, s, title, tint], i) => { const g = G(p, { o: 0 }), c = codeP(g, s, { x: 20, y, w: 850, title, tint }); tw(g, { o: .38 }, tP + i * .15, .25); return Object.assign(c, { g }); });
+    const tc = [last(m('c1', -.1), tP + .6)]; tc[1] = last(m('c2', -.1), tc[0] + 1.8); tc[2] = last(m('c3', -.1), tc[1] + 2); cp.forEach((c, i) => { tw(c.g, { o: 1 }, tc[i], .2); if (i < 2) tw(c.g, { o: .5 }, tc[i + 1], .2); }); const end = last(tc[2] + 2, D - .7); cp.slice(0, 2).forEach(c => tw(c.g, { o: 1 }, end, .25));
+    /* the lines light up one after another while they are read; the right row is held */
+    const lit = (c, i, t, hold = .35) => { tw(c.row(i).bar, { o: 1 }, t, .1); if (hold) tw(c.row(i).bar, { o: 0 }, t + hold, .15); };
+    /* 1: the line; 2, 3: the slip that each of them writes */
+    lit(cp[0], 0, tc[0] + .2, 0); const a = G(p), ln = phoneLine(a, [920, 150], [1330, 150], { sag: 30 }), t1 = last(tc[0] + .5, part(m('c1'), m('c2'), .4)), te = ln.lay(t1, .6), url = pill(a, LABEL.url, null, { x: 1125, y: 128, bg: '#fffdf8', ink: ROOMS.ink, line: LINEDK, size: 26, font: MONO }); popIn(url, tc[0] + .3); const rb = translator(a, { x: 1440, y: 218, s: .42, pose: 'phone' }); COME(rb, tc[0] + .2); rb.hop(te, 14).face(te, 'happy').live(D);
+    const two = (c, s, bx, n, t, k, i1, i2, y) => { lit(c, 0, t + .15); const th = last(t + .5, part(m(k), k === 'c2' ? m('c3') : D, .45)); lit(c, i1, th, 0); const ts = th + .5; tw(c.row(i1).bar, { o: .45 }, ts, .15); lit(c, i2, ts - .1); const ar = arrowGrow(p, [874, y], [904, y], ROOMS.ink, ts, { w: 6, d: .15 }); write(s, ts + .1, { from: [700, y] }); tw(bx, { o: 1 }, ts + .65, .2); popIn(n, ts + .5); s.t = ts; fill(ts + .9, k === 'c2' ? tc[2] : D, .8, v => throb(bx, v, 3)); };
+    const s2 = jslip(p, 'advertise', { op: 1, topic: 1 }, { x: 910, y: 308 }), b2 = s2.box(1, '"/turtle1/cmd_vel"', ROOMS.violet), n2 = note2(p, '我會送到這個 topic', 910, 268, ROOMS.violetDk, { size: 26 }); two(cp[1], s2, b2, n2, tc[1], 'c2', 2, 5, 352);
+    const s3 = jslip(p, 'call', { op: 1, service: 1, args: { name: 1 } }, { x: 910, y: 576 }), b3 = s3.box(1, '"/spawn"', CL.trim), n3 = note2(p, '呼叫這個 service', 910, 536, CL.trim, { size: 26 }); two(cp[2], s3, b3, n3, tc[2], 'c3', 2, 6, 640); S.code = { slips, n0, lib, src, cp, ln, url, s2, b2, s3, b3 };
+  }],
+
+  ['run', '自己試試看', (m, D) => {
+    const p = panel(0); world(p, { bridge: false }); const L = C.launch.map(shortTs), i1 = L.findIndex(l => l.includes('[rosbridge_websocket-1]: process started')), i2 = L.findIndex(l => l.includes('[turtlesim_node-3]: process started')), i3 = L.findIndex(l => l.includes('server started on port')), rows = [L[0], SKIP, L[i1], SKIP, L[i2], SKIP, L[i3]], tp = term22(p, rows, { x: 16, y: 16, w: 1568 }); COME(tp, .2);
+    const Y = 312, P0 = PRESS.talk, ty = last(.7, part(0, m('first'), .35)), te = ty + typeLen(2, rows[0].length, 34), tF = last(m('first', -.1), te + .05), ta = last(te + .25, part(m('first'), m('then'), .3)), tb = last(ta + .35, part(m('first'), m('then'), .62)), tc = last(tb + .4, part(m('first'), m('then'), .84)), tN = last(m('then', -.1), tc + .5), to = last(tN + .5, part(m('then'), m('state'), .44)), tS = last(m('state', .1), to + .9), tK = last(m('ok', -.05), tS + .5), tk = tK + .5, tg = tk + .6, dM = MV[1] - MV[0];
+    const u = pw([0, 0], [to + .2, .001], [to + .5, .0166], [to + .7, .1], [tS, READY], [tg, MV[0] - .01], [tg + dM, MV[1]], [D + 3, MV[1] + .3]), ul = pw([0, .0015], [to + .2, .0016], [to + .5, .0166], [to + .7, .1], [tS, READY], [tk, P0], [tk + .2, P0 + .11], [D + 3, P0 + .2]), uq = pw([0, .0015], [to + .2, .0016], [to + .7, .1], [tS, READY], [tg + .3, MV[0] - .01], [tg + .3 + dM + .2, MV[1] + .2], [D + 3, MV[1] + .3]);
+    runTerm(tp, rows, [[0, 0, 0, 2], [ty, 0, 2, rows[0].length, 34], [te, 1], [ta, 3], [tb, 5], [tc, 7]], D); const bx = termBox(tp, 6, rows[6], 'port 9090'); tw(bx, { o: 1 }, tc + .3, .2);
+    const tags = [['先開翻譯和烏龜', tF, ROBOT.bridge.dark], [`用瀏覽器打開 ${LABEL.file}`, tN, LINEDK], ['看到「已連線」，才按', tS, CL.bad]].map(([s, t, c], i) => { const g = stepTag(p, i + 1, s, { x: 640, y: 400 + i * 100, color: c, size: 30 }); popIn(g, t); return g; }); fill(tF + .4, tN, .8, t => thump(tags[0], t, 1.03)); fill(tN + .5, tS, .8, t => thump(tags[1], t, 1.03));
+    const sim = turtlesimWin(p, { x: 1300, y: 390, size: 284 }), t1 = turtle1(sim, 'talk', u, D); popWin(sim, tb + .2, [1442, 520]); const br = browser(p, { y: Y, show: ['status', 'buttons', 'pose', 'log'], logRows: 3 }); br.follow('talk', ul, D, '1', uq); popWin(br, to, [294, 520]);
+    const hb = br.statusBox('已連線'); tw(hb, { o: 1 }, tS + .1, .2); fill(tS + .3, tk, .7, t => throb(hb, t, 4)); const M = mouse(p, 300, 640, tK - .15); M.go(tK, br.fwd.mid[0], br.fwd.mid[1], .5); M.click(tk); br.push(br.fwd, tk); S.run = { tp, bx, tags, sim, t1, br, hb, M, tk };
+  }],
+
+  ['early', '先開網頁，後開翻譯', (m, D) => {
+    const F5 = EV('early', 'press')[0][0], p = panel(0), t0 = last(1, part(0, m('ring'), .55)), tR = last(m('ring', -.1), t0 + .9), td = last(tR + .25, part(m('ring'), m('none'), .18)), tN = last(m('none', -.1), td + 1.1), tn = last(tN + .5, part(m('none'), m('late'), .5)), tL = last(m('late', -.1), tn + .7), tk = last(m('f5', -.1), tL + 2.6), t5 = last(tk + .5, part(m('f5'), m('again'), .3)), tr = last(t5 + .3, part(m('f5'), m('again'), .55)), tA = last(m('again', -.1), t5 + .9, part(m('again'), D, .2)), te = tA + .8;
+    const u = pw([0, 0], [tN + .1, .003], [tN + .2, .025], [tN + .5, .04], [t5, F5 - .001], [t5 + .15, F5 + .036], [te, F5 + .037], [te + .15, F5 + .046], [te + .35, F5 + .06], [te + .35 + FLY, F5 + .14], [D + 2, F5 + .2]);
+    const w = world(p, { label: false }), br = browser(p, { logRows: 3 }); br.follow('early', u, D); popWin(br, t0, [294, 230]);
+    /* the right order, and then the two of them change places */
+    { const g = G(p), ts = last(.55, part(0, m('ring'), .33)), ys = [200, 300], A = ys.map((y, i) => { const c = G(g, { x: 170, y }); mk('circle', { r: 32, fill: ROBOT.bridge.dark, stroke: '#fffdf8', 'stroke-width': 4 }, c); T(c, String(i + 1), { y: 13, size: 36, weight: 800, fill: '#fff', anchor: 'middle' }); popIn(c, .1 + i * .1, .25); return c; }), B_ = [['翻譯', ROBOT.bridge.dark], ['網頁', LINEDK]].map(([s, c], i) => { const n = note(g, s, 310, ys[i], c, { size: 38 }); popIn(n, .15 + i * .1, .25); return n; }); fill(.5, ts, .7, (t, i) => thump(B_[i % 2], t, 1.08)); tw(B_[0], { x: 450 }, ts - .25, .25, soft); B_.forEach((n, i) => tw(n, { y: ys[1 - i] }, ts, .3, soft)); tw(B_[0], { x: 310 }, ts + .3, .25, soft); tw(g, { o: 0 }, t0 - .2, .15); S.early_swap = { g, B: B_ }; }
+    const wires = G(p), mid = G(p), a = handOf('L'), K = curve(br.plug, a, 60), first = note(p, '先開了網頁', 286, 500, LINEDK, { size: 32 }); popIn(first, t0 + .3); fill(t0 + .5, tR, .8, t => thump(first, t, 1.05)); tw(first, { o: 0 }, tN - .1, .2);
+    { const gh = G(p, { o: 0 }); path(gh, 'M770 440h160v240h-160z', { stroke: '#7a9db0', 'stroke-width': 5, 'stroke-dasharray': '14 12', fill: 'none' }); COME(gh, .3); fill(.4, t0, .7, t => { tw(gh, { o: .35 }, t, .2); tw(gh, { o: 1 }, t + .25, .2); }); tw(gh, { o: 0 }, tL - .1, .2); }
+    /* a call: dots along the way it would take; nobody is there */
+    const call = (t, d) => { const g = G(wires); path(g, K.d, { stroke: LINEDK, 'stroke-width': 9, 'stroke-dasharray': '4 18', fill: 'none' }); const cv = put(path(g, K.d, { stroke: 'none', fill: 'none' }), { o: 0 }); let was = ''; const e = g.firstChild; clockRun(v => { const q = clamp01((v - t) / d), k = Math.round(q * 15), id = String(k); if (id === was) return; was = id; e.setAttribute('d', k ? pathTo(K, k / 15) : 'M0 0'); }, D, { tail: true }); put(g, { o: 0 }); tw(g, { o: 1 }, t, .05); return g; }, rings = t => { const g = G(mid, { x: a[0], y: a[1], o: 0, s: .4 }); mk('circle', { r: 40, fill: 'none', stroke: LINEDK, 'stroke-width': 6 }, g); tw(g, { o: 1 }, t, .06); tw(g, { s: 1.25 }, t, .45, out); tw(g, { o: 0 }, t + .3, .2); };
+    const d1 = call(td, .5), ringT = note(p, '鈴…', 850, 330, LINEDK, { size: 40 }); popIn(ringT, td + .5); fill(td + .35, tN, .45, rings); rings(td + .5); tw(ringT, { o: 0 }, tN, .15); const nb = note(p, '沒有人接', 850, 560, CL.bad, { size: 34 }); popIn(nb, tN + .1); const st0 = pageAt('early', 1).status, hs = frame(br, br.x + 8, br.at.status[0], br.w - 16, 40, CL.bad); tw(hs, { o: 1 }, tN + .4, .2);
+    const nm = note(p, '不再打了', 286, 500, CL.bad, { size: 32 }); tw(d1, { o: 0 }, tn - .1, .3); popIn(nm, tn); fill(tn + .2, tL, .8, t => thump(nm, t, 1.05)); [nb, nm].forEach(e => tw(e, { o: 0 }, tL - .1, .2));
+    /* the translator comes; the page does not notice */
+    const rb = translator(p, { x: 1130, pose: 'rest', o: 0 }); tw(rb, { o: 1 }, tL, .15); const arr = rb.walk(tL, BOT.x, 280), sign = pill(p, 'rosbridge', null, { x: 850, y: DECK + 26, bg: ROBOT.bridge.dark, size: 26 }); popIn(sign, arr - .1); rb.to(arr + .1, 'waveL', .3).eyes(arr, -.8, -.2).to(arr + 1, 'rest', .3); rb.live(D); const sim = turtlesimWin(p, {}), c = sim.at(X0, X0); turtle(sim.top, { x: c[0], y: c[1], s: .9 }); popWin(sim, tL + .3, [1443, 455]);
+    const n2 = note(p, '過了 16 秒，還是「連不上」', 286, 500, CL.bad, { size: 28 }), t16 = last(arr + .5, part(m('late'), m('f5'), .55)); popIn(n2, t16); fill(t16 + .3, tk, .8, (t, i) => { throb(hs, t, 5); if (i % 2) rb.hop(t, 7); }); tw(n2, { o: 0 }, t5, .2); tw(hs, { o: 0 }, t5, .1);
+    /* F5: only now it calls again */
+    const k = keyCap(p, 'F5', 200, 600, { s: 1.2 }); popIn2(k, tk, 1.2, .3); tw(k, { s: 1.05 }, t5, .07); tw(k, { s: 1.2 }, t5 + .12, .12); const nr = note(p, '重新整理', 370, 600, ROOMS.ink, { size: 32 }); popIn(nr, tr); fill(tr + .2, tA, .7, t => thump(nr, t, 1.05)); const d2 = call(tA, .5); rings(tA + .45); rb.to(te - .15, 'phone', .2).face(te, 'happy').hop(te, 12); tw(d2, { o: 0 }, te, .1);
+    const ln = phoneLine(wires, br.plug, a); put(ln, { o: 0 }); tw(ln, { o: 1 }, te, .12); const ps = flow(mid, q => ln.at(1 - q), D, every(te + .35, D + 1), FLY, jsonChip), ok = br.statusBox('已連線'); ok.setAttribute('stroke', CL.good); tw(ok, { o: 1 }, te + .3, .2); const nz = note(p, '再打一次，接通了', 850, 390, LINEDK, { size: 32 }); popIn(nz, last(te + .3, part(m('again'), D, .6))); S.early = { br, d1, nb, nm, rb, n2, k, nr, d2, ln, ps, ok, nz, hs, t5, te };
+  }],
+
+  ['q2', '小測驗：按了前進', (m, D) => {
+    const p = panel(0), B = { x: 560, y: 566, s: .56 }, U = EV('again', 'press')[1][0]; world(p, { r0: 480, r1: 640, deck: 560, label: false }); S.q2 = {};
+    /* only the button, and (once it is spoken of) the last line of the message box; no phone line at all, and a face that says nothing */
+    const b1 = pageParts(p, { x: 12, y: 24, w: 440, log: pageAt('again', U + .5).log.at(-1) }), rb = translator(p, { ...B, pose: 'rest' }), nm = pill(p, 'rosbridge', null, { x: 560, y: 586, bg: ROBOT.bridge.dark, size: 24 }); put(nm, { o: 1 }); rb.live(D);
+    const tC = last(m('cut', -.1), .9), tO = last(tC + 1, part(m('cut'), m('stay'), .5)), tY = last(m('stay', -.1), tO + .7), tP = last(m('press', -.1), tY + .8), tc = last(tP + .5, part(m('press'), m('said'), .65)), tS = last(m('said', -.1), tc + .3), tb = last(tS + .1, part(m('said'), m('what'), .2)), tQ = last(m('what', -.1), tb + .6); thump(nm, .4, 1.08);
+    [rb, nm].forEach(e => { tw(e, { o: 0 }, tC + .25, .3); tw(e, { o: 1 }, tO, .3); }); const sim = turtlesimWin(p, { x: 652, y: 72, size: 190 }), c = sim.at(xAt('again', U), X0), tu = turtle(sim.top, { x: c[0], y: c[1], s: .9 }), xs = [44, 268, 44], ys = [676, 676, 740], tg = [['翻譯關掉', tC], ['又重新打開', tO], ['網頁一直開著，沒有重新整理', tY]].map(([s, t], i) => { const g = stepTag(p, i + 1, s, { x: xs[i], y: ys[i], color: ROBOT.bridge.dark, size: 27 }); popIn(g, t); return g; }); fill(tY + .4, tP, .8, (t, i) => thump(tg[2], t, 1.03));
+    const M = mouse(p, 330, 330, tP - .2); M.go(tP, b1.fwd.mid[0], b1.fwd.mid[1], .4); M.click(tc); b1.push(b1.fwd, tc); COME(b1.box, tb); p.append(M); tw(M, { o: 0 }, tc + .6, .2); const bl = frame(b1.box, 26, 24 + b1.h + 24 + 46, 412, 72, '#e6a700', 4); tw(bl, { o: 1 }, last(tb + .5, part(m('said'), m('what'), .62)), .2); fill(last(tb + .7, part(m('said'), m('what'), .66)), tQ, .7, t => throb(bl, t, 4)); tw(bl, { o: 0 }, tQ + .1, .2);
+    const Q = G(p), q = bigQ(Q, 747, 167, 110); popIn(q, tQ); fill(tQ + .3, D, .8, t => thump(q, t, 1.1)); const A = S.q2.ans = G(p, { o: 0 }); Object.assign(S.q2, { q: Q, mark: q, b1, sim, tu, rb, tg });
+    /* only when it is answered: what the page itself says above, and the turtle where it was */
+    S.q2.show = () => { if (A.childNodes.length) return; fx(Q, { o: 0 }, 0, .2); const s = pageAt('again', U + .5).status, L = wrapTo(LABEL.status + s, 396); mk('rect', { x: 12, y: 380, width: 440, height: 34 + L.length * 32, rx: 12, fill: '#fff', stroke: CL.bad, 'stroke-width': 5 }, A); L.forEach((l, i) => T(A, l, { x: 32, y: 414 + i * 32, size: 22, weight: 600, fill: '#1d1f22' })); const n = note(A, '沒有動', 747, 306, CL.bad, { size: 30 }); put(n, { o: 0, s: .6 }); fx(A, { o: 1 }, .25, .3); fx(n, { o: 1, s: 1 }, .7, .3, back); [0, 1].forEach(i => { fx(tu, { s: 1.05 }, .9 + i * .6, .15, out); fx(tu, { s: .9 }, 1.1 + i * .6, .25); }); };
+  }, { ask: done => quiz(Q_CARD, [Q2], done, bi('小測驗', 'Quick check')) }],
+
+  ['said', '「送出」不等於收到', (m, D) => {
+    /* the line is broken from the first moment on; the page writes 送出 all the same */
+    const p = panel(0), U = EV('again', 'press')[1][0], tP = last(.95, part(0, m('self'), .6)), tS = last(m('self', -.1), tP + .4), tn = last(tS + .5, part(m('self'), m('drop'), .5)), tD = last(m('drop', -.1), tn + .6), tf = last(tD + .7, part(m('drop'), m('look'), .4)), tq = tf + 1.35, tL = last(m('look', -.1), tq + .4), tw_ = last(tL + .2, part(m('look'), m('echo'), .25)), tE = last(m('echo', -.1), tw_ + .9), t2 = last(tE + .7, part(m('echo'), D, .48)), t3 = last(t2 + .5, part(m('echo'), D, .7)), u = pw([0, U - .2], [tP, U], [tP + .15, U + .05], [D + 1, U + .5]);
+    world(p); const br = browser(p, { logRows: 5 }); br.follow('again', u, D); const ln = phoneLine(p, br.plug, handOf('L'), { cut: true }), tb = tube(p, handOf('R'), [1290, 585], '/turtle1/cmd_vel', { dy: 46, end: 'open' }), rb = translator(p, { pose: 'both' }); rb.face(0, 'flat').live(D);
+    const M = mouse(p, 200, 330, .1), f = br.fwd.mid; M.go(.25, f[0], f[1], tP - .4); M.click(tP); br.push(br.fwd, tP); tw(M, { o: 0 }, tP + .6, .2);
+    const wr = l => wrapTo(l, br.w - 28 - 16), all = pageAt('again', U + .5).log, rows = all.flatMap(wr), iS = rows.map((r, i) => r.includes('送出') ? i : -1).filter(i => i >= 0), f2_ = br.logRow(iS.at(-1)), f1_ = br.logRow(iS[0], ROOMS.violetDk); tw(f2_, { o: 1 }, tS, .2); fill(tS + .2, tD, .7, t => throb(f2_, t, 4)); const n1 = note(p, '網頁自己寫的', 286, 566, CL.bad, { size: 30 }); popIn(n1, tn);
+    const hb = frame(br, br.x + 8, br.at.status[0], br.w - 16, 40, CL.bad); tw(hb, { o: 1 }, tD, .2); fill(tD + .1, tf, .5, t => { throb(hb, t, 5); }); shake(ln, tD + .2, 8); const s = jslip(p, 'forward', SMALL, { x: 0, y: 0, size: 22, flat: true, mid: true }), at = q => { const v = clamp01((q - .2) / .8); return [q < .2 ? 740 + 150 * q : 770 - 470 * v ** 2.2, q < .2 ? 400 - 60 * q : 388 + 282 * v ** .8]; }; ride(s, at, tf, 1.2, { stay: true }); const n2 = note(p, '沒有過河', 300, 730, CL.bad, { size: 30 }); popIn(n2, tq); fill(tq + .2, tL, .8, t => thump(n2, t, 1.05)); tw(rb, { y: BOT.y }, 0, .01); rb.eyes(tf, -.9, .2);
+    /* over there, on ROS's side */
+    const tp = term22(p, C.echo, { x: 1040, y: 24, w: 544 }); const Q = G(p), q0 = bigQ(Q, 1312, 190, 120), nq = note(Q, 'ROS 有沒有收到？', 1312, 310, CL.bad, { size: 32 }); popIn(q0, tw_); popIn(nq, tw_ + .3); fill(tw_ + .5, tE, .8, t => thump(q0, t, 1.1)); tw(Q, { o: 0 }, tE, .15); put(tp, { o: 0 }); tw(tp, { o: 1 }, tE + .1, .2); tp.show(C.echo.length); rb.eyes(tL, .9, -.6); const bx = termBox(tp, 0, C.echo[0], 'ros2 topic echo'); tw(bx, { o: 1 }, last(tE + .4, part(m('echo'), D, .24)), .2); [1, 2, 3, 4, 5, 6, 7, 8, 9].forEach(i => { const t = tE + .55 + (i - 1) * .07; tw(tp.bar(i), { o: 1 }, t, .06); tw(tp.bar(i), { o: 0 }, t + .3, .25); });
+    const nS = all.filter(l => l.includes('送出')).length, nE = C.echo.filter(l => l === '---').length, na = note(p, `網頁寫了 ${nS} 次「送出」`, 806, 330, CL.bad, { size: 28 }), nb = note(p, `ROS 只收到 ${nE} 次`, 1312, 462, ROOMS.violetDk, { size: 30 }); tw(f1_, { o: 1 }, t2, .15); popIn(na, t2); popIn(nb, t3); fill(t3 + .2, D, .8, (t, i) => thump(i % 2 ? na : nb, t, 1.05)); S.said = { q0, nq, br, ln, M, f2: f2_, n1, hb, s, n2, tp, bx, na, nb, tP };
+  }],
+
+  ['typo', '名字少一條底線', (m, D) => {
+    const p = panel(0), P0 = PRESS.typo, V = EV('typo_srv', 'press')[0][0], bad = JSON.parse(SLIPS.typo.raw).topic, good = JSON.parse(SLIPS.forward.raw).topic;
+    const tP = last(.95, part(0, m('miss'), .55)), t0 = last(tP + .3, m('miss', -.6)), t1 = last(t0 + .5, m('miss', .1)), tc = last(t1 + .5, part(m('miss'), m('quiet'), .4)), tu = last(tc + .4, part(m('miss'), m('quiet'), .68)), tQ = last(m('quiet', .1), tu + .6), tq1 = last(tQ + .4, part(m('quiet'), m('pipe'), .3)), tq2 = last(tq1 + .6, part(m('quiet'), m('pipe'), .52)), tR = last(m('pipe', -.5), tq2 + .6), tA = tR + FLY, tO = last(tA + .3, part(m('pipe'), m('zero'), .5)), ty = tO + .6, tE = ty + .85, tZ = last(m('zero', -.1), tE), tn = last(tZ + .3, part(m('zero'), m('svc'), .32)), tz = last(tn + .3, part(m('zero'), m('svc'), .5)), tz2 = last(tz + .4, part(m('zero'), m('svc'), .68));
+    const ts = last(m('svc', -.1), tz2 + .6), v1 = ts + .6, v2 = v1 + .3, vn = last(v2 + .5, part(m('svc'), D, .33)), v3 = last(vn + .3, part(m('svc'), D, .42)), v4 = v3 + FLY, v5 = v4 + .7, v6 = last(v5, part(m('svc'), D, .62)), v7 = v6 + .5, v8 = v7 + FLY;
+    /* one page the whole time; from ts on it is the other run's (the service's name misspelt), which looks the same but for its message box */
+    const ua = pw([0, P0 - .1], [tP, P0], [t0 + .1, P0 + .07], [t0 + .3, P0 + .1], [D + 1, P0 + .11]), ub = pw([ts, V - .1], [v1, V], [v2, V + .06], [v8, V + .067], [v8 + .2, V + .08], [D + 2, V + .1]), W = whole(p, D, { n: null, pipe: false }); clockRun(t => W.page.set(t < ts ? pageAt('typo', ua(t)) : pageAt('typo_srv', ub(t))), D, { tail: true });
+    const c0 = W.sim.at(X0, X0), t1_ = turtle(W.sim.top, { x: c0[0], y: c0[1], s: .97 }); t1_.setAttribute('data-k', 'turtle1'); const ps = poses(W, D), one = [], O = e => { one.push(e); return e; }; one.push(W.sim);
+    const M = mouse(W.top, 200, 330, .1), f = W.page.fwd.mid; M.go(.25, f[0], f[1], tP - .4); M.click(tP); W.page.push(W.page.fwd, tP); tw(M, { o: 0 }, tP + .6, .2);
+    const s = O(jslip(O(G(W.top)), 'typo', { op: 1, topic: 1 }, { x: 590, y: 24 })), b = s.box(1, bad); write(s, t0); tw(b, { o: 1 }, t1, .2);
+    /* the right name over the wrong one, letter under letter */
+    const gc = O(G(W.top)), cmp = COME(board(gc, 590, 140, 400, 116), tc), sz = 28, cw = screensWidth('0', sz), k = good.indexOf('_'), col = put(mk('rect', { x: 660 + k * cw - 3, y: 150, width: cw + 6, height: 96, rx: 6, fill: '#ffd75e' }, cmp), { o: 0 }); T(cmp, good, { x: 660, y: 184, size: sz, weight: 700, fill: CL.good, font: MONO }); const lt = [...bad].map((ch, i) => { const e = put(T(cmp, ch, { x: 660 + (i + (i >= k)) * cw, y: 232, size: sz, weight: 700, fill: CL.bad, font: MONO }), { o: 0 }); tw(e, { o: 1 }, tc + .3 + i * .03, .08); return e; }); put(tickMark(cmp, 624, 174, 17), { o: 1 }); popIn(cross(cmp, 624, 222, 17), tc + .8); tw(col, { o: 1 }, tu, .15); fill(tu + .2, tQ, .6, t => { tw(col, { o: .55 }, t, .15); tw(col, { o: 1 }, t + .2, .25); });   /* behind the letters: a frame round one letter covers the underscore on a phone */
+    const gq = O(G(W.top)), q1 = note(gq, '網頁：沒有錯誤', 286, 500, CL.good, { size: 28 }), q2 = note(gq, '翻譯：沒有錯誤', 850, 764, CL.good, { size: 28 }), lg = note(gq, '這行是另外寫的，名字是對的', 286, 556, CL.bad, { size: 26 }), lr = W.page.logRow(1); popIn(q1, tQ); tw(lr, { o: 1 }, tq1, .2); popIn(lg, tq1 + .1); popIn(q2, tq2); W.bot.hop(tq2, 8); fill(tq2 + .2, tR, .7, (t, i) => thump(i % 2 ? q1 : q2, t, 1.05)); tw(lr, { o: 0 }, ts, .2);
+    /* the tube the turtle listens to is there all the time, with nobody sending; the new one opens because of the slip, and nobody is at its far end */
+    const g0 = O(G(W.tubes)), g1 = O(G(W.tubes)), T0 = tube(g0, [1060, 400], [1291, 400], good, { dy: -40, px: 1160 }), T1 = tube(g1, handOf('R'), [1205, 585], bad, { end: 'open', dy: 48, px: 1092 }), c = carry(W, 'typo', tR, { until: tO }); reads(W, tA); turns(W, tO); fill(tA + .1, tO, .6, t => { throb(b, t, 3); thumpAt(c, t, 1, 1.05); }); T1.lay(tO, .5); const y = along_({ top: O(G(W.top)) }, ECHO2, ty, { y: 512, x0: 1000, x1: 1130, d: .5, hold: .2, end: .25 }), gn = O(G(W.top)), nn = note(gn, '沒有人聽', 1240, 720, CL.bad, { size: 30 }), ar = arrowGrow(gn, [1262, 690], [1222, 602], CL.bad, tZ, { w: 6 }); popIn(nn, tn); W.bot.eyes(tZ, .9, .2);
+    const gt = O(G(W.top)), tp = term22(gt, C.typoInfo, { x: 1086, y: 24, w: 498 }); tp.show(4); put(tp, { o: 0 }); tw(tp, { o: 1 }, tz, .2); const zb = termBox(tp, 3, C.typoInfo[3], C.typoInfo[3], { stroke: '#ff7b6b' }); tw(zb, { o: 1 }, tz2, .2); fill(tn + .4, ts, .8, (t, i) => i % 2 && t > tz2 ? throb(zb, t, 3) : thump(nn, t, 1.06));
+    [...new Set(one)].forEach(e => tw(e, { o: 0 }, ts, .25));
+    /* a service's name misspelt: this time there is an answer */
+    const sv = JSON.parse(SLIPS.typoCall.raw).service, g2 = G(W.low, { o: 0 }), top = G(W.top); tw(g2, { o: 1 }, ts + .3, .25); serviceWin(g2, { x: 1430, y: 640, w: 200, h: 120, name: JSON.parse(SLIPS.call.raw).service }); const em = serviceWin(g2, { x: 1170, y: 640, w: 170, h: 120, name: sv, empty: true, o: 0 }), M2 = mouse(W.top, 440, 330, ts + .1), fa = W.page.add.mid; M2.go(ts + .2, fa[0], fa[1], .4); M2.click(v1); W.page.push(W.page.add, v1); tw(M2, { o: 0 }, v1 + .6, .2);
+    const sc = jslip(top, 'typoCall', { op: 1, service: 1 }, { x: 590, y: 24 }), sb = sc.box(1, JSON.stringify(sv)); write(sc, v2, { from: [520, 180] }); tw(sb, { o: 1 }, vn, .2); const cc = carry(W, 'typoCall', v3, { until: v4 + .25 }); reads(W, v4); W.bot.eyes(v4 + .2, .9, .2).face(v4 + .3, 'o'); tw(em, { o: 1 }, v4 + .2, .15); lightRun(W.top, along([985, 585], [1165, 585]), v4 + .2, .45, { back: true }); const ex = cross(W.top, 1170, 590, 30); popIn(ex, v5 - .1);
+    const sr = jslip(top, 'typoReply', { op: 1, values: 1 }, { x: 590, y: 160 }), rb = sr.box(1, 'does not exist'); W.bot.eyes(v6, -.9, .1).hop(v6, 8); write(sr, v6, { from: [800, 480] }); const cr = carry(W, 'typoReply', v7, { back: true, until: v8 + .02 }), nt = note(W.top, '這一種會告訴你', 850, 330, CL.good, { size: 30 }), el = W.page.logRow(1, CL.bad, wrapTo(pageAt('typo_srv', V + .3).log[1], W.page.w - 44).length); tw(rb, { o: 1 }, v7 + .1, .2); tw(el, { o: 1 }, v8 + .3, .2); popIn(nt, v8 + .4); S.typo = { W, s, b, cmp, col, q1, lr, q2, T0, T1, c, y, nn, zb, sc, cc, em, ex, sr, cr, el, nt, t1: t1_, ts, one: g1, ps };
+  }],
+
+  ['frozen', '烏龜不在了', (m, D) => {
+    const p = panel(0), tK = last(.8, part(0, m('still'), .57)), tX = tK + .35, tS = last(m('still', -.1), tX + FLY + .3), ts = last(tS + .3, part(m('still'), m('old'), .55)), tO = last(m('old', -.1), ts + .5), to = last(tO + .5, part(m('old'), m('mean'), .55)), tM = last(m('mean', -.1), to + .6), tm = last(tM + .5, part(m('mean'), m('beyond'), .35)), tn = last(tm + .5, part(m('mean'), m('beyond'), .62)), tB = last(m('beyond', -.1), tn + .6), tb = last(tB + .7, part(m('beyond'), D, .4)), tc = last(tb + .4, part(m('beyond'), D, .6)), u = pw([0, 5], [D, 8.2]), W = whole(p, D, { n: 'sim', u, sim: false });
+    /* turtlesim is closed with its window's X (Ctrl-C in the launch's terminal would stop the translator too); no position leaves after that */
+    const gw = G(W.low), sim = turtlesimWin(gw, {}), c = sim.at(X1, X0), c0 = sim.at(X0, X0); path(sim.pen, `M${c0.join(' ')}L${c.join(' ')}`, { stroke: CL.pen, 'stroke-width': 4 }); const tu = turtle(sim.top, { x: c[0], y: c[1], s: .97 }), X = [1564, 292], xb = G(gw, { x: X[0], y: X[1] }), ps = poses(W, D, 0, tX); thumpAt(tu, .3, .97, 1.12); mk('rect', { x: -15, y: -15, width: 30, height: 30, rx: 7, fill: CL.bad }, xb); path(xb, 'M-7 -7L7 7M7 -7L-7 7', { stroke: '#fff', 'stroke-width': 4, fill: 'none' }); const M = mouse(W.top, 1440, 640, .15); M.go(tK - .6, X[0], X[1], .55); M.click(tK); shut(gw, tX, [1443, 455]); tw(M, { o: 0 }, tX + .6, .2);
+    const gh = COME(G(W.low), tX + .3); mk('rect', { x: 1290, y: 270, width: 306, height: 338, rx: 10, fill: 'none', stroke: CL.greyDk, 'stroke-width': 5, 'stroke-dasharray': '14 12' }, gh); T(gh, 'turtlesim', { x: 1443, y: 440, size: 32, weight: 700, fill: CL.greyDk, anchor: 'middle' }); T(gh, '關掉了', { x: 1443, y: 484, size: 32, weight: 700, fill: CL.greyDk, anchor: 'middle' });
+    const s = pageAt('sim', 8.2), h1 = W.page.statusBox(s.status), h2 = W.page.poseBox(s.pose), n1 = note(W.top, '最後一筆', 460, 500, CL.bad, { size: 28 }); tw(h1, { o: 1 }, ts, .2); fill(tS - .1, tO, .7, t => t > ts ? throb(h1, t, 4) : thumpAt(W.page, t, 1, 1.01)); tw(h2, { o: 1 }, tO + .1, .2); popIn(n1, to); fill(tO + .3, tM, .7, t => throb(h2, t, 4));
+    /* what 已連線 speaks of: this stretch, and no more */
+    const lit = put(path(W.wires, W.line.K.d, { stroke: '#ffe07a', 'stroke-width': 34, fill: 'none', 'stroke-opacity': .8 }), { o: 0 }); W.wires.insertBefore(lit, W.wires.firstChild); throb(h1, tM, 4); fill(tM + .2, tm, .7, t => throb(h1, t, 4)); tw(lit, { o: 1 }, tm, .25); const n2 = note(W.top, '「已連線」只說這一段', 800, 330, LINEDK, { size: 32 }); popIn(n2, tn); fill(tm, tB, .75, (t, i) => lightRun(W.mid, i % 2 ? q => W.line.at(1 - q) : W.line.at, t, .6, { color: '#ffb300' }));
+    const q = bigQ(W.top, 1140, 680, 84); popIn(q, tB + .1); W.bot.eyes(tB, .9, .1).face(tB, 'flat').to(tB, { ...ROBOT_POSE.both, head: 10 }, .3); lightRun(W.mid, W.pipe.at, tB + .1, .6); fill(tB + .4, D - .35, .9, (t, i) => { thump(q, t, 1.1); lightRun(W.mid, W.pipe.at, t, .6); }); const L = C.simNodes, tp = term22(W.top, L, { x: 1040, y: 24, w: 544 }); put(tp, { o: 0 }); tw(tp, { o: 1 }, tb - .3, .2); tp.show(1); clockRun(t => tp.show(t < tb ? 1 : Math.min(3, 2 + Math.floor((t - tb) / .15))), D, { tail: true }); const n3 = note(W.top, '這裡沒有 /turtlesim 了', 1312, 212, CL.bad, { size: 26 }); popIn(n3, tc); S.frozen = { W, gw, gh, M, X, tK, ps, h1, h2, n1, lit, n2, q, tp, n3, tX };
+  }],
+
+  ['away', '從另一台電腦打開', (m, D) => {
+    const p = panel(0), t0 = last(.5, part(0, m('self'), .16)), to = last(t0 + .6, part(0, m('self'), .52)), tu = last(m('self', -.1), to + .8), tS = last(tu + .4, part(m('self'), m('loop'), .2)), ts = last(tS + .6, part(m('self'), m('loop'), .63)), tL = last(m('loop', -.1), ts + .8), tl = tL + 1, tn = last(tl + .1, part(m('loop'), m('ip'), .5)), tI = last(m('ip', -.1), tn + .6), ti = last(tI + .4, part(m('ip'), m('care'), .26)), tg_ = last(ti + .4, part(m('ip'), m('care'), .58)), tr = last(tg_ + .5, part(m('ip'), m('care'), .72)), te = tr + .8, tV = te + .2, tC = last(m('care', -.1), tV + .4, part(m('care'), D, .13)), tk = last(tC + .3, part(m('care'), D, .24)), tw2 = last(tk + .6, part(m('care'), D, .44)), P0 = PRESS.away_ip;
+    /* the page: at this computer it calls itself; then, with the other one's address, over the river */
+    const tc = last(tw2 + .3, part(m('care'), D, .58)), tg = tc + .2 + FLY + .25 + .45, uL = pw([0, 0], [tl, .002], [tl + .15, .018], [D, 1]), uP = pw([0, 0], [te, .003], [te + .15, .0195], [te + .35, .035], [te + .35 + FLY, .103], [tc, P0], [tc + .2, P0 + .07], [tg + FLY, P0 + .1], [tg + FLY + 1.1, P0 + 1.3], [D + 4, P0 + 1.7]);
+    const w = world(p), low = G(p), sim = turtlesimWin(p, { y: 300 }), br = browser(p, { y: 66, logRows: 2 }); clockRun(t => br.set(t < tr ? pageAt('away_local', uL(t)) : pageAt('away_ip', uP(t))), D, { tail: true }); path(p, 'M-4 474H576L604 506H-32Z', { fill: '#8a939e', stroke: '#5d6a78', 'stroke-width': 4 });
+    { const ev = EV('away_ip', 'pose').map(e => [e[0], +(e[3].match(/x = ([\d.]+)/) || [0, X0])[1]]), xs = u => { let v = X0, i = ev.findLastIndex(q => q[0] <= u); if (i < 0) return v; const [a, b] = [ev[i], ev[i + 1]]; return b ? a[1] + (b[1] - a[1]) * clamp01((u - a[0]) / (b[0] - a[0])) : a[1]; }, moved = path(sim.pen, 'M0 0', { stroke: CL.pen, 'stroke-width': 4 }), t1 = S.away_t1 = turtle(sim.top, { x: 0, y: 0, s: .97 }), uT = t => t < tg ? 0 : P0 + .2 + (t - tg); let was = null; clockRun(t => { const x = t < tg ? X0 : last(X0, xs(uT(t))); if (x === was) return; was = x; const a = sim.at(X0, X0), b = sim.at(x, X0); put(t1, { x: r1(b[0]), y: r1(b[1]) }); setD(moved, `M${a.map(r1).join(' ')}L${b.map(r1).join(' ')}`); }, D, { tail: true }); }
+    const h1 = pill(p, '另一台電腦', null, { x: 286, y: 34, bg: '#5d6a78', size: 30 }), h2 = pill(p, '開著翻譯的那一台', null, { x: 1300, y: 212, bg: ROBOT.bridge.dark, size: 30 }); popIn(h1, t0); popIn(h2, t0 + .7); popWin(br, to, [294, 260]); const wires = G(p), pipe = tube(wires, handOf('R'), [1291, 585], null), mid = G(p), rb = translator(p, { pose: 'tubeOnly' }); rb.live(D); const W = { bot: rb, mid, top: G(p) };
+    /* the address in the page */
+    const url = (s, a, color) => { const g = G(p, { x: 286, y: 560 }); put(pill(g, s, null, { x: 0, y: 0, bg: SCREENS.slate, size: 30, font: MONO }), { o: 1 }); ctx2d.font = `700 30px ${MONO}`; const x0 = -ctx2d.measureText(s).width / 2 + ctx2d.measureText(s.slice(0, s.indexOf(a))).width; g.bx = tokenBox(g, x0, 11, ctx2d.measureText(a).width, 30, color); return g; }, ipUrl = EV('away_ip', 'open')[0][3].replace(/\/$/, ''), IP = C.ip[0];
+    const g1 = url(LABEL.url, 'localhost', '#ff9d8a'), g2 = url(ipUrl, IP, '#8ee0a9'), n1 = note(p, 'localhost＝自己這一台', 286, 632, CL.bad, { size: 30 }); popIn(g1, tu); tw(g1.bx, { o: 1 }, tS, .2); fill(tS + .2, ts, .6, t => throb(g1.bx, t, 3)); popIn(n1, ts); thump(h1, ts + .2, 1.08); fill(ts + .4, tL, .8, (t, i) => thump(i % 2 ? h1 : n1, t, 1.05));
+    /* the call goes out and comes back to the same computer */
+    const way = q => { const v = 1 - q; return [560 * v ** 3 + 3 * 730 * v * v * q + 3 * 740 * v * q * q + 572 * q ** 3, 250 * v ** 3 + 3 * 205 * v * v * q + 3 * 440 * v * q * q + 410 * q ** 3]; }, loop = path(wires, 'M0 0', { stroke: CL.bad, 'stroke-width': 9, 'stroke-dasharray': '14 12', fill: 'none' }), head = put(path(wires, 'M592 392L570 410L594 426', { stroke: CL.bad, 'stroke-width': 9, fill: 'none' }), { o: 0 }); prog(q => setD(loop, q ? 'M' + [...Array(21)].map((_, i) => way(q * i / 20).map(r1).join(' ')).join('L') : 'M0 0'), tL, tl - tL, soft); tw(head, { o: 1 }, tl, .1); lightRun(mid, way, tL, tl - tL, { color: CL.bad }); fill(tl + .1, tI, 1.1, t => lightRun(mid, way, t, .8, { color: CL.bad })); const n2 = note(p, '打給自己，沒有人接', 850, 330, CL.bad, { size: 30 }); popIn(n2, tn); [loop, head, n2, n1].forEach(e => tw(e, { o: 0 }, tI, .15)); const sk = path(g1, 'M-190 14L150 -14', { stroke: CL.bad, 'stroke-width': 8 }, { d: 0 }); tw(sk, { d: 1 }, tI + .15, .3); tw(g1, { o: 0 }, tg_ - .15, .15);
+    /* the other computer's address: now it crosses */
+    put(g2, { o: 0 }); popIn(g2, tg_); fill(ti - .7, tg_, .7, t => thump(h2, t, 1.1)); tw(g2.bx, { o: 1 }, tg_ + .3, .2); const n3 = note(p, '那一台的 IP（每台電腦不一樣）', 286, 632, LINEDK, { size: 28 }); popIn(n3, tg_ + .25); const ln = W.line = phoneLine(wires, br.plug, handOf('L')); rb.to(tr + .5, 'both', .3).eyes(tr, -.9, .1).eyes(te + 1, 0, 0).face(te, 'happy').hop(te, 12); ln.lay(tr, .8); const ps = poses(W, D, te + .35);
+    /* the course's own machine: what chapter 7 said about its network */
+    const nv = note(p, '課程的 VM 要先改成橋接，同學的電腦才連得到（第 7 章）', 1090, 36, ROOMS.yellowDk, { size: 30 }); popIn(nv, tV);
+    /* no lock: whoever reaches it may drive */
+    const lk = G(p, { x: 850, y: 210 }), sh = G(lk); path(sh, 'M-34 -8V-44Q-34 -84 4 -84Q38 -84 42 -52', { stroke: '#8a6414', 'stroke-width': 13, fill: 'none' }); mk('rect', { x: -56, y: -10, width: 112, height: 84, rx: 12, fill: '#dba932', stroke: '#8a6414', 'stroke-width': 5 }, lk); mk('circle', { cy: 26, r: 11, fill: '#8a6414' }, lk); path(lk, 'M0 30V50', { stroke: '#8a6414', 'stroke-width': 9 }); const n4 = note(p, '沒有密碼', 850, 316, CL.bad, { size: 34 }), n5 = note(p, '連得到的人，都可以開', 850, 91, CL.bad, { size: 32 }); popIn(lk, tC); popIn(n4, tk); popIn(n5, tw2); fill(tk + .2, tw2, .7, t => thump(lk, t, 1.06));
+    const M = mouse(p, 300, 400, tc - .5); M.go(tc - .4, br.fwd.mid[0], br.fwd.mid[1], .35); M.click(tc); br.push(br.fwd, tc); const cy = carry(W, 'forward', tc + .2, { until: tc + .2 + FLY + .2, way: (a, q) => { const [x, y] = CARRY(a, q); return [x, y + 20 * (1 - q)]; } }); turns(W, tc + .2 + FLY + .2); const ys = along_(W, ECHO2, tc + .2 + FLY + .2, { d: .35, hold: .15 }); S.away = { br, g1, n1, loop, n2, g2, ln, ps, nv, lk, n4, n5, cy, ys, tr, te, sim, t1: S.away_t1 };
+  }],
+
+  ['wrap', '整理', (m, D) => {
+    const p = panel(0); plain(p); const cells = [[16, 16], [808, 16], [16, 400], [808, 400]], W = 776, H = 372, tk = []; ['one', 'two', 'three', 'four'].forEach((k, i) => tk.push(last(m(k, -.15), i ? tk[i - 1] + 1.8 : .9))); const nx = i => i < 3 ? m(['two', 'three', 'four'][i]) : D, hd = pill(p, 'rosbridge', '橋上的翻譯', { x: 800, y: 390, bg: ROBOT.bridge.dark, size: 56 }); popIn(hd, .1); fill(.3, tk[0], .7, t => thump(hd, t, 1.04)); gone(hd, tk[0] - .15, .2);
+    const gs = cells.map(([x, y], i) => { const g = G(p, { o: 0, y: 30 }); mk('rect', { x, y, width: W, height: H, rx: 18, fill: '#fffdf8', stroke: '#e0d8c6', 'stroke-width': 3 }, g); tw(g, { o: 1 }, tk[i], .15); tw(g, { y: 0 }, tk[i], .35, soft); popIn(stepTag(g, i + 1, ['網頁和 ROS，靠 rosbridge 翻譯', 'ROS 只看得到翻譯', '線斷了，按 F5', '「送出」不等於收到'][i], { x: x + 42, y: y + 44, color: [ROBOT.bridge.dark, ROOMS.violetDk, LINEDK, CL.bad][i], size: 30 }), tk[i] + .1); return g; }), R_ = S.wrap = { gs };
+    /* 1: a slip in, a yellow one out, over and over */
+    { const g = gs[0], B = { x: 446, y: 366, s: .62 }, rb = translator(g, { ...B, pose: 'both' }), s = jslip(g, 'forward', SMALL, { x: 184, y: 273, size: 22, flat: true, mid: true }), t = last(tk[0] + .4, part(m('one'), m('two'), .22)), tb = tube(g, handOf('R', B), [756, 273], '/turtle1/cmd_vel', { end: 'open', dy: 50, px: 642 }), mid = G(g); popIn(s, t, .3); rb.eyes(t + .3, -.8, .1).eyes(t + 1, .8, .1).hop(t + .9, 10); rb.live(D); flow(mid, tb.at, D, every(last(t + 1, part(m('one'), m('two'), .5)), D + 1, .5), 1, rosChip); R_.s = s; }
+    /* 2 */
+    { const g = gs[1], L = C.nodes, tp = term22(g, L, { x: 836, y: 108, w: 500 }), t = tk[1] + .4, rb = translator(g, { x: 1456, y: 366, s: .66, pose: 'rest' }); tp.show(1); clockRun(v => tp.show(v < t ? 1 : Math.min(4, 2 + Math.floor((v - t) / .15))), D, { tail: true }); const tb = last(t + .7, part(m('two'), m('three'), .3)), b = termBox(tp, 2, L[2], L[2]); tw(b, { o: 1 }, tb, .2); rb.to(tb, 'waveL', .3).hop(tb, 12).face(tb, 'happy').live(D); R_.b = b; }
+    /* 3: broken, F5, connected again */
+    { const g = gs[2], F = EV('again', 'press')[2][0], tF = last(tk[2] + 1.5, part(m('three'), m('four'), .8)); mk('rect', { x: 52, y: 490, width: 700, height: 72, rx: 10, fill: '#fff', stroke: '#8a939e', 'stroke-width': 4 }, g); const e = T(g, '', { x: 76, y: 536, size: 28, weight: 600, fill: '#1d1f22' }), u = pw([0, 14], [tF, F - .001], [tF + .25, F + .03], [tF + .7, F + .0305], [tF + .75, F + .2], [D + 9, F + .3]); clockRun(t => setT(e, LABEL.status + pageAt('again', u(t)).status), D, { tail: true }); const k = keyCap(g, 'F5', 180, 670, { s: 1.3 }), n = note2(g, '網頁不會自己重連', 280, 670, LINEDK, { size: 32 }); popIn(n, last(tk[2] + .5, part(m('three'), m('four'), .3))); popIn2(k, tF - .5, 1.3, .3); tw(k, { s: 1.15 }, tF, .07); tw(k, { s: 1.3 }, tF + .12, .12); R_.st = e; R_.k = k; }
+    /* 4: written here, nothing there */
+    { const g = gs[3], s = pageAt('again', 14).log.at(-1), tp = term22(g, [C.echo[0]], { x: 836, y: 650, w: 720, h: 1 }, { title: 'ROS 那一邊', rows: 1 }), t = last(tk[3] + .5, part(m('four'), D, .2)), t2 = last(t + .5, part(m('four'), D, .5)); mk('rect', { x: 836, y: 496, width: 720, height: 56, rx: 8, fill: '#fff', stroke: '#6d747c', 'stroke-width': 3 }, g); const e = T(g, s, { x: 856, y: 533, size: 26, weight: 500, fill: '#1d1f22', o: 0 }); tw(e, { o: 1 }, t, .15); const n = note(g, '要到 ROS 那一邊看', 1196, 602, CL.bad, { size: 30 }); popIn(n, t2); runTerm(tp, [C.echo[0]], [[0, 0, 0, 2], typing(t2 + .2, 0, C.echo[0], 34)[0]], D); fill(t2 + .5, D, .8, v => thump(n, v, 1.05)); R_.e = e; R_.n = n; }
+  }],
+
+  ['final1', '本章練習', () => { panel(0); }, { ask: done => quiz(SCREEN, PRACTICE, done, bi('本章練習', 'Chapter practice')) }],
+  ['finish', '完成', () => { panel(0); }, { ask: finishCard }],
+].map(([id, title, run, extra]) => ({ id, title, run, ...extra }));
+
+/* ---------- questions: every answer and every explanation from the captures (tools/ros2/ch16/answers.py) ---------- */
+/* Card texts are bi(Chinese, English). */
+const nowrap = str => { const e = h('span', '', [str]); e.style.whiteSpace = 'nowrap'; return e; };
+const Q1 = { id: 'c-node-list', prompt: [bi(['網頁已經連上了。這時候打 ros2 node list，', nowrap('看得到這個網頁嗎？')], ['The page is connected. You type ros2 node list. Do you see the page in the list?'])],
+  build: choice([[bi(`看得到，名字是 ${LABEL.file}`, `Yes, it is called ${LABEL.file}`)], [bi('看不到，名單上的是翻譯', 'No, the one in the list is the translator')], [bi('看得到，名字是 /roslibjs', 'Yes, it is called /roslibjs')]], 1,
+    bi('網頁不是 node。和 ROS 說話的是翻譯，所以名單上有 /rosbridge_websocket，沒有網頁。', 'The page is not a node. The translator talks to ROS, so the list has /rosbridge_websocket and no page.'),
+    [bi('網頁是瀏覽器裡的檔案，沒有加入 ROS，名單上不會有檔名。', 'The page is a file in the browser. It has not joined ROS, so its file name is not in the list.'), null, bi('roslibjs 是網頁用的工具，只會寫紙條，不是 node。', 'roslibjs is a tool inside the page. It writes the slips; it is not a node.')],
+    () => S.q1.show()) };
+const Q2 = { id: 'c-sent', prompt: [bi(['翻譯關掉又重新打開，網頁沒有重新整理。', nowrap('按「前進」，訊息框寫著「送出」。'), nowrap('烏龜會動嗎？')], ['The translator was closed and opened again. The page was not reloaded. You press ', nowrap('前進'), ' (forward), and the message box says ', nowrap('送出'), ' (sent). Does the turtle move?'])],
+  build: choice([[bi('會動，訊息框寫了「送出」', 'Yes, the message box says it was sent')], [bi('會動，翻譯已經重新打開了', 'Yes, the translator is open again')], [bi('不會動，線還是斷的', 'No, the line is still cut')]], 2,
+    bi('網頁不會自己再打電話。要按 F5 重新整理，才會接上。', 'The page does not call again by itself. Press F5 to reload it, and it connects.'),
+    [bi('「送出」是網頁自己寫的，不代表紙條到了。', 'The page writes 送出 (sent) by itself. It does not mean that the slip arrived.'), bi('翻譯開了，但是網頁沒有再打電話，線沒有接回來。', 'The translator is open, but the page has not called again, so the line is not back.'), null],
+    () => S.q2.show()) };
+
+/* ---------- chapter practice (full screen) ---------- */
+const PRACTICE = [
+  { id: 'p-slips', prompt: [bi('網頁會寫哪一種紙條？', 'Which kind of slip does the page write?')],
+    build: grid([
+      { parts: [bi('一直顯示烏龜的位置', 'Keep showing where the turtle is')], ans: ['sub'], why: bi('subscribe：請翻譯一直把新的位置送回來。', 'subscribe: it asks the translator to keep sending new positions.') },
+      { parts: [bi('新增一隻烏龜', 'Add a turtle')], ans: ['call'], why: bi('call_service：到窗口問一次，等一個回覆。', 'call_service: one question at the window, one answer back.') },
+      { parts: [bi('按「前進」', 'Press 前進 (forward)')], ans: ['pub'], why: bi('publish：把速度送到 topic。', 'publish: it sends a speed to a topic.') },
+    ], [['pub', 'publish', ROOMS.violetDk], ['sub', 'subscribe', LINEDK], ['call', 'call_service', CL.trim]], { multi: false, text: true }) },
+  { id: 'p-silent', prompt: [bi(['網頁寫著「已連線」。按了前進，烏龜不動，也沒有錯誤。', nowrap('先查什麼？')], ['The page says ', nowrap('已連線'), ' (connected). You press ', nowrap('前進'), ' (forward), the turtle does not move, and there is no error. ', nowrap('What do you check first?')])],
+    build: choice([[bi('topic 的名字，有沒有人在聽', "The topic's name, and whether anyone listens")], [bi('重新安裝 rosbridge', 'Install rosbridge again')], [bi('多按幾次前進', 'Press 前進 (forward) a few more times')]], 0,
+      bi('把網頁程式裡「前進」用的 name，拿去查 ros2 topic info。Subscription count 是 0，就是沒有人在聽：名字可能打錯了，或烏龜沒開。', 'Run ros2 topic info on the name that 前進 (forward) uses in the page\'s code. If the Subscription count is 0, nobody listens: the name may be misspelt, or the turtle is not running.'),
+      [null, bi('已連線，表示 rosbridge 是好的，不用重裝。', 'It is connected, so rosbridge works. There is no need to install it again.'), bi('送到沒有人聽的 topic，按幾次都一樣。', 'If nobody listens to that topic, pressing again changes nothing.')]) },
+  { id: 'p-localhost', prompt: [bi(['同學把你的網頁檔拿到自己的電腦打開，一直「連不上」。你的 rosbridge 開著。', nowrap('為什麼？')], ['A classmate opens your page file on their own computer. It keeps saying ', nowrap('連不上'), ' (cannot connect). Your rosbridge is running. Why?'])],
+    build: choice([[bi('一次只能有一個網頁連線', 'Only one page can connect at a time')], [bi('網址寫 localhost，連到同學自己的電腦', "The address says localhost, which is the classmate's own computer")], [bi('同學的電腦沒有裝 ROS 2', "The classmate's computer has no ROS 2")]], 1,
+      bi('localhost 是「自己這一台」。要改成你的電腦的 IP。', "localhost means “this computer”. Change it to your computer's IP."),
+      [bi('兩個網頁可以同時連線，都能開同一隻烏龜。', 'Two pages can be connected at once, and both can drive the same turtle.'), null, bi('網頁只需要瀏覽器。ROS 2 裝在開翻譯的那一台就好。', 'The page needs only a browser. ROS 2 is needed on the computer where the translator runs.')]) },
+];
+boot();
+</script>
+</body>
+</html>

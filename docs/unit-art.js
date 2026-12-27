@@ -52,5 +52,10 @@
       P('M288 104C318 112 318 138 352 138S404 72 458 72S506 104 548 104', 'a') +
       `<circle class="t hop" r="5" fill="currentColor" stroke="none" style="--k:${k++};offset-path:path('M288 104C318 112 318 138 352 138S404 72 458 72S506 104 548 104')"/>` +
       P('M560 122V72M560 72L586 82L560 92') + P('M548 122h24')),
+    // W15 rosbridge: a web page and a node on two banks; a slip crosses the bridge between them, past the translator.
+    reset(P('M236 62h92v72h-92Z') + P('M236 78h92', 'a') + C(245, 70, 2) + C(254, 70, 2) + P('M250 96h40v20h-40Z') + P('M492 62h92v72h-92Z') + Tx(538, 104, 'ROS', 22, '', 'middle') +
+      P('M352 52q8 12 0 24t0 24M468 52q-8 12 0 24t0 24', 'a faint') + P('M340 134H480M340 146H480M356 134v12M384 134v12M410 134v12M436 134v12M464 134v12') +
+      P('M396 74h28v22h-28Z') + C(404, 85, 2) + C(416, 85, 2) + P('M400 100h20v24h-20Z') + P('M404 124v10M416 124v10') + P('M328 104Q364 122 400 110M420 110H492', 'a') +
+      `<rect class="t hop" x="-9" y="-6" width="18" height="12" fill="currentColor" stroke="none" style="--k:${k++};offset-path:path('M332 106Q364 122 396 111')"/>`),
   ];
 })();
