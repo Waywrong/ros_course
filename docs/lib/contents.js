@@ -118,7 +118,7 @@ const Contents = (() => {
       const saved = JSON.parse(localStorage.getItem(key) || '{}');
       if (saved && typeof saved === 'object' && !Array.isArray(saved)) P = saved;
     } catch {}
-    return { last: P.last, done: new Set(Array.isArray(P.done) ? P.done.filter(n => Number.isInteger(n) && n > 0) : []) };
+    return { last: P.last, done: new Set(Array.isArray(P.done) ? P.done.filter(n => (Number.isInteger(n) && n > 0) || /^\d+[a-z]$/.test(n)) : []) };
   }
 
   // The chapter cards, unit by unit, with progress, the header count, the cover's meta line and its resume button.
@@ -127,30 +127,32 @@ const Contents = (() => {
   // With href, the sample lives in another book folder (its own progress): its card links there and leaves this book's
   // numbering and progress alone. A chapter's own third entry { href, chapter } does the same for that chapter alone;
   // without href, its chapter is only the number shown on the card.
+  // With id ('13b'), it is a chapter put in after the one before it: folder ch13b, shown as 13b, counted with the book's
+  // chapters and its progress kept (the lesson sets CHAPTER.number to '13b'), and the chapters after it keep their numbers.
   // start.label is the number shown for start.chapter (folders keep the book's numbers; lessons set CHAPTER.label).
   function contents(units, start, hues, P) {
     let n = start.chapter - 1, total = 0, i = 0, away = 0;   // i staggers the entrance, in reading order
-    const samples = new Set(), shown = k => k - start.chapter + (start.label ?? start.chapter);
+    const samples = new Set(), own = new Set(), shown = k => k - start.chapter + (start.label ?? start.chapter);
     $('units').innerHTML = units.map(([name, chs, o = {}], u) => {
       if (o.chapter && !o.href) n = o.chapter - 1;
       return `<section class="unit" style="--c:${hues[u % hues.length]};--i:${i++}">${Units.header(u, o.sample ? translate('samples') : translate('unit', { n: o.unit ?? u + start.unit }), name)}<div class="grid">` +
         chs.map(([t, min, c = {}], k) => {
           const href = c.href ?? o.href;
           if (href) { away++; return `<a class="ch" href="${href}" style="--i:${i++}"><b>${c.chapter ?? (o.chapter ?? 1) + k}</b><span>${esc(t)}</span><small>${translate('minutes', { n: min })}</small></a>`; }
-          n++; if (o.sample) samples.add(n); else total++;
-          const cls = 'ch' + (P.done.has(n) ? ' done' : '') + (P.last === n ? ' last' : '');
-          return `<a class="${cls}" id="${id(n)}" href="${id(n)}/" style="--i:${i++}"><b>${c.chapter ?? shown(n)}</b><span>${esc(t)}</span><small>${translate('minutes', { n: min })}</small></a>`;
+          const m = c.id ?? ++n; if (o.sample) samples.add(m); else { total++; own.add(m); }
+          const cls = 'ch' + (P.done.has(m) ? ' done' : '') + (P.last === m ? ' last' : '');
+          return `<a class="${cls}" id="${id(m)}" href="${id(m)}/" style="--i:${i++}"><b>${c.chapter ?? c.id ?? shown(n)}</b><span>${esc(t)}</span><small>${translate('minutes', { n: min })}</small></a>`;
         }).join('') + '</div></section>';
     }).join('');
     // A unit's sketch draws itself the first time the unit scrolls into view.
     Units.watch();
-    const finished = [...P.done].filter(k => k >= start.chapter && k <= n && !samples.has(k)).length;
+    const finished = [...P.done].filter(k => own.has(k)).length;
     $('prog').innerHTML = finished ? translate('finished', { done: `<b>${finished}</b>`, n: total }) : translate('chapterCount', { n: total });
     $('meta').textContent = translate('meta', {
       chapters: translate('metaChapters', { n: total }),
       samples: samples.size + away ? translate('metaSamples', { n: samples.size + away }) : '',
       units: translate('metaUnits', { n: units.filter(x => !x[2]?.sample).length }) });
-    const last = Number.isInteger(P.last) && $(id(P.last));
+    const last = (own.has(P.last) || samples.has(P.last)) && $(id(P.last));
     if (last) {
       const r = $('resume');
       r.hidden = false;
@@ -240,7 +242,7 @@ const Contents = (() => {
     });
   }
 
-  // units: [[unit title, [[chapter title, minutes], ...], { unit, chapter, sample, href }?], ...]. Chapters are numbered in
+  // units: [[unit title, [[chapter title, minutes], ...], { unit, chapter, sample, href, id }?], ...]. Chapters are numbered in
   // order from start (a book whose scope starts mid-way keeps the original numbers in its folders, and may show them
   // from start.label). hues: one colour per unit, cycling.
   function book({ units, start = { unit: 1, chapter: 1 }, hues = HUES, progressKey, ink } = {}) {

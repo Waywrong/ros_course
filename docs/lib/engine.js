@@ -2363,7 +2363,7 @@ function progress(f) {
   try {
     const saved = JSON.parse(localStorage.getItem(BOOK_PROGRESS_KEY) || '{}');
     const p = saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {};
-    p.done = Array.isArray(p.done) ? p.done.filter(n => Number.isInteger(n) && n > 0) : [];
+    p.done = Array.isArray(p.done) ? p.done.filter(n => (Number.isInteger(n) && n > 0) || /^\d+[a-z]$/.test(n)) : [];   // 13, or '13b' for a chapter put in between
     f(p); localStorage.setItem(BOOK_PROGRESS_KEY, JSON.stringify(p));
   } catch {}
 }
