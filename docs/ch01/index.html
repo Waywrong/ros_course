@@ -1,0 +1,596 @@
+<!doctype html>
+<html lang="zh-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ROS 是什麼：不用從零做機器人</title>
+<link rel="stylesheet" href="../lib/engine.css">
+<link rel="expect" href="#bar" blocking="render"><!-- hold the first frame until the player exists, so the page transition can run -->
+</head>
+<body>
+<script src="../lib/engine.js"></script>
+<script src="../lib/rooms.js"></script>
+<script src="../lib/robots.js"></script>
+<script src="../lib/screens.js"></script>
+<script src="captured.js"></script>
+<script src="audio/zh-TW/timings.js"></script>
+<script src="captions.en.js"></script>
+<script src="said.js"></script>
+<script>
+'use strict';
+/* ch01, tier 2: what ROS is, for students who have not seen a node, a topic or a terminal yet. One picture runs through it: parts with one and the same plug.
+   Four parts (laser, place, route, motor; PART) fill the four empty places of the first beat, are cut out of one big program, get the same plug, are swapped, taken
+   from a wall of parts, and at the end drive the car. The tube with a name plate and the yellow slip are those of chapter 4.
+   The two robots of the book (orange and teal) are the two students who build a robot; they wear no name tag yet.
+   The hall, the routes, the laser points, the map and the tools' pictures are data (captured.js, img/, from tools/ros2/ch01/data.py). */
+const CHAPTER = { number: 1, title: 'ROS 是什麼：不用從零做機器人', minutes: 6, language: 'zh-TW', languages: ['en'], lead: false, next: '../ch04/' };   /* every opening is timed by hand */
+
+const MONO = ROOMS.mono, deg = a => Math.round(a * 180 / Math.PI), CARZ = 2;
+const CL = { wall: '#f3ebdd', bad: '#e0503f', good: '#3f8a4d', grey: '#b3ada3', greyDk: '#8d877d', floor: '#e4e3de', black: '#33363b', green: '#2f8a3a', pillar: '#c3c5c6', pillarDk: '#84898c', frame: '#3c3c40', ros: '#22314e' };
+const BLUE = '#2f5fb3', HIT = '#e0342a';
+const Q_CARD = { x: 870, y: 24, w: 700, cls: 'side', maxH: 840 };
+/* the two students, and the one who was there before them (plain cardboard, a colour no other chapter's robot has) */
+const ONE = 'talker', TWO = 'listener';
+ROBOT.senior = { body: '#d9c29b', dark: '#97794a', light: '#f0e4cb', name: '' };
+
+/* ---------- small helpers (as in ch04-ch13c) ---------- */
+const clamp01 = q => Math.max(0, Math.min(1, q));
+const popIn = (e, t, d = .45) => { put(e, { o: 0, s: .6 }); tw(e, { o: 1, s: 1 }, t, d, back); return e; };
+const fadeIn = (e, t, d = .4) => { put(e, { o: 0 }); tw(e, { o: 1 }, t, d); return e; };
+function pill(p, main, sub, { x, y, bg, ink = '#fff', size = 28, point = 0, side = 'down', px = 0, line, font = UI } = {}) {
+  const g = G(p, { x, y, o: 0 });
+  ctx2d.font = `700 ${size}px ${font}`; const w1 = ctx2d.measureText(main).width;
+  ctx2d.font = `500 ${size * .82}px ${font}`; const w2 = sub ? ctx2d.measureText(' ' + sub).width : 0;
+  const w = w1 + w2 + size * 1.1, h = size * 1.55, k = side === 'up' ? -1 : 1, attrs = { fill: bg, stroke: line || 'none', 'stroke-width': 3 };
+  const sx = side === 'right' ? -1 : 1;
+  if (point) path(g, side === 'left' || side === 'right' ? `M${sx * (-w / 2 + 4)} ${px - 12}L${sx * (-w / 2 - point)} ${px}L${sx * (-w / 2 + 4)} ${px + 12}Z`
+    : `M${px - 13} ${k * (h / 2 - 2)}L${px} ${k * (h / 2 + point)}L${px + 13} ${k * (h / 2 - 2)}Z`, attrs);
+  mk('rect', { x: -w / 2, y: -h / 2, width: w, height: h, rx: h / 2, ...attrs }, g);
+  if (point && line) path(g, side === 'left' || side === 'right' ? `M${sx * (-w / 2 + 5.5)} ${px - 10}V${px + 10}` : `M${px - 11} ${k * (h / 2 - 1.5)}H${px + 11}`, { stroke: bg, 'stroke-width': 4 });
+  const t = put(mk('text', { 'font-size': size, 'font-weight': 700, 'font-family': font, fill: ink }, g), { x: -w / 2 + size * .55, y: size * .36 });
+  t.textContent = main; t.style.whiteSpace = 'pre';
+  if (sub) { const ts = mk('tspan', { 'font-size': size * .82, 'font-weight': 500 }, t); ts.textContent = ' ' + sub; }
+  return Object.assign(g, { w, h });
+}
+const note = (p, words, x, y, color = ROOMS.ink, o = {}) => pill(p, words, null, { x, y, bg: '#fffdf8', ink: ROOMS.ink, line: color, size: 26, ...o });
+function stepTag(p, k, words, { x, y, color = ROOMS.ink, size = 32, side = 'right', o = 0 }) {
+  const g = G(p, { x, y, o }), r = size * .95;
+  const pl = pill(g, words, null, { x: 0, y: 0, bg: '#fffdf8', ink: ROOMS.ink, line: color, size });
+  put(pl, { o: 1, x: (side === 'left' ? -1 : 1) * (pl.w / 2 + r * .7) });
+  mk('circle', { r, fill: color, stroke: '#fffdf8', 'stroke-width': 4 }, g);
+  T(g, String(k), { y: size * .36, size: size * 1.05, weight: 800, fill: '#fff', anchor: 'middle' });
+  return Object.assign(g, { pill: pl });
+}
+const gone = (e, t, d = .3) => tw(e, { o: 0 }, t, d);
+const plain = p => mk('rect', { x: -400, y: -100, width: 2400, height: 1100, fill: CL.wall }, p);
+const arrowTo = (p, [ax, ay], [bx, by], color, { w = 6, dash, o = 0 } = {}) => {
+  const a = Math.atan2(by - ay, bx - ax), h = 8 + w * 1.6, g = G(p, { o });
+  path(g, `M${ax} ${ay}L${bx} ${by}`, { stroke: color, 'stroke-width': w, ...(dash ? { 'stroke-dasharray': dash } : {}) });
+  path(g, `M${bx - h * Math.cos(a - .5)} ${by - h * Math.sin(a - .5)}L${bx} ${by}L${bx - h * Math.cos(a + .5)} ${by - h * Math.sin(a + .5)}`, { stroke: color, 'stroke-width': w }); return g;
+};
+const cross = (p, x, y, r = 16, o = 0) => { const g = G(p, { x, y, o }); mk('circle', { r, fill: CL.bad, stroke: '#fffdf8', 'stroke-width': 4 }, g); path(g, `M${-r * .4} ${-r * .4}L${r * .4} ${r * .4}M${r * .4} ${-r * .4}L${-r * .4} ${r * .4}`, { stroke: '#fff', 'stroke-width': 4.5 }); return g; };
+const tickMark = (p, x, y, r = 16, o = 0) => { const g = G(p, { x, y, o }); mk('circle', { r, fill: CL.good, stroke: '#fffdf8', 'stroke-width': 4 }, g); path(g, `M${-r * .45} 0L${-r * .1} ${r * .38}L${r * .48} ${-r * .34}`, { stroke: '#fff', 'stroke-width': 4.5 }); return g; };
+const last = (...ts) => Math.max(...ts);                                                             /* the latest of these times: a mark, and the end of what must come first */
+function rateBadge(p, spans) { spans.forEach(([t0, t1, rate]) => { if (Math.abs(rate - 1) < .08) return; const slow = rate < 1, k = slow ? 1 / rate : rate, b = pill(p, slow ? '放慢' : '快轉', `${+k.toFixed(1)} 倍`, { x: 0, y: 852, bg: '#3d3833', ink: '#fff', size: 24 }); put(b, { x: 1584 - b.w / 2 }); tw(b, { o: .92 }, t0, .3); if (t1 != null) tw(b, { o: 0 }, t1, .3); }); }
+const popIn2 = (e, t, s, d = .45) => { put(e, { o: 0, s: s * .6 }); tw(e, { o: 1, s }, t, d, back); return e; };
+const lerp = (a, b, q) => [a[0] + (b[0] - a[0]) * q, a[1] + (b[1] - a[1]) * q], r1 = v => Math.round(v * 10) / 10;
+const setD = (e, d) => { if (e.getAttribute('d') !== d) e.setAttribute('d', d); };
+function arrowGrow(p, a, b, color, t, { w = 6, d = .35 } = {}) {
+  const g = arrowTo(p, a, b, color, { w }), n = Math.atan2(b[1] - a[1], b[0] - a[0]), [s, e] = g.querySelectorAll('path'); tw(g, { o: 1 }, t, .02);
+  prog(q => { const c = lerp(a, b, Math.max(.06, q)); setD(s, `M${a[0]} ${a[1]}L${r1(c[0])} ${r1(c[1])}`); setD(e, headD(c, n, 8 + w * 1.6)); }, t, d, soft); g.end = t + d; return g;
+}
+const headD = ([x, y], n, h) => `M${r1(x - h * Math.cos(n - .5))} ${r1(y - h * Math.sin(n - .5))}L${r1(x)} ${r1(y)}L${r1(x - h * Math.cos(n + .5))} ${r1(y - h * Math.sin(n + .5))}`;
+const thump = (e, t, k = 1.12) => { tw(e, { s: k }, t, .12, out); tw(e, { s: 1 }, t + .12, .25); return t + .37; };
+const part = (a, b, q) => a + (b - a) * q;
+const lidAt = (t, k = 0) => { const q = (t + .7 + k * 1.3) % 3.1; return q < .16 ? Math.max(.12, Math.abs(q / .08 - 1)) : 1; };
+const on = e => put(e, { o: 1 });
+const bigQ = (p, x, y, size = 120, color = CL.bad) => { const g = G(p, { x, y, o: 0 }); mk('circle', { r: size * .62, fill: '#fffdf8', stroke: color, 'stroke-width': 6 }, g); T(g, '?', { y: size * .36, size, weight: 800, fill: color, anchor: 'middle' }); return g; };/* squared paper under a map: a line every quarter metre (five cells) */
+const rowAt = (L, u) => { let i = 0, j = L.length - 1; while (i < j - 1) { const h = (i + j) >> 1; if (L[h][0] <= u) i = h; else j = h; } const a = L[i], b = L[j], q = clamp01((u - a[0]) / (b[0] - a[0])); return a.map((v, k) => v + (b[k] - v) * q); };
+const pw = (...pts) => t => { let i = 0; while (i < pts.length - 2 && t >= pts[i + 1][0]) i++; const [a, b] = [pts[i], pts[i + 1]]; return a[1] + (b[1] - a[1]) * clamp01((t - a[0]) / (b[0] - a[0])); };      /* bag seconds by the beat's clock */
+const ratesOf = (...pts) => pts.slice(1).map((q, i) => [pts[i][0], q[0], (q[1] - pts[i][1]) / (q[0] - pts[i][0])]).filter(s => s[2] > 0);
+const badges = (p, U, D) => { const tag = v => Math.abs(v - 1) < .08 ? '' : v < 1 ? -(1 / v).toFixed(1) : +v.toFixed(1), out = []; ratesOf(...U).forEach(([a, b, v]) => { const q = out.at(-1); if (q && q[1] === a && tag(q[2]) === tag(v)) q[1] = b; else out.push([a, b, v]); }); rateBadge(p, out.map(([a, b, v]) => [a, b > D - .3 ? null : b, v])); };      /* two stretches that would say the same share one badge */
+function trail(p, V, L, color, { w = 5, dash, o = 1, from = -1e9 } = {}) {
+  const e = path(p, 'M0 0', { stroke: color, 'stroke-width': w, ...(dash ? { 'stroke-dasharray': dash } : {}) }); put(e, { o }); const Q = L.filter(q => q[0] >= from), pts = Q.map(q => V.at(q[1] / 1000, q[2] / 1000).map(r1).join(' ')); let was = null;
+  e.to = u => { const id = Math.round(u * 10) / 10; if (id === was) return e; was = id; const i = lastAt(Q, id), c = rowAt(Q, id); setD(e, i < 1 ? 'M0 0' : 'M' + pts.slice(0, i + 1).join('L') + `L${V.at(c[1] / 1000, c[2] / 1000).map(r1).join(' ')}`); return e; }; return e;
+}
+const words = (p, s, x, y, o = {}) => T(p, s, { x, y, size: 30, weight: 700, fill: ROOMS.ink, anchor: 'middle', ...o });
+const board = (p, x, y, w, h, line = '#e0d8c6', o = 1) => { const g = G(p, { o }); mk('rect', { x, y, width: w, height: h, rx: 18, fill: '#fffdf8', stroke: line, 'stroke-width': 4 }, g); return g; };
+function car(p, { x, y, u, r = 0, o = 1 }) {          /* u: px to the metre of the car itself */
+  const g = G(p, { x, y, r: -deg(r), o }), [L, B] = URDF.body.map(v => v * u), [wx, wy] = URDF.wheel.map(v => v * u), sw = Math.max(2.5, u * .006);
+  [-1, 1].forEach(s => { mk('rect', { x: wx - URDF.wr * u, y: s * wy - URDF.ww * u / 2, width: 2 * URDF.wr * u, height: URDF.ww * u, rx: u * .008, fill: '#2b2f36' }, g); });
+  mk('rect', { x: -L / 2, y: -B / 2, width: L, height: B, rx: u * .035, fill: '#3f73c9', stroke: '#27498a', 'stroke-width': sw }, g);
+  mk('rect', { x: -L * .42, y: -B * .36, width: L * .42, height: B * .72, rx: u * .02, fill: '#6f9be0' }, g);
+  [-1, 1].forEach(s => mk('rect', { x: L / 2 - u * .016, y: s * B * .33 - u * .014, width: u * .012, height: u * .028, rx: u * .005, fill: '#ffe79a' }, g));
+  const h = G(g, { x: URDF.lidar[0] * u, y: 0 }), R = URDF.lr * u; g.head = h;
+  mk('circle', { r: R, fill: '#ee9433', stroke: '#a65a10', 'stroke-width': sw }, h);
+  const eyes = [-1, 1].flatMap(s => [mk('ellipse', { cx: R * .38, cy: s * R * .4, rx: R * .27, ry: R * .27, fill: '#fff' }, h), mk('ellipse', { cx: R * .47, cy: s * R * .4, rx: R * .13, ry: R * .13, fill: '#2a2a2a' }, h)]);
+  /* eyes shut (it only counts its steps) and open (the lidar looks): lids over the eyes */
+  const lids = g.lids = G(h, { o: 0 }); [-1, 1].forEach(s => { mk('ellipse', { cx: R * .38, cy: s * R * .4, rx: R * .33, ry: R * .33, fill: '#ee9433' }, lids); path(lids, `M${R * .3} ${s * R * .4 - R * .25}Q${R * .62} ${s * R * .4} ${R * .3} ${s * R * .4 + R * .25}`, { stroke: '#7a4208', 'stroke-width': Math.max(2.5, R * .1) }); });
+  g.shut = (t, on = true) => { tw(lids, { o: on ? 1 : 0 }, t, .2); return g; };
+  g.turn = (a, t, d) => { tw(g, { r: -deg(a) }, t, d, soft); return t + d; };
+  /* it blinks (its lids close along the way it looks); look(t): the lidar's own turn, degrees */
+  g.live = (D, look = null, k = 0) => { let was = ''; clockRun(t => { const l = Math.round(lidAt(t, k) * 20) / 20, a = look ? Math.round(look(t) * 2) / 2 : null, id = l + ' ' + a; if (id === was) return; was = id; eyes.forEach((e, i) => e.setAttribute('rx', R * (i % 2 ? .13 : .27) * l)); if (a !== null) put(h, { r: a }); }, D, { tail: true }); return g; };
+  return g;
+}
+const lastAt = (L, u) => { let i = -1; for (let k = 0; k < L.length && (Array.isArray(L[k]) ? L[k][0] : L[k].t) <= u; k++) i = k; return i; };
+const slideIn = (e, t, dx, dy = 0, d = .45) => { const { x = 0, y = 0 } = st(e), a = x, b = y; put(e, { x: a + dx, y: b + dy, o: 0 }); tw(e, { o: 1 }, t, .12); tw(e, { x: a, y: b }, t, d, soft); return t + d; };
+const seg = (t, t0, d, ease = soft) => ease(clamp01((t - t0) / d)), within = (v, a, b) => Math.max(a, Math.min(b, v)), fallQ = q => q * q;
+const nowrap = str => { const e = h('span', '', [str]); e.style.whiteSpace = 'nowrap'; return e; };
+const later = (e, first, t, from) => {
+  const x = e.querySelector('text'), box = e.querySelector('rect'), size = +x.getAttribute('font-size'), quad = q => 1 - (1 - q) ** 2; let s2 = x.querySelector('tspan');
+  if (first) { const str = x.firstChild.textContent, a = first.replace(/[，：、]$/, ''); if (!str.startsWith(first)) throw new Error(`ch01: ${str} does not begin with ${first}`); x.firstChild.textContent = a; s2 = mk('tspan', {}, x); s2.textContent = str.slice(a.length); }
+  ctx2d.font = `700 ${size}px ${x.getAttribute('font-family')}`; const w1 = ctx2d.measureText(x.firstChild.textContent).width, w0 = Math.max(e.h, w1 + size * 1.1), full = st(x).x, X = st(e).x || 0;
+  put(box, { a_x: -w0 / 2, a_width: w0 }); put(x, { x: -w1 / 2 });
+  tw(box, { a_x: -e.w / 2, a_width: e.w }, t, .25, quad); tw(x, { x: full }, t, .25, quad);
+  const rest = s2.textContent; ctx2d.font = `${s2.getAttribute('font-weight') || 700} ${s2.getAttribute('font-size') || size}px ${x.getAttribute('font-family')}`; s2.textContent = '';
+  e.rest = [...rest].map((ch, i) => { const c = mk('tspan', {}, s2), need = w1 + ctx2d.measureText(rest.slice(0, i + 1)).width + size * .85, q = clamp01((need - w0) / (e.w - w0)); c.textContent = ch; put(c, { 'a_fill-opacity': 0 }); tw(c, { 'a_fill-opacity': 1 }, t + .25 * (1 - Math.sqrt(1 - q)) - .01, .05); return c; });
+  if (from === 'left') { put(e, { x: X - (e.w - w0) / 2 }); tw(e, { x: X }, t, .25, quad); }
+  e.grow = [t, t + .25]; return e;
+};
+const view = (x0, y0, k) => ({ x0, y0, k, at: (x, y) => [r1(x0 + x * k), r1(y0 - y * k)] });
+function carSide(p, { x, y, u, o = 1 }) {
+  const g = G(p, { x, y, o }), q = v => r1(v * u), R = (x0, x1, h0, h1, fill, stroke = '#27498a', rx = .006) => mk('rect', { x: q(x0), y: q(-h1), width: q(x1 - x0), height: q(h1 - h0), rx: q(rx), fill, stroke, 'stroke-width': Math.max(2.5, u * .0022) }, g), W = GEO.wheel;
+  mk('circle', { cx: q(-.081), cy: q(-.011), r: q(.011), fill: '#6b6258' }, g); [[.022, .058], [.066, .098], [.106, .138]].forEach(([a, b], i) => { R(-.098, .034, a, b, i === 1 ? '#6f9be0' : '#3f73c9'); if (i < 2) [-.08, .014].forEach(v => R(v, v + .008, b, b + .008, '#8d877d', '#6b6258', .001)); }); R(-.102, .038, .138, .147, '#27498a');
+  R(-.054, -.01, .147, .16, '#6b6258', '#4c463e'); const eye = [-.066, .002, .16, GEO.height + .008]; R(...eye, '#ee9433', '#a65a10', .009); mk('ellipse', { cx: q(-.012), cy: q(-GEO.laser), rx: q(.0085), ry: q(.0095), fill: '#fff', stroke: '#a65a10', 'stroke-width': 2 }, g); mk('ellipse', { cx: q(-.0085), cy: q(-GEO.laser), rx: q(.0045), ry: q(.0055), fill: '#2a2a2a' }, g);
+  const w = g.wheel = G(g, { x: 0, y: q(-W), r: 0 }); mk('circle', { r: q(W), fill: '#2b2f36', stroke: '#14161a', 'stroke-width': 3 }, w); mk('circle', { r: q(W * .62), fill: '#5a626c' }, w); let d = ''; for (let i = 0; i < 6; i++) { const a = i * Math.PI / 3; d += `M0 0L${q(W * .62 * Math.cos(a))} ${q(W * .62 * Math.sin(a))}`; } path(w, d, { stroke: '#cfd3d9', 'stroke-width': 3 }); mk('circle', { cx: q(W * .8), cy: 0, r: q(.005), fill: '#ffd34d' }, w);
+  g.roll = way => put(w, { r: Math.round(way / W * 1800 / Math.PI) / 10 }); g.eyeAt = [q(.002), q(-GEO.laser)]; return g;
+}
+const calm = (a, b, _every, f) => { for (let t = a + 1.5, k = 0; t < b - .45; t += 2.4, k++) f(t, k); };
+const shake = (e, t, dx = 7, x = st(e).x || 0) => { [dx, -dx, dx * .6, 0].forEach((v, i) => tw(e, { x: x + v }, t + i * .07, .07)); return t + .28; };
+const thumpAt = (e, t, s, k = 1.12) => { tw(e, { s: s * k }, t, .12, out); tw(e, { s }, t + .12, .25); return t + .37; };
+const dropIn = (e, t, h = 300, d = .38) => { const y = st(e).y || 0; put(e, { y: y - h, o: 0 }); tw(e, { o: 1 }, t, .06); tw(e, { y }, t, d, fallQ); tw(e, { y: y - h * .06 }, t + d, .1, out); tw(e, { y }, t + d + .1, .1, fallQ); return t + d + .2; };const nfill = (e, s) => { if (e.textContent !== s) e.textContent = s; };
+const fillEvery = (a, b, every, f) => { for (let t = a, k = 0; t < b - .4; t += every, k++) f(t, k); };
+
+const floorOn = (p, y = 730, wall = CL.wall) => { mk('rect', { x: -400, y: -100, width: 2400, height: 1100, fill: wall }, p); mk('rect', { x: -400, y, width: 2400, height: 400, fill: ROOMS.floorC }, p); mk('rect', { x: -400, y, width: 2400, height: 6, fill: ROOMS.floorLt }, p); };
+
+/* ---------- the four parts: a colour, a picture, a name, and the same plug on both sides ---------- */
+const PART = {
+  laser: { zh: '雷射', does: '讀雷射', body: '#d8574a', dark: '#97352b' },
+  place: { zh: '定位', does: '認位置', body: '#4a7fc8', dark: '#28508b' },
+  route: { zh: '找路', does: '找路', body: '#4f9d5d', dark: '#2a6a3b' },
+  motor: { zh: '馬達', does: '管馬達', body: '#77808c', dark: '#454d58' },
+};
+const OTHER = { body: '#c98a1f', dark: '#855608' };      /* the other laser: another colour, the same plug */
+const KEYS = Object.keys(PART); PART.map = { zh: '畫地圖', does: '畫地圖', body: PART.place.body, dark: PART.place.dark };
+const ICONS = {                                          /* drawn in about 80 x 70 round 0, 0; the pieces that move are kept on the group (act) */
+  laser: (g, c) => { path(g, 'M-26 30V8Q-26 -4 0 -4Q26 -4 26 8V30Z', { fill: c, stroke: 'none' }); g.rays = ['M-33 2L-48 -8', 'M-20 -11L-34 -30', 'M0 -14V-38', 'M20 -11L34 -30', 'M33 2L48 -8'].map(d => path(g, d, { stroke: c, 'stroke-width': 6 })); },
+  place: (g, c) => { path(g, 'M-22 20Q-40 24 -34 30Q0 40 34 30Q40 24 22 20', { stroke: c, 'stroke-width': 5 }); g.pin = G(g); path(g.pin, 'M0 22C-24 -6 -24 -38 0 -38C24 -38 24 -6 0 22Z', { fill: c, stroke: 'none' }); mk('circle', { cx: 0, cy: -16, r: 8, fill: '#fff', class: 'hole' }, g.pin); },
+  route: (g, c) => { g.dots = [[-38, 30], [-33, 14], [-20, 10], [-5, 11], [1, -3], [12, -12]].map(([cx, cy]) => mk('circle', { cx, cy, r: 5, fill: c }, g)); g.dots.forEach(e => put(e, {})); g.fl = G(g, { x: 28, y: -4 }); path(g.fl, 'M0 0V-36', { stroke: c, 'stroke-width': 6 }); path(g.fl, 'M0 -36L24 -27L0 -17Z', { fill: c, stroke: c, 'stroke-width': 3 }); },
+  motor: (g, c) => { const w = g.wh = G(g, { y: -3 }); mk('circle', { r: 31, fill: 'none', stroke: c, 'stroke-width': 11 }, w); mk('circle', { r: 7, fill: c }, w); let d = ''; for (let i = 0; i < 5; i++) { const a = i * Math.PI * .4 - Math.PI / 2; d += `M0 0L${r1(28 * Math.cos(a))} ${r1(28 * Math.sin(a))}`; } path(w, d, { stroke: c, 'stroke-width': 5 }); },
+  map: (g, c) => { path(g, 'M-40 -30L-14 -38L14 -28L40 -36V26L14 34L-14 24L-40 32Z', { fill: 'none', stroke: c, 'stroke-width': 6 }); path(g, 'M-14 -38V24M14 -28V34', { stroke: c, 'stroke-width': 4 }); },
+};
+const icon = (p, k, x, y, s, c, hole) => { const g = G(p, { x, y, s }); g.k = k; ICONS[k](g, c); if (hole) g.querySelectorAll('.hole').forEach(e => e.setAttribute('fill', hole)); return g; };
+/* a part at work, from t0 (to t1): the laser looks round, the needle hops, the way is laid dot by dot, the wheel turns */
+function act(e, t0, D, t1 = Infinity) {
+  const g = e.ic || e, k = g.k, r2 = v => Math.round(v * 20) / 20;
+  clockRun(t => { const on_ = t >= t0 && t < t1, u = t - t0;
+    if (k === 'laser') g.rays.forEach((q, i) => put(q, { o: on_ ? r2(.2 + .8 * Math.max(0, Math.cos(2 * Math.PI * (u * .9 - i / 5)))) : 1 }));
+    else if (k === 'place') put(g.pin, { y: on_ ? -Math.round(13 * Math.abs(Math.sin(Math.PI * u * 1.15))) : 0 });
+    else if (k === 'route') { const n = u % 1.9 / .17; g.dots.forEach((q, i) => put(q, { o: !on_ || i <= n ? 1 : .15 })); put(g.fl, { s: on_ && n > 6 && n < 8 ? 1.2 : 1 }); }
+    else if (k === 'motor') put(g.wh, { r: t < t0 ? 0 : Math.round(Math.min(u, t1 - t0) * 170) });
+  }, D, { tail: true }); return e;
+}
+/* a plug: side -1 looks to the left, 1 to the right. `odd` 0..3: the plugs of old, none like another */
+const PLUG = { w: 46, h: 58 };
+function plug(p, side, x, y, odd = -1) {
+  const g = G(p, { x, y }), q = mk('g', { transform: `scale(${side} 1)` }, g);
+  if (odd < 0) { [-14, 14].forEach(dy => mk('rect', { x: 20, y: dy - 6, width: 26, height: 12, rx: 3, fill: ROOMS.brass, stroke: '#8a6414', 'stroke-width': 2.5 }, q)); path(q, 'M0 -29H14Q24 -29 24 -19V19Q24 29 14 29H0Z', { fill: '#3a3f47', stroke: '#1f2328', 'stroke-width': 3 }); return g; }
+  const st_ = { fill: '#b9ab93', stroke: '#75684f', 'stroke-width': 3.5 };
+  if (odd === 0) mk('circle', { cx: 24, cy: 0, r: 19, ...st_ }, q); else if (odd === 1) path(q, 'M2 -26L46 0L2 26Z', st_); else if (odd === 2) path(q, 'M0 -28H40V-10H22V10H40V28H0Z', st_); else path(q, 'M0 -10H18V-24H30V24H18V10H0Z', st_);
+  return g;
+}
+/* a part, round its middle; 180 square. plugs: 'same', 'odd' (with n) or null */
+function partBox(p, k, { x = 0, y = 0, s = 1, o = 1, plugs = 'same', n = 0, body, dark, label } = {}) {
+  const g = G(p, { x, y, s, o }), C = PART[k]; g.old = G(g); g.std = G(g);
+  if (plugs === 'odd') { plug(g.old, -1, -90, 0, (n + 3) % 4); plug(g.old, 1, 90, 0, n); }
+  if (plugs) { [-1, 1].forEach(sd => plug(g.std, sd, sd * 90, 0)); if (plugs === 'odd') put(g.std, { o: 0 }); }
+  mk('rect', { x: -90, y: -90, width: 180, height: 180, rx: 24, fill: body || C.body, stroke: dark || C.dark, 'stroke-width': 6 }, g); g.body = g.lastChild; path(g, 'M-72 -76H40', { stroke: '#fff', 'stroke-width': 6, 'stroke-opacity': .35 });
+  g.ic = icon(g, k, 0, -18, 1, '#fff', body || C.body); if (label !== '') T(g, label || C.zh, { x: 0, y: 68, size: 40, weight: 800, fill: '#fff', anchor: 'middle' }); return g;
+}
+/* an empty place, the size of a part, and what it is for */
+function slotBox(p, k, words_, { x, y, s = 1, o = 1 } = {}) {
+  const g = G(p, { x, y, s, o }); mk('rect', { x: -90, y: -90, width: 180, height: 180, rx: 24, fill: '#fffdf8', 'fill-opacity': .85, stroke: '#a3988a', 'stroke-width': 6, 'stroke-dasharray': '18 13' }, g);
+  g.ic = icon(g, k, 0, -8, 1.15, '#b5aa9a', '#fffdf8'); if (words_) g.w_ = T(g, words_, { x: 0, y: 136, size: 34, weight: 700, fill: ROOMS.ink, anchor: 'middle' }); return g;
+}
+
+/* ---------- the channel (chapter 4's tube) and what runs in it ---------- */
+function pipe(p, x0, x1, y, name, { h = 66, o = 1, plate = .78 } = {}) {
+  const g = G(p, { x: x0, y, o }), t = roomsTube(g, { x0: 0, x1: x1 - x0, y: 0, h, name }); t.edges.forEach(e => put(e, { d: 1 })); put(t.sign, { s: plate, y: -h / 2 - 90 * plate }); if (!name) put(t.sign, { o: 0 });
+  return Object.assign(g, { tube: t, w: x1 - x0 });
+}
+/* a slip folded small, as it travels */
+function note_(p, x, y, s = 1) { const g = G(p, { x, y, s }); mk('rect', { x: -31, y: -20, width: 62, height: 40, rx: 5, fill: ROOMS.yellow, stroke: ROOMS.yellowDk, 'stroke-width': 3 }, g); path(g, 'M15 -20L31 -4H15Z', { fill: ROOMS.yellowDk, 'fill-opacity': .6, stroke: 'none' }); path(g, 'M-20 -5H6M-20 7H18', { stroke: ROOMS.yellowDk, 'stroke-width': 4 }); return g; }
+/* slips that run through a tube from t0 on, one after another */
+function traffic(g, t0, D, { n = 1, every = 1.7, s = 1 } = {}) { const L = Array.from({ length: n }, () => put(note_(g.tube.inside, 0, 0, s), { o: 0 })); clockRun(t => L.forEach((e, i) => { const q = ((t - t0) / every + i / n) % 1, x = -10 + (g.w + 20) * q; put(e, t < t0 ? { o: 0 } : { x: r1(x), o: r1(Math.min(1, 8 * q, 8 * (1 - q))) }); }), D, { tail: true }); return L; }
+/* the slip opened: the format is the grey words, the data what is written behind them */
+function form(p, rows, { x, y, w = 360, s = 1, o = 1, size = 34 } = {}) {
+  const g = G(p, { x, y, s, o }), H = 26 + rows.length * 52, y0 = -H / 2; mk('rect', { x: -w / 2, y: y0, width: w, height: H, rx: 10, fill: ROOMS.paper, stroke: ROOMS.yellowDk, 'stroke-width': 4 }, g); path(g, `M${w / 2 - 26} ${y0}L${w / 2} ${y0 + 26}H${w / 2 - 26}Z`, { fill: ROOMS.yellow, stroke: ROOMS.yellowDk, 'stroke-width': 3 });
+  g.keys = []; g.vals = rows.map(([a, b], i) => { const yy = y0 + 47 + i * 52; g.keys[i] = T(g, a, { x: -w / 2 + 24, y: yy, size: size * .86, weight: 700, fill: ROOMS.dim }); path(g, `M${-w / 2 + 128} ${yy + 9}H${w / 2 - 24}`, { stroke: '#cdb878', 'stroke-width': 3 }); return T(g, b, { x: w / 2 - 30, y: yy, size, weight: 800, fill: ROOMS.ink, anchor: 'end' }); }); return Object.assign(g, { H, w });
+}
+
+/* ---------- things ---------- */
+/* a wheel somebody has made at home: none of them round */
+const WONKY = [[1, .82, 1.08, .8, 1.02, .9, 1.1, .84], [1.12, .78, .8, 1.1, 1.06, .76, .84, 1.12], [.84, 1.12, .96, .78, 1.14, 1, .76, .98]];
+function badWheel(p, x, y, r, k = 0, o = 1) {
+  const g = G(p, { x, y, o }), R = WONKY[k], n = R.length, P = (i, f = 1) => { const a = i * 2 * Math.PI / n + .2; return [r1(r * f * R[(i + n) % n] * Math.cos(a)), r1(r * f * R[(i + n) % n] * Math.sin(a))]; }, mid = (a, b) => [r1((a[0] + b[0]) / 2), r1((a[1] + b[1]) / 2)];
+  const loop = f => { let d = `M${mid(P(n - 1, f), P(0, f)).join(' ')}`; for (let i = 0; i < n; i++) d += `Q${P(i, f).join(' ')} ${mid(P(i, f), P(i + 1, f)).join(' ')}`; return d + 'Z'; };
+  path(g, loop(1.08), { fill: '#3a3d43', stroke: '#1f2226', 'stroke-width': 4 }); path(g, loop(.72), { fill: '#d8b98a', stroke: '#8a6a3a', 'stroke-width': 4 }); let d = ''; for (let i = 0; i < 4; i++) d += `M${P(2 * i + k % 2, .62).join(' ')}L0 0`; path(g, d, { stroke: '#8a6a3a', 'stroke-width': r * .1 }); mk('circle', { r: r * .15, fill: '#5b4526' }, g); return g;
+}
+function gradCap(rb) { const h = mk('g', { transform: 'translate(0 -54)' }, rb.glow.parentNode.parentNode), g = G(h, { o: 0 }); path(g, 'M-52 -4V18Q0 34 52 18V-4Z', { fill: '#2f3340', stroke: 'none' }); path(g, 'M0 -40L104 -8L0 22L-104 -8Z', { fill: '#3d4354', stroke: '#1f222c', 'stroke-width': 3 }); path(g, 'M0 -8L74 4V40', { stroke: '#e5b33a', 'stroke-width': 6 }); mk('circle', { cx: 74, cy: 44, r: 8, fill: '#e5b33a' }, g); return g; }
+const benchOn = (p, x, y, w, foot = 730) => { const g = G(p); [x - w / 2 + 16, x + w / 2 - 34].forEach(a => mk('rect', { x: a, y: y + 16, width: 18, height: foot - y - 16, fill: ROOMS.woodDk }, g)); mk('rect', { x: x - w / 2, y, width: w, height: 22, rx: 7, fill: ROOMS.wood, stroke: ROOMS.woodDk, 'stroke-width': 4 }, g); return g; };
+/* a cupboard with its doors open; shelves: heights of its boards */
+function cupboard(p, x, y, w, h, shelves = 3) {
+  const g = G(p); mk('rect', { x, y, width: w, height: h, rx: 8, fill: '#a8794a', stroke: '#6e4c29', 'stroke-width': 5 }, g); mk('rect', { x: x + 14, y: y + 14, width: w - 28, height: h - 28, fill: '#6f5236' }, g); for (let i = 1; i < shelves; i++) mk('rect', { x: x + 14, y: y + i * h / shelves - 6, width: w - 28, height: 12, fill: '#a8794a' }, g);
+  /* what stands in it goes into in_; the doors are in front. shut(q): 0 open, 1 closed */
+  g.in_ = G(g); const d = [-1, 1].map(() => path(g, '', { fill: '#c08d58', stroke: '#6e4c29', 'stroke-width': 4 })); g.shut = q => { d.forEach((e, i) => { const s = i ? 1 : -1, a = i ? x + w : x, f = r1(a + (s * 34) * (1 - q) + (x + w / 2 - a) * q), k = r1(24 * (1 - q)); setD(e, `M${a} ${y}L${f} ${r1(y + k)}V${r1(y + h + k * .6)}L${a} ${y + h}Z`); }); return g; }; return g.shut(0);
+}
+function door(p, x, y, w, h) { const g = G(p); mk('rect', { x: x - w / 2 - 16, y: y - h - 16, width: w + 32, height: h + 16, rx: 6, fill: '#8a5f34' }, g); mk('rect', { x: x - w / 2, y: y - h, width: w, height: h, fill: '#cfe8f3' }, g); path(g, `M${x - w / 2} ${y}V${y - 70}Q${x} ${y - 130} ${x + w / 2} ${y - 60}V${y}Z`, { fill: '#a9cf8f', stroke: 'none' }); mk('circle', { cx: x + w * .2, cy: y - h + 66, r: 24, fill: '#ffd966' }, g); path(g, `M${x + w / 2} ${y - h}L${x + w / 2 + 62} ${y - h + 34}V${y + 24}L${x + w / 2} ${y}Z`, { fill: '#b57f47', stroke: '#6e4c29', 'stroke-width': 4 }); mk('circle', { cx: x + w / 2 + 46, cy: y - h * .45, r: 6, fill: '#f1d07a' }, g); return g; }
+const laptop = (p, x, y, w, h) => { const g = G(p); mk('rect', { x: x - w / 2, y: y - h / 2, width: w, height: h, rx: 18, fill: '#3a3f47' }, g); mk('rect', { x: x - w / 2 + 16, y: y - h / 2 + 16, width: w - 32, height: h - 32, rx: 6, fill: '#e9eef4' }, g); path(g, `M${x - w / 2 - 8} ${y + h / 2}H${x + w / 2 + 8}L${x + w / 2 + 48} ${y + h / 2 + 40}H${x - w / 2 - 48}Z`, { fill: '#8d949e', stroke: '#5f666f', 'stroke-width': 4 }); return g; };
+/* a layer of the stack under a robot's program */
+function layer(p, main, sub, { x, y, w = 700, h = 92, bg, ink = '#fff', size = 42 }) { const g = G(p, { x, y }); mk('rect', { x: -w / 2, y: -h / 2, width: w, height: h, rx: 14, fill: bg, stroke: '#fffdf8', 'stroke-width': 5 }, g); T(g, main, { x: sub ? -w / 2 + 34 : 0, y: size * .36, size, weight: 800, fill: ink, anchor: sub ? 'start' : 'middle' }); if (sub) g.sub = T(g, sub, { x: w / 2 - 30, y: 11, size: 30, weight: 600, fill: ink, anchor: 'end' }); return g; }
+
+/* ---------- the hall, the map and the car on them ---------- */
+const REAL_W = .2, CAR_W = 2 * URDF.wheel[1] + URDF.ww, TRUE = REAL_W / CAR_W; let clips = 0;
+const clipTo = (p, [x, y, w, h], rx = 14) => { const id = `ch01cam${++clips}`; mk('rect', { x, y, width: w, height: h, rx }, mk('clipPath', { id }, p)); return mk('g', { 'clip-path': `url(#${id})` }, p); };
+function hall(p, V, box) {
+  const g = G(p), [x, y, w, h] = box, c = clipTo(g, box); mk('rect', { x, y, width: w, height: h, fill: '#eef2ee' }, c);
+  WALL.forEach((q, i) => { const a = V.at(...q), b = V.at(...WALL[(i + 1) % WALL.length]); path(c, `M${a.join(' ')}L${b.join(' ')}`, { stroke: GREEN[i] ? CL.green : CL.black, 'stroke-width': .15 * V.k, 'stroke-linecap': 'round' }); });
+  path(c, 'M' + WALL.map(q => V.at(...q).join(' ')).join('L') + 'Z', { fill: CL.floor, stroke: 'none' }); g.low = G(c); PILLARS.forEach(q => { const [cx, cy] = V.at(...q); mk('circle', { cx, cy, r: GEO.pillarR * V.k, fill: CL.pillar, stroke: CL.pillarDk, 'stroke-width': 2.5 }, c); }); g.top = G(c); mk('rect', { x, y, width: w, height: h, rx: 14, fill: 'none', stroke: '#cbbd9f', 'stroke-width': 5 }, g); return g;
+}
+function carOn(p, V, L, { z = CARZ, o = 1 } = {}) { const c = car(p, { x: 0, y: 0, u: V.k * z * TRUE, o }); c.to = ([x, y, h]) => { const [sx, sy] = V.at(x, y); return put(c, { x: sx, y: sy, r: Math.round(-h * 1800 / Math.PI) / 10 }); }; return c.to(L); }
+const mm3 = r => [r[1] / 1000, r[2] / 1000, r[3] / 1000], poseOf = (k, u) => mm3(rowAt(RUNS[k].track, u));
+/* one number of a laser turn, metres, at angle a from straight ahead, seen from the place L */
+const hitAt = (V, [x, y, h], r, a) => V.at(x + GEO.laserX * Math.cos(h) + r * Math.cos(h + a), y + GEO.laserX * Math.sin(h) + r * Math.sin(h + a));
+const whole = k => { const { key, src } = RUNS[k].start, b = atob(src); return Array.from({ length: b.length / 2 }, (_, i) => ((b.charCodeAt(2 * i) + 256 * b.charCodeAt(2 * i + 1)) ^ key) / 100); };
+const TURN = Object.fromEntries(Object.entries(RUNS).map(([k, r]) => { const T_ = r.turns, b = atob(T_.src); return [k, { at: i => Array.from({ length: T_.n }, (_, j) => (b.charCodeAt(i * T_.n + j) ^ T_.key) * T_.unit / 1000), index: u => Math.max(0, lastAt(T_.t.map(v => [v]), u)), t: T_.t, step: T_.step }]; }));
+const dotsD = (V, L, turn, min, step) => turn.map((r, i) => r ? `M${hitAt(V, L, r, min + i * step).join(' ')}h.1` : '').join('') || 'M0 0';
+const dotsOn = (p, w) => { const g = G(p), un = path(g, 'M0 0', { stroke: '#fffdf6', 'stroke-width': w + 3, 'stroke-linecap': 'round' }), e = path(g, 'M0 0', { stroke: HIT, 'stroke-width': w, 'stroke-linecap': 'round' }); g.set = d => { setD(un, d); setD(e, d); return g; }; return g; };
+/* a run: the car, its way and what its laser saw, all at recorded second u */
+function runOn(F, V, k, { z = CARZ, w = 6 } = {}) {
+  const R = RUNS[k], tr = trail(F.low, V, R.track, BLUE, { w: 6 }), d = dotsOn(F.low, w), c = carOn(F.top, V, poseOf(k, 0), { z }); let was = -1;
+  d.set(dotsD(V, poseOf(k, 0), whole(k), R.min, R.inc));
+  return { c, tr, d, to: u => { c.to(poseOf(k, u)); tr.to(u); const i = u <= 0 ? -1 : TURN[k].index(u); if (i === was) return; was = i; d.set(i < 0 ? dotsD(V, poseOf(k, 0), whole(k), R.min, R.inc) : dotsD(V, poseOf(k, Math.max(0, TURN[k].t[i])), TURN[k].at(i), R.min, TURN[k].step)); } };
+}
+/* the nearest thing in front (30 degrees to each side) in the first turn: what the program printed first */
+const NEAREST = (() => { const L = whole('a').map((r, i) => [r, ((Math.round((RUNS.a.min + i * RUNS.a.inc) * 180 / Math.PI) + 180) % 360) - 180]).filter(([r, a]) => r && Math.abs(a) <= 30), [far, a] = L.reduce((p, q) => q[0] < p[0] ? q : p); return { far, a, where: `${a < 0 ? '右' : '左'} ${Math.abs(a)} 度` }; })();
+const raysD = (V, k) => { const R = RUNS[k], L = poseOf(k, 0), e = V.at(L[0] + GEO.laserX, L[1]).join(' '); return whole(k).map((r, i) => `M${e}L${hitAt(V, L, r || R.rmax, R.min + i * R.inc).join(' ')}`).join(''); };
+/* chapter 15's map and its drive to the goal */
+const M_CELL = .05, mapPic = (p, V, m = NAV.map) => { const [x, y] = V.at(m.ox, m.oy + m.h * M_CELL), e = mk('image', { href: m.src, x, y, width: r1(m.w * M_CELL * V.k), height: r1(m.h * M_CELL * V.k), preserveAspectRatio: 'none' }, p); e.style.imageRendering = 'pixelated'; return put(e, { o: 1 }); };
+const mapStages = (p, V) => NAV.maps.map(m => put(mapPic(p, V, m), { o: 0 }));
+const mapView = ([x, y, w, h]) => { const m = NAV.map, k = Math.min(w / (m.w * M_CELL), h / (m.h * M_CELL)); return view(x + w / 2 - (m.ox + m.w * M_CELL / 2) * k, y + h / 2 + (m.oy + m.h * M_CELL / 2) * k, k); };
+function mapCard(p, box, { route = true } = {}) { const g = G(p), [x, y, w, h] = box, c = clipTo(g, box); mk('rect', { x, y, width: w, height: h, fill: '#cdcdcd' }, c); const V = mapView(box); g.pic = mapPic(c, V); g.low = G(c); g.top = G(c); mk('rect', { x, y, width: w, height: h, rx: 14, fill: 'none', stroke: '#cbbd9f', 'stroke-width': 5 }, g); return Object.assign(g, { V }); }
+const planD = (V, P) => { let d = ''; for (let i = 0; i < P.length; i += 2) d += `${i ? 'L' : 'M'}${V.at(P[i] / 1000, P[i + 1] / 1000).join(' ')}`; return d; };
+function flag(p, V, [x, y], s = 1) { const [sx, sy] = V.at(x, y), g = G(p, { x: sx, y: sy, s }); path(g, 'M0 0V-62', { stroke: ROOMS.ink, 'stroke-width': 6 }); path(g, 'M0 -62L46 -47L0 -32Z', { fill: CL.bad, stroke: CL.bad, 'stroke-width': 3 }); mk('circle', { r: 8, fill: ROOMS.ink }, g); return g; }
+function drive(F, { z = CARZ } = {}) { const V = F.V, pl = path(F.low, planD(V, NAV.plan), { stroke: CL.good, 'stroke-width': 7, 'stroke-dasharray': '14 10' }), tr = trail(F.low, V, NAV.true, BLUE, { w: 7 }), fl = flag(F.top, V, NAV.to), c = carOn(F.top, V, mm3(rowAt(NAV.true, 0)), { z }); return { pl, tr, fl, c, to: u => { c.to(mm3(rowAt(NAV.true, u))); tr.to(u); } }; }
+
+/* ---------- pictures of the tools ---------- */
+function shotFrame(p, title, tag, { x, y, w, h }) { const g = G(p); mk('rect', { x: x - 6, y, width: w + 12, height: h + 56, rx: 12, fill: CL.frame }, g); T(g, title, { x: x + 12, y: y + 35, size: 30, weight: 800, fill: '#fff' }); T(g, tag, { x: x + w - 10, y: y + 34, size: 24, weight: 700, fill: '#ffd98a', anchor: 'end' }); return g; }
+function realPic(p, key, title, { x, y, w }) { const h = r1(CROPS[key][1] * w / CROPS[key][0]), g = shotFrame(p, title, '真的畫面', { x, y, w, h }); mk('image', { href: `img/${key}.png`, x, y: y + 50, width: w, height: h, preserveAspectRatio: 'none' }, g); return Object.assign(g, { h: h + 56 }); }
+/* terminal lines without the beginning that is the same in every one */
+const brief = l => l.startsWith('$') ? l : '… ' + l.replace(/^.*?\]: /, '');
+function linesOn(p, L, x, y, size, lh, t0s) { return L.map((l, i) => { const e = T(p, l, { x, y: y + i * lh, size, font: MONO, fill: '#ece6da', o: 0 }); e.style.whiteSpace = 'pre'; tw(e, { o: 1 }, t0s[i], .1); return e; }); }
+
+/* ---------- a waiter's round ---------- */
+function restaurant(p, { x0 = 0, floor = 700, xs = [400, 580, 760] } = {}) {
+  const g = G(p, { x: x0 }); g.tables = xs.map(x => { const t = G(g, { x, y: floor }); mk('rect', { x: -9, y: -118, width: 18, height: 118, fill: ROOMS.woodDk }, t); mk('ellipse', { cx: 0, cy: -2, rx: 40, ry: 9, fill: ROOMS.woodDk }, t); mk('rect', { x: -70, y: -134, width: 140, height: 20, rx: 9, fill: ROOMS.wood, stroke: ROOMS.woodDk, 'stroke-width': 4 }, t); return t; });
+  g.car = carSide(g, { x: 150, y: floor, u: 900 }); const tr = g.tray = G(g, { x: 134, y: floor - 186 }); path(tr, 'M-62 0H62', { stroke: '#5f666f', 'stroke-width': 10 }); path(tr, 'M-38 -8Q-38 -46 0 -46Q38 -46 38 -8Z', { fill: '#cfd5dc', stroke: '#7d858f', 'stroke-width': 4 }); mk('circle', { cx: 0, cy: -51, r: 7, fill: '#7d858f' }, tr); return g;
+}
+function order(p, x, y, s = 1) { const g = form(p, [['餐點', '牛肉麵'], ['送到', '3 號桌'], ['回到', '廚房']], { x, y, w: 330, s }); return g; }
+const tableNo = (g, hot) => g.tables.map((t, i) => { const e = G(t, { y: -70 }); mk('circle', { r: 26, fill: i === hot ? CL.good : '#fffdf8', stroke: i === hot ? '#2a6a3b' : '#a3988a', 'stroke-width': 4 }, e); T(e, String(i + 1), { y: 12, size: 34, weight: 800, fill: i === hot ? '#fff' : ROOMS.ink, anchor: 'middle' }); return e; });
+
+/* ---------- four places where robots work (drawn round nothing real: no makers, no flags) ---------- */
+const WORLD = [
+  ['倉庫', (g, w, h, D) => {
+    mk('rect', { x: 0, y: 0, width: w, height: h, fill: '#efe3cc' }, g); mk('rect', { x: 0, y: h - 96, width: w, height: 96, fill: '#cfc3ab' }, g);
+    [40, 200].forEach((x, k) => { path(g, `M${x} 40V${h - 96}M${x + 130} 40V${h - 96}M${x} 150H${x + 130}M${x} 270H${x + 130}`, { stroke: '#6f7f95', 'stroke-width': 9 }); [[14, 150, 48], [70, 150, 44], [24, 270, 66]].forEach(([dx, y, s], i) => mk('rect', { x: x + dx, y: y - s - 5, width: s, height: s, rx: 3, fill: ['#d08a45', '#e0a765', '#b9743a'][(i + k) % 3], stroke: '#8a5420', 'stroke-width': 3 }, g)); });
+    const a = G(g, { x: 180, y: h - 88 }); [[-62, -170, 58], [2, -156, 44], [-44, -226, 56]].forEach(([x, y, s]) => mk('rect', { x, y, width: s + 8, height: s, rx: 3, fill: '#d9a05c', stroke: '#8a5420', 'stroke-width': 4 }, a)); mk('rect', { x: -84, y: -112, width: 168, height: 12, fill: '#6f7f95' }, a); path(a, 'M-74 -100V-60M74 -100V-60', { stroke: '#6f7f95', 'stroke-width': 9 }); mk('rect', { x: -96, y: -62, width: 192, height: 46, rx: 16, fill: '#f0b43c', stroke: '#a8741a', 'stroke-width': 5 }, a); mk('rect', { x: 62, y: -50, width: 24, height: 12, rx: 5, fill: '#fff' }, a); const wh = [-56, 0, 56].map(x => { const e = G(a, { x, y: -12 }); mk('circle', { r: 14, fill: '#33363b' }, e); path(e, 'M-9 0H9M0 -9V9', { stroke: '#9aa3ad', 'stroke-width': 3 }); return e; }); clockRun(t => { const x = 187 + 78 * Math.sin(t * 1.1); put(a, { x: r1(x) }); wh.forEach(e => put(e, { r: Math.round((x - 187) / 14 * 57.3) })); }, D, { tail: true });
+  }],
+  ['水裡', (g, w, h, D) => {
+    mk('rect', { x: 0, y: 0, width: w, height: h, fill: '#3f8fb5' }, g); path(g, `M0 0H${w}V60Q${w * .75} 84 ${w / 2} 60T0 60Z`, { fill: '#6fb6d3', stroke: 'none' }); path(g, `M0 ${h}V${h - 60}Q90 ${h - 110} 180 ${h - 66}T${w} ${h - 84}V${h}Z`, { fill: '#c9b27c', stroke: 'none' }); [[50, 5], [300, 4], [330, 3]].forEach(([x, n]) => path(g, `M${x} ${h - 74}` + Array.from({ length: n }, (_, i) => `q${i % 2 ? 18 : -18} -16 0 -32`).join(''), { stroke: '#2f7a4d', 'stroke-width': 9 }));
+    const a = G(g, { x: 180, y: 250 }); path(a, 'M0 -70C-20 -140 30 -170 6 -250', { stroke: '#f3d24b', 'stroke-width': 6 }); path(a, 'M78 8L190 -30V84Z', { fill: '#fff6c2', 'fill-opacity': .35, stroke: 'none' }); mk('rect', { x: -90, y: -68, width: 170, height: 52, rx: 22, fill: '#f3d24b', stroke: '#a8871a', 'stroke-width': 5 }, a); path(a, 'M-78 -16V52M66 -16V52M-88 52H78', { stroke: '#33363b', 'stroke-width': 10 }); mk('rect', { x: -34, y: -14, width: 92, height: 48, rx: 20, fill: '#33363b' }, a); mk('circle', { cx: 40, cy: 10, r: 15, fill: '#bfe6f5', stroke: '#fff', 'stroke-width': 4 }, a); mk('circle', { cx: -54, cy: 14, r: 20, fill: 'none', stroke: '#e9eef4', 'stroke-width': 6 }, a); path(a, 'M-54 -6V34M-74 14H-34', { stroke: '#e9eef4', 'stroke-width': 5 });
+    const B = [[-60, 0], [-84, .4], [-40, .7]].map(([x, f]) => [put(mk('circle', { r: 8, fill: 'none', stroke: '#d8f1fa', 'stroke-width': 3.5 }, a), {}), x, f]); clockRun(t => { put(a, { x: r1(180 + 34 * Math.sin(t * .8)), y: r1(250 + 18 * Math.sin(t * 1.1)), r: r1(4 * Math.sin(t * .8 + 1)) }); B.forEach(([e, x, f]) => { const q = (t * .35 + f) % 1; put(e, { x: r1(x + 6 * Math.sin(9 * q)), y: r1(-76 - 100 * q), o: r1(1 - q) }); }); }, D, { tail: true });
+  }],
+  ['天空', (g, w, h, D) => {
+    mk('rect', { x: 0, y: 0, width: w, height: h, fill: '#bfe2f2' }, g); [[70, 90, 1], [270, 150, .8]].forEach(([x, y, s]) => path(g, `M${x - 52 * s} ${y}q-14 ${-34 * s} ${26 * s} ${-32 * s}q${24 * s} ${-34 * s} ${52 * s} 0q${40 * s} 2 ${26 * s} ${32 * s}Z`, { fill: '#fff', stroke: 'none' })); path(g, `M0 ${h}V${h - 90}L70 ${h - 170}L140 ${h - 100}L240 ${h - 200}L${w} ${h - 90}V${h}Z`, { fill: '#7fae72', stroke: 'none' }); path(g, `M0 ${h}V${h - 50}Q${w / 2} ${h - 110} ${w} ${h - 40}V${h}Z`, { fill: '#5f9558', stroke: 'none' });
+    const a = G(g, { x: 180, y: 240 }); path(a, 'M-112 -28L112 -28M-60 26L-76 62M60 26L76 62M-94 62H-54M54 62H94', { stroke: '#3a3f47', 'stroke-width': 10 }); mk('rect', { x: -58, y: -40, width: 116, height: 66, rx: 24, fill: '#eceff3', stroke: '#7d858f', 'stroke-width': 5 }, a); mk('circle', { cx: 0, cy: 34, r: 17, fill: '#2b3340', stroke: '#7d858f', 'stroke-width': 4 }, a); mk('circle', { cx: 0, cy: 34, r: 6, fill: '#8fd3f0' }, a); const R = [-112, 112].map(x => { mk('rect', { x: x - 11, y: -46, width: 22, height: 26, rx: 5, fill: '#e0713c' }, a); return put(mk('ellipse', { rx: 58, ry: 6, fill: '#5f666f', 'fill-opacity': .65 }, a), { x, y: -50 }); });
+    clockRun(t => { put(a, { x: r1(187 + 44 * Math.sin(t * .9)), y: r1(235 + 30 * Math.sin(t * 1.3)), r: r1(8 * Math.cos(t * .9)) }); R.forEach((e, i) => e.setAttribute('rx', r1(34 + 26 * Math.abs(Math.sin(t * 13 + i))))); }, D, { tail: true });
+  }],
+  ['太空站裡', (g, w, h, D) => {
+    mk('rect', { x: 0, y: 0, width: w, height: h, fill: '#dfe5ea' }, g); [[0, 0, w, 60], [0, h - 60, w, 60]].forEach(([x, y, a, b]) => mk('rect', { x, y, width: a, height: b, fill: '#b6c0ca' }, g)); path(g, `M0 60L70 130V${h - 130}L0 ${h - 60}M${w} 60L${w - 70} 130V${h - 130}L${w} ${h - 60}M70 130H${w - 70}M70 ${h - 130}H${w - 70}`, { stroke: '#98a4b0', 'stroke-width': 5 }); mk('circle', { cx: w / 2 + 62, cy: 190, r: 44, fill: '#101a33', stroke: '#8793a0', 'stroke-width': 10 }, g); path(g, `M${w / 2 + 26} 214Q${w / 2 + 62} 178 ${w / 2 + 98} 212Q${w / 2 + 62} 246 ${w / 2 + 26} 214Z`, { fill: '#5aa7d8', stroke: 'none' }); [[w / 2 + 44, 172], [w / 2 + 78, 166]].forEach(([cx, cy]) => mk('circle', { cx, cy, r: 3, fill: '#fff' }, g)); [84, 196].forEach(y => path(g, `M18 ${y + 90}V${y + 150}`, { stroke: '#e0913c', 'stroke-width': 11 })); path(g, `M110 ${h - 96}H250M110 34H250`, { stroke: '#e0913c', 'stroke-width': 11 });
+    const a = G(g, { x: 170, y: 330 }); mk('rect', { x: -70, y: -70, width: 140, height: 140, rx: 20, fill: '#f7f8fa', stroke: '#6f7b88', 'stroke-width': 6 }, a); [-1, 1].forEach(s => { mk('rect', { x: s * 70 - 12, y: -56, width: 24, height: 112, rx: 10, fill: '#5fb3a6', stroke: '#33776c', 'stroke-width': 4 }, a); mk('circle', { cx: s * 70, cy: 0, r: 7, fill: '#23423d' }, a); }); mk('rect', { x: -42, y: -42, width: 84, height: 50, rx: 14, fill: '#2b3340' }, a); [-18, 18].forEach(x => mk('circle', { cx: x, cy: -17, r: 8, fill: '#fff3cf' }, a)); path(a, 'M-34 34H34', { stroke: '#c4ccd4', 'stroke-width': 7 });
+    clockRun(t => put(a, { x: r1(172 + 38 * Math.sin(t * .7)), y: r1(320 + 34 * Math.sin(t * .9)), r: r1(24 * Math.sin(t * .6)) }), D, { tail: true });
+  }],
+];
+
+/* ---------- motion: a step begins at its word, or when what must come first is over, whichever is later (last); every helper returns the moment it is over ----------
+   m(mark): a mark. hr('重寫'): a word inside a sentence; said.js (from tools/ros2/ch01/said.py) says how far between two marks it is spoken, so another voice moves it along. */
+const hear = (beat, m, D) => (w, off = 0) => { const q = (SAID[beat] || {})[w]; if (!q) throw new Error(`ch01: 「${w}」 has no time in ${beat}: run tools/ros2/ch01/said.py`); const a = q[0] ? m(q[0]) : 0, b = q[1] ? m(q[1]) : D; return a + (b - a) * q[2] + off; };
+/* a thing that goes from place to place: segments [from, to, f(q, t)] in their order; f gives [x, y] or [x, y, scale]. Between two of them it stays where the last one ended */
+function moves(e, D, init, segs) { clockRun(t => { let c = init; for (const [a, b, f] of segs) { if (t < a) break; c = f(clamp01((t - a) / Math.max(.01, b - a)), Math.min(t, b)); } put(e, { x: r1(c[0]), y: r1(c[1]), ...(c[2] != null ? { s: Math.round(c[2] * 1000) / 1000 } : {}) }); }, D, { tail: true }); return segs.length ? segs.at(-1)[1] : 0; }
+const arc = (a, b, h = 0, ease = soft) => q => { const e = ease(q), z = a.length > 2 ? [a[2] + (b[2] - a[2]) * e] : []; return [a[0] + (b[0] - a[0]) * e, a[1] + (b[1] - a[1]) * e - h * 4 * q * (1 - q), ...z]; };
+/* turned over: back, then front. Both are drawn round x = 0 of `g` */
+function flip(g, back, front, t, d = .4) { front.style.display = 'none'; const w = mk('g', {}, g); w.append(back, front); prog(q => { const c = Math.abs(Math.cos(Math.PI * q)); w.setAttribute('transform', `scale(${Math.max(.01, Math.round(c * 1000) / 1000)} 1)`); back.style.display = q < .5 ? '' : 'none'; front.style.display = q < .5 ? 'none' : ''; }, t, d, soft); return t + d; }
+/* small sparks round a place, at t */
+function sparkle(p, x, y, t, { r = 90, color = '#ffb300', n = 8 } = {}) { const g = G(p, { x, y, o: 0 }); let d = ''; for (let i = 0; i < n; i++) { const a = i * 2 * Math.PI / n; d += `M${r1(r * .72 * Math.cos(a))} ${r1(r * .72 * Math.sin(a))}L${r1(r * Math.cos(a))} ${r1(r * Math.sin(a))}`; } path(g, d, { stroke: color, 'stroke-width': 7 }); put(g, { s: .6 }); tw(g, { o: 1 }, t, .06); tw(g, { s: 1.15 }, t, .35, out); tw(g, { o: 0 }, t + .22, .15); return t + .37; }
+Object.assign(ROBOT_POSE, { hammerUp: { L: [10, -4], R: [112, 160], head: 5 }, hammerHit: { L: [10, -4], R: [84, 78], head: 9 } });
+/* somebody makes a wheel on a bench: a block of wood, a hammer, chips; at t1 it is done, and it is tried: it does not turn well. The wheel is a group; spinning is inside, so it can be carried */
+function making(p, rb, D, { x, y, r, k, t0, t1, tidy = t1 }) {
+  const w = G(p, { x, y }), pp = G(w, { o: 0 }), sp = w.sp = G(pp), block = G(sp), rough = G(sp), done = badWheel(sp, 0, 0, r, k); mk('rect', { x: -r, y: -r * .95, width: 2 * r, height: 1.95 * r, rx: 8, fill: '#d8b98a', stroke: '#8a6a3a', 'stroke-width': 5 }, block); path(block, `M${-r * .7} ${-r * .3}H${r * .5}M${-r * .4} ${r * .25}H${r * .75}`, { stroke: '#b9945c', 'stroke-width': 4 });
+  path(rough, `M${-r} ${-r * .4}L${-r * .45} ${-r}L${r * .55} ${-r * .9}L${r} ${-r * .2}L${r * .8} ${r * .7}L${-r * .2} ${r}L${-r * .95} ${r * .5}Z`, { fill: '#d8b98a', stroke: '#8a6a3a', 'stroke-width': 5 });
+  popIn(pp, t0 - .25, .3); w.seen_ = pp; const n = Math.max(3, Math.round((t1 - t0) / .44)), dt = (t1 - t0) / n, hits = Array.from({ length: n }, (_, i) => t0 + (i + .62) * dt); w.hits = hits;
+  rb.to(t0 - .3, 'hammerUp', .25); hits.forEach((h, i) => { rb.to(h - .12, 'hammerHit', .12); if (i < n - 1) rb.to(h + .06, 'hammerUp', dt * .5); }); rb.to(t1 + .1, 'rest', .3);
+  const hm = w.hammer = G(p, { o: 0 }); path(hm, 'M0 8V-50', { stroke: '#8a5f34', 'stroke-width': 11 }); mk('rect', { x: -24, y: -72, width: 48, height: 26, rx: 6, fill: '#5a626c', stroke: '#33383f', 'stroke-width': 4 }, hm); tw(hm, { o: 1 }, t0 - .2, .1); tw(hm, { o: 0 }, t1 + .15, .15);
+  const chips = G(p), C_ = [[-1, -1.5], [-.3, -2], [.5, -1.9], [1.1, -1.3]].map(([a, b]) => [put(mk('path', { d: 'M-7 -3L6 -6L8 4L-5 6Z', fill: '#d8b98a', stroke: '#8a6a3a', 'stroke-width': 2 }, chips), { o: 0 }), a, b]);
+  clockRun(t => {
+    const j = hits.filter(h => h <= t).length, near = j ? t - hits[j - 1] : 9, stage_ = j >= n ? 2 : j >= Math.ceil(n / 2) ? 1 : 0; [block, rough, done].forEach((e, i) => { const v = i === stage_ ? '' : 'none'; if (e.style.display !== v) e.style.display = v; });
+    const h = rb.handAt(t, 'R'), up = hits.reduce((q, a) => Math.max(q, 1 - Math.min(1, Math.abs(t - a - .02) / .14)), 0); put(hm, { x: r1(h[0]), y: r1(h[1]), r: Math.round(-8 + 78 * up) });
+    C_.forEach(([e, a, b]) => put(e, near < .4 ? { x: r1(x - r * .5 + a * 90 * near / .4), y: r1(y - r * .5 + b * 60 * near / .4 + 170 * (near / .4) ** 2), r: Math.round(a * 260 * near), o: 1 } : { x: 0, y: 0, r: 0, o: 0 }));
+    /* tried: it turns, and goes up and down as it does */
+    const u = Math.max(0, t - tidy - .35); put(sp, { r: Math.round(u * 80), y: t < t1 ? -Math.round(5 * Math.max(0, 1 - near / .12)) : u ? -Math.round(7 * Math.abs(Math.sin(u * 2.8))) : 0 });
+  }, D, { tail: true }); return w;
+}
+/* a gear that turns (for a thought) */
+function gear(p, x, y, r, D, dir = 1, color = '#c9a227') { const g = G(p, { x, y }); let d = ''; for (let i = 0; i < 8; i++) { const a = i * Math.PI / 4; d += `M${r1(r * .8 * Math.cos(a))} ${r1(r * .8 * Math.sin(a))}L${r1(r * Math.cos(a))} ${r1(r * Math.sin(a))}`; } path(g, d, { stroke: color, 'stroke-width': r * .34, 'stroke-linecap': 'butt' }); mk('circle', { r: r * .6, fill: 'none', stroke: color, 'stroke-width': r * .34 }, g); clockRun(t => put(g, { r: Math.round(dir * t * 60) % 360 }), D, { tail: true }); return g; }
+/* the car from its side, driven along: x(t) in stage pixels, u its scale */
+function driven(c, D, x, u) { clockRun(t => { const v = x(t); put(c, { x: r1(v) }); c.roll((v - x(0)) / u); }, D, { tail: true }); return c; }
+/* the round tag of a trick: the number with its first words, what it is a moment later */
+const ROWX = [165, 588, 1012, 1435];                     /* the four parts in a row */
+const TRICK = ['拆開', '統一插頭', '現成的工具', '大家一起做'], TRICKC = ['#2f6f8f', '#7a5a16', '#8a3f74', '#2f7a4d'];
+const trick = (p, i, t, t2) => { const e = stepTag(p, i + 1, TRICK[i], { x: 62, y: 62, color: TRICKC[i], size: 40 }), { x, y } = st(e.pill); popIn(e, t); put(e.pill, { o: 0, x: x - 30 }); tw(e.pill, { o: 1, x }, t2, .25, soft); return e; };
+const student = (p, who, x, y, s, o = {}) => robot(p, who, { x, y, s, ...o });
+
+/* ============================== the beats ============================== */
+const BEATS = [
+  ['open', '自己走到門口', (m, D) => {
+    const p = panel(0), hr = hear('open', m, D); floorOn(p); const X = [492, 752, 1012, 1272], F = 730, U = 1300, tDoor = last(1, hr('門口', -.1)), tIn0 = last(.1, hr('想', -.1)), tGo = last(tIn0 + .9, hr('自己', -.05)), dIn = Math.min(1.4, tGo - tIn0 - .1), tA = last(m('all', -.05), m('drive') + 1), tQ = last(tA + .5, hr('從哪裡', -.1));
+    const dg = G(p), dr = door(dg, 1400, F, 170, 330); on(pill(dg, '門口', null, { x: 1400, y: 352, bg: CL.good, size: 34 })); slideIn(dg, tDoor, 260, 0, .4);
+    /* it sets off, and stops: it does not know how. It tries again when everything has been listed, and again */
+    const c = carSide(p, { x: 220, y: F, u: U }), try_ = (t, a, d) => t < a ? 0 : t < a + d ? 62 * soft((t - a) / d) : 62 - 62 * soft(clamp01((t - a - d - .25) / .6)); put(c, { o: 0 }); tw(c, { o: 1 }, tIn0 - .05, .05); const roll0 = t => -300 * (1 - soft(clamp01((t - tIn0) / dIn))), S1 = [tGo, ...Array.from({ length: 6 }, (_, i) => tA + .35 + i * 2.2)];
+    const wheelOn = t => { const a = m('drive', .1); return t < a ? 0 : Math.min(tA - a - .1, t - a) * .11; }, dx = t => roll0(t) + S1.reduce((q, a) => q + try_(t, a, .5), 0); clockRun(t => { put(c, { x: r1(220 + dx(t) + (t > m('drive', .1) && t < tA - .1 ? 3 * Math.sin(t * 40) : 0)) }); c.roll(dx(t) / U + wheelOn(t)); }, D, { tail: true });
+    const way = path(p, 'M340 714H340.1', { stroke: BLUE, 'stroke-width': 8, 'stroke-dasharray': '4 20', 'stroke-linecap': 'round' }), tW = m('plan', .1); put(way, { o: 0 }); tw(way, { o: 1 }, tW, .1); prog(q => setD(way, `M340 714H${r1(341 + 955 * q)}`), tW, 1, soft);
+    /* each thing it needs, at the car itself: eyes that sweep, a head that asks where it is */
+    const fan = G(p, { o: 0 }), fe = path(fan, 'M0 0', { fill: '#ff9a2e', 'fill-opacity': .32, stroke: 'none' }), tS = m('see', -.05), tH = m('where', -.05); tw(fan, { o: 1 }, tS, .15); tw(fan, { o: 0 }, tH, .2); clockRun(t => { const a = .28 * Math.sin((t - tS) * 5), x = 220 + c.eyeAt[0] + dx(t), y = F + c.eyeAt[1]; setD(fe, `M${r1(x)} ${r1(y)}L${r1(x + 430 * Math.cos(a - .13))} ${r1(y + 430 * Math.sin(a - .13))}L${r1(x + 430 * Math.cos(a + .13))} ${r1(y + 430 * Math.sin(a + .13))}Z`); }, D, { tail: true });
+    const where = bigQ(p, 330, 440, 46, BLUE); popIn(where, tH + .1); tw(where, { o: 0 }, m('plan', -.1), .2); clockRun(t => put(where, { x: r1(330 + 14 * Math.sin(t * 6)) }), D, { tail: true });
+    /* the thought grows with every idea; each one comes out of the car's head */
+    const B = G(p, { o: 0 }), bx = mk('rect', { x: 364, y: 30, width: 256, height: 276, rx: 30, fill: '#fffdf8', stroke: '#e0d8c6', 'stroke-width': 5 }, B); put(bx, { a_width: 256 }); [[318, 330, 17], [284, 384, 11]].forEach(([cx, cy, r]) => mk('circle', { cx, cy, r, fill: '#fffdf8', stroke: '#e0d8c6', 'stroke-width': 5 }, B)); tw(B, { o: 1 }, tS - .3, .2);
+    const sl = KEYS.map((k, i) => { const t = m(['see', 'where', 'plan', 'drive'][i], -.05), g = slotBox(p, k, ['看得到路', '我在哪裡', '怎麼走', '轉輪子'][i], { x: X[i], y: 140, s: .98, o: 0 }); if (i) tw(bx, { a_width: 256 + 260 * i }, t - .1, .25, soft); tw(g, { o: 1 }, t, .1); moves(g, D, [280, 430, .15], [[t, t + .38, arc([280, 430, .15], [X[i], 140, .98], 60, out)]]); act(g.ic, t + .4, D); return g; });
+    const q = bigQ(p, 800, 470, 130), w = pill(p, '從哪裡開始做？', null, { x: 800, y: 610, bg: CL.bad, size: 44 }); popIn(q, tA); popIn(w, tQ); fillEvery(tQ + 1.4, D, 1.6, (t, i) => thump(i % 2 ? w : q, t, 1.07)); S.open = { c, sl, q, w, way, fan, dg, dx, tGo, tA };
+  }],
+
+  ['scratch', '每個人都從頭寫', (m, D) => {
+    const p = panel(0), hr = hear('scratch', m, D), F = 730; mk('rect', { x: -100, y: -100, width: 892, height: 1100, fill: ROOMS.warm }, p); mk('rect', { x: 808, y: -100, width: 900, height: 1100, fill: ROOMS.cool }, p); mk('rect', { x: -100, y: F, width: 1800, height: 300, fill: ROOMS.floorC }, p); mk('rect', { x: 782, y: -100, width: 36, height: 830, fill: ROOMS.part }, p);
+    const sg = [['實驗室 1', 150], ['實驗室 2', 960]].map(([w, x], i) => popIn(pill(p, w, null, { x, y: 60, bg: '#6f6254', size: 32 }), hr('實驗室', -.05 + i * .2)));
+    const cb = cupboard(p, 590, 330, 150, 400, 3); benchOn(p, 440, 590, 200, F); benchOn(p, 1330, 590, 240, F); const inside = cb.in_;
+    const t1 = last(m('one', .75), 2), t2 = last(m('two', .75), t1 + .5), tL = last(m('leave', -.05), t2 + .3), tC = last(hr('畢業', .02), tL + .85), tX = tC + .4;
+    /* lab 1: the one who was there before. It is finished, it goes into the cupboard, and its maker leaves */
+    const goD = Math.max(1.05, Math.min(1.7, m('again') - tX + .35)), old = student(p, 'senior', 210, F + 30, .95), w1 = making(p, old, D, { x: 440, y: 522, r: 60, k: 0, t0: .75, t1, tidy: t1 }), cap = gradCap(old); old.face(t1 + .15, 'happy').eyes(.3, .6, .2).hop(t1 + .2, 14); old.walk(tX, -130, 340 / (goD - .3)); old.to(tL, 'reachR', .2).to(tL + .55, 'rest', .25).to(tC + .15, 'waveL', .25); put(cap, { y: -150 }); tw(cap, { o: 1 }, tC - .12, .05); tw(cap, { y: 0 }, tC - .12, .25, fallQ); old.live(D);
+    inside.appendChild(w1); moves(w1, D, [440, 522, 1], [[tL, tL + .5, arc([440, 522, 1], [665, 402, .72], 90)]]); prog(q => cb.shut(q), tL + .5, .25, soft); 
+    /* lab 2 */
+    const two = student(p, TWO, 1090, F + 30, .95), w2 = making(p, two, D, { x: 1330, y: 522, r: 64, k: 1, t0: 1.15, t1: t2 }); two.eyes(.3, .6, .2).face(t2 + .15, 'happy').hop(t2 + .2, 14);
+    /* the next one in lab 1: an empty bench, and from the beginning again */
+    const tIn = last(m('again', -.2), tX + goD * .62), one = student(p, ONE, -130, F + 30, .95), tB = one.walk(tIn, 210, 470), t3 = last(tB + 1.5, hr('一次#3', .5)), w3 = making(p, one, D, { x: 440, y: 522, r: 60, k: 2, t0: tB + .32, t1: t3 }); one.eyes(tB, .6, .2).face(t3 + .1, 'happy');
+    const again = pill(p, '又一次', null, { x: 440, y: 420, bg: CL.bad, size: 34, point: 12 }); popIn(again, last(tB + .12, hr('又', -.05)));
+    /* the cupboard opens: there it was, all the time */
+    const tW = last(m('wheel', -.05), t3 + .2), all = pill(p, '每個人，都在重新發明輪子', null, { x: 800, y: 180, bg: CL.ros, size: 50 }); popIn(all, last(tW, hr('每個', -.1))); later(all, '每個人，', last(tW + .5, hr('都在', -.05))); prog(q => cb.shut(1 - q), tW, .35, soft); const tO = tW + .5; one.to(tO, 'tiltR', .4).face(tO + .2, 'o').to(tO + 1.2, 'shrug', .4); two.to(tO + .3, 'tiltL', .4).face(tO + .5, 'o').to(tO + 1.5, 'shrug', .4); one.live(D); two.live(D); fillEvery(tO, D, 1.3, t => thumpAt(w1, t, .72, 1.15)); S.scratch = { w1, w2, w3, old, one, two, cap, cb, again, all, sg, tL, tB, t1, t2, t3 };
+  }],
+
+  ['ninety', '九成和一成', (m, D) => {
+    const p = panel(0), hr = hear('ninety', m, D); floorOn(p, 740); const W = 128, X0 = 800 - 5 * 138 + 5, Y = 170, mid = X0 + 4.5 * 138 - 5, tF = last(m('nine', .1), hr('九成', -.25)), tR = last(m('rig', 0), tF + 2.6), t1 = last(m('one', 0), tR + 1.2), dt = Math.min(.62, (tR - .45 - tF) / 9);
+    popIn(pill(p, '做機器人的時間', '分成十格', { x: 800, y: 70, bg: CL.ros, size: 44 }), .3); const cells = Array.from({ length: 10 }, (_, i) => { const g = G(p, { x: X0 + i * 138, y: Y }); mk('rect', { x: 0, y: 0, width: W, height: 150, rx: 16, fill: '#fffdf8', stroke: '#cbbd9f', 'stroke-width': 5 }, g); slideIn(g, .4 + i * .11, 0, -60, .3); return g; });
+    /* the teams that were asked show what they are busy with: a wheel each */
+    const a = student(p, ONE, 150, 780, .62), b = student(p, TWO, 1450, 780, .62), bub = [[150, 1], [1450, -1]].map(([x, s], i) => { const g = G(p, { x: x + s * 150, y: 500 }); path(g, `M${-s * 60} 40L${-s * 92} 78L${-s * 24} 52Z`, { fill: '#fffdf8', stroke: ROOMS.ink, 'stroke-width': 4 }); mk('rect', { x: -78, y: -58, width: 156, height: 116, rx: 34, fill: '#fffdf8', stroke: ROOMS.ink, 'stroke-width': 4 }, g); const w = badWheel(g, 0, 0, 38, i); clockRun(t => put(w, { r: Math.round(t * 70) }), D, { tail: true }); popIn(g, i ? last(2.3, hr('團隊', -.05)) : last(1.7, hr('很多', -.05))); gone(g, tF - .15, .15); return g; });
+    /* nine times the same: a wheel drops into one box after the other */
+    const fill_ = cells.slice(0, 9).map((g, i) => { const t = tF + i * dt, f = G(g, { o: 0 }); mk('rect', { x: 0, y: 0, width: W, height: 150, rx: 16, fill: '#d9d2c6', stroke: '#9b9183', 'stroke-width': 5 }, f); const w = G(f, { x: W / 2, y: 75 }), bw = badWheel(w, 0, 0, 40, i % 3); tw(f, { o: 1 }, t, .1); dropIn(w, t, 120, .2); clockRun(q => put(bw, { r: Math.round(Math.max(0, q - t) * 45 * (i % 2 ? 1 : -1)) }), D, { tail: true }); return Object.assign(f, { w, bw }); }), tFull = tF + 8 * dt + .3;
+    const br = (x0, x1, y, c, t) => { const g = path(p, `M${x0} ${y}V${y + 20}H${x1}V${y}`, { stroke: c, 'stroke-width': 6 }, { d: 0 }); draw(g, t, .4); return g; };
+    const tn = last(tF + .1, hr('九成', -.05)), tw_ = last(tn + .4, hr('重寫', -.05)), b9 = br(X0 + 6, X0 + 8 * 138 + W - 6, 338, '#6f6254', last(tFull, tw_)), n9 = pill(p, '九成：重寫別人寫過的程式', null, { x: mid, y: 404, bg: '#6f6254', size: 40 }), nr = pill(p, '＋ 搭測試用的機器', null, { x: mid, y: 484, bg: '#8d877d', size: 34 }); popIn(n9, tn); later(n9, '九成：', tw_); const tG_ = last(tR + .1, hr('搭', -.05)); popIn(nr, tG_);
+    /* a stand to try things on: a small car goes up and down in it */
+    const rig = G(p, { x: mid - nr.w / 2 - 62, y: 484 }); path(rig, 'M-46 34H46M-32 34V-36H32V34', { stroke: '#5a626c', 'stroke-width': 8 }); const rope = path(rig, 'M0 -34V-8', { stroke: '#5a626c', 'stroke-width': 4 }), rc = G(rig); mk('rect', { x: -19, y: -10, width: 38, height: 22, rx: 6, fill: '#3f73c9', stroke: '#27498a', 'stroke-width': 4 }, rc); [-12, 12].forEach(x => mk('circle', { cx: x, cy: 14, r: 7, fill: '#2b2f36' }, rc)); popIn(rig, tR); clockRun(t => { const y = r1(4 + 9 * Math.sin(Math.max(0, t - tR) * 2.6)); put(rc, { y }); setD(rope, `M0 -34V${r1(y - 8)}`); }, D, { tail: true });
+    /* the tenth */
+    const lit = G(cells[9], { o: 0 }), x9 = X0 + 9 * 138; mk('rect', { x: 0, y: 0, width: W, height: 150, rx: 16, fill: '#dff0d8', stroke: CL.good, 'stroke-width': 6 }, lit); const lamp = G(lit, { x: 64, y: 72, s: .5 }); path(lamp, 'M0 -44C-24 -44 -36 -26 -32 -8C-29 6 -16 10 -16 26H16C16 10 29 6 32 -8C36 -26 24 -44 0 -44Z', { fill: '#ffd34d', stroke: '#a8821a', 'stroke-width': 4 }); path(lamp, 'M-14 36H14M-10 47H10', { stroke: '#6f6254', 'stroke-width': 6 }); const tN = last(t1 + .1, hr('做#2', -.05)); tw(lit, { o: 1 }, t1, .15); tw(lamp, { s: 1 }, t1 + .05, .4, back); const ry = path(lit, 'M12 40L24 48M116 40L104 48M64 8V18M26 14L34 24M102 14L94 24', { stroke: '#e6a700', 'stroke-width': 6 }); clockRun(t => put(ry, { o: t > t1 + .4 && (t * 1.6) % 1 < .6 ? 1 : 0 }), D, { tail: true });
+    const b1 = br(x9 + 6, x9 + W - 6, 338, CL.good, t1 + .2), n1b = pill(p, '做新東西', null, { x: x9 + W / 2 - 6, y: 484, bg: CL.good, size: 34 }), n1 = pill(p, '最多一成', null, { x: x9 + W / 2 - 6, y: 404, bg: CL.good, size: 36 }); popIn(n1b, tN); popIn(n1, last(tN + .4, hr('最多', -.05)));
+    a.eyes(.2, .5, -.8).to(hr('很多', -.2), 'waveL', .3).to(tF, 'rest', .3).face(tF + .5, 'o').to(tR, 'shrug', .4).to(t1, 'pointR', .4).face(t1 + .3, 'happy').live(D); b.eyes(.2, -.5, -.8).to(hr('團隊', -.2), 'wave', .3).to(tF, 'rest', .3).face(tF + .7, 'o').to(tR + .2, 'shrugL', .4).to(t1 + .2, 'cheer', .4).face(t1 + .2, 'happy').hop(t1 + .5, 14).live(D); fadeIn(T(p, '發起 ROS 的人自己說的，不是統計數字', { x: 800, y: 640, size: 32, weight: 600, fill: ROOMS.dim, anchor: 'middle' }), .9); S.ninety = { rig, cells, fill_, lit, n9, nr, n1, n1b, b9, bub };
+  }],
+
+  ['idea', '做一次，分享出來', (m, D) => {
+    const p = panel(0), hr = hear('idea', m, D); floorOn(p); const F = 730, TY = 560, X = [575, 725, 875, 1025], tS = last(m('share', -.05), 3.9), tG = last(tS + .2, hr('分享', -.05)), tY = last(m('year', -.05), tG + .9), tY2 = last(tY + .6, hr('Ross', -.05)), tF = last(m('free', -.05), tY2 + .6), tU = last(tF + .7, hr('拿去#1', -.05)), tC = last(m('change', -.05), tU + .7), tE = last(tC + .3, hr('改', -.15)), fly = G(p);
+    const cbs = [[40, 1], [1400, -1]].map(([x]) => cupboard(p, x, 330, 160, 400, 3)); benchOn(p, 800, TY, 660, F); const a = student(p, ONE, 280, F + 30, .9), b = student(p, TWO, 1320, F + 30, .9), c = (tS - .75) / 2, kk = Math.max(1, Math.min(1.75, c / 1.62)), wd = Math.min(.5 * kk, .3 * c), sp = 118 / Math.max(.11, wd - .3), top_ = F + 30 - 372 * .9;
+    /* each of them takes two parts out of the cupboard of the lab, over the head, and sets them on the table */
+    const P = KEYS.map((k, i) => partBox(p, k, { x: 0, y: 0, s: .56, plugs: null })), set = [], sides = [[a, 120, 280, 398, 'L', 'R', [0, 1]], [b, 1480, 1320, 1202, 'R', 'L', [3, 2]]];
+    sides.forEach(([rb, sx, home, at, near_, far_, two_], z) => two_.forEach((i, j) => { const t = .35 + j * c + z * .12, y = [533, 666][j] - 8, w0 = t + .3 * kk, w1 = w0 + wd, put_ = w1 + .02, S0 = [sx, y, .56]; rb.to(t - .15, near_ === 'L' ? 'reachL' : 'reachR', .2).to(t + .15, 'cheer', .2).walk(w0, at, sp); rb.to(put_ + .2, far_ === 'L' ? 'reachL' : 'reachR', .2); if (!j) rb.walk(put_ + .36 * kk, home, sp); moves(P[i], D, S0, [[t, t + .3 * kk, arc(S0, [home, top_, .56], 30)], [w0, w1, (q, u) => [rb.xAt(u), top_, .56]], [put_, put_ + .32 * kk, arc([at, top_, .56], [X[i], TY - 66, .72], 40)]]); set[i] = put_ + .32 * kk; sparkle(p, X[i], TY - 66, set[i], { r: 100 }); }));
+    const all = Math.max(...set), tk = last(all + .1, hr('好#2', -.05)); P.forEach((e, i) => act(e, last(tk, all) + i * .1, D)); a.face(all, 'happy'); b.face(all, 'happy');
+    /* copies go out, for everybody, and go on doing so */
+    let nF = 0; const copies = []; fillEvery(tG + .15, D, .5, t => { const i = nF % 4, side = nF % 2 ? 1 : -1, h = [330, 200, 90][nF % 3], e = partBox(fly, KEYS[i], { s: .5, o: 0, plugs: null, label: '' }), x1 = side < 0 ? -90 : 1690; nF++; tw(e, { o: 1 }, t, .1); moves(e, D, [X[i], TY - 66, .4], [[t, t + 1.5, arc([X[i], TY - 80, .4], [x1, h, .5], 60, lin)]]); copies.push(e); });
+    a.to(tG, 'cheer', .3).hop(tG + .1, 16).hop(tY + .1, 14); b.to(tG + .1, 'cheer', .3).hop(tG + .3, 16).hop(tY + .3, 14); const sh = pill(p, '分享給所有人', null, { x: 800, y: 196, bg: CL.good, size: 42 }), y = pill(p, '2007 年', 'ROS 開始了', { x: 800, y: 86, bg: CL.ros, size: 60 }), fr = pill(p, '程式碼公開：可以拿去用，也可以改', null, { x: 800, y: 290, bg: '#fffdf8', ink: ROOMS.ink, line: CL.good, size: 40 }); popIn(sh, tG); popIn(y, tY); later(y, null, tY2); popIn(fr, tF); const fr2 = later(fr, '程式碼公開：', last(tF + .5, hr('可以#1', -.05)));
+    /* one is taken to be used; one is taken and changed */
+    const held = (rb, i, t, x) => { const e = partBox(p, KEYS[i], { s: .72, o: 0, plugs: null }); tw(e, { o: 1 }, t, .05); moves(e, D, [X[i], TY - 66, .72], [[t, t + .4, arc([X[i], TY - 66, .72], [x, top_ - 14, .72], 30)]]); rb.to(t - .1, 'cheer', .3); return e; }, e1 = held(b, 2, tU, 1202), e2 = held(a, 0, tC, 398); act(e1, tU + .5, D); put(e2.body, { c_fill: PART.laser.body }); tw(e2.body, { c_fill: '#e3a21a' }, tE, .4); const star = G(e2, { x: 66, y: -66, o: 0 }); path(star, 'M0 -30L9 -10L30 -8L14 7L19 28L0 17L-19 28L-14 7L-30 -8L-9 -10Z', { fill: '#fff6c2', stroke: '#8a6414', 'stroke-width': 5 }); popIn(star, tE + .2); sparkle(p, 398, top_ - 14, tE + .2, { r: 110 }); b.hop(tU + .5, 12); a.hop(tE + .3, 12); a.live(D); b.live(D); S.idea = { P, a, b, y, fr, sh, copies, e1, e2, star, all, tG, X };
+  }],
+
+  ['name', '名字裡有作業系統', (m, D) => {
+    const p = panel(0), hr = hear('name', m, D); floorOn(p, 740); const h = pill(p, 'ROS', '機器人作業系統', { x: 800, y: 120, bg: CL.ros, size: 80 }), t0 = last(.2, hr('Ross', -.1)), tH = last(t0 + .5, hr('機器人', -.05)); popIn(h, t0); later(h, null, tH); const X = [440, 800, 1160], tN = last(m('not', 0), tH + 1.6, hr('Windows', -.3)), tP = last(m('phone', 0), tN + 1, hr('手機', -.3)), tW = last(m('what', -.15), tP + 1);
+    /* three cards, face down; one after the other is turned over */
+    const cards = X.map((x, i) => { const g = G(p, { x, y: 420 }), back = G(g), f = G(g), box = e => mk('rect', { x: -150, y: -150, width: 300, height: 340, rx: 24, fill: '#fffdf8', stroke: '#e0d8c6', 'stroke-width': 5 }, e); mk('rect', { x: -150, y: -150, width: 300, height: 340, rx: 24, fill: CL.ros, stroke: '#0f1830', 'stroke-width': 5 }, back); mk('rect', { x: -128, y: -128, width: 256, height: 296, rx: 16, fill: 'none', stroke: '#51679b', 'stroke-width': 5 }, back); mk('circle', { cx: 0, cy: 20, r: 62, fill: '#2f4270' }, back); [-1, 1].forEach(s => plug(back, s, s * 4, 20)); box(f); slideIn(g, tH + .45 + i * .22, 0, 620, .4); return Object.assign(g, { back, f }); }), [a, b, c] = cards.map(q => q.f);
+    laptop(a, 0, -40, 164, 116); const ln = ['M-54 -68H4', 'M-54 -42H34', 'M-54 -16H16'].map(d => path(a, d, { stroke: '#a9b4c0', 'stroke-width': 9 }, { d: 0 })); T(a, '不是 Windows', { y: 128, size: 36, weight: 700, fill: ROOMS.ink, anchor: 'middle' }); ln.forEach((e, i) => draw(e, tN + .3 + i * .15, .2));
+    mk('rect', { x: -52, y: -124, width: 104, height: 190, rx: 18, fill: '#3a3f47' }, b); mk('rect', { x: -42, y: -106, width: 84, height: 144, rx: 6, fill: '#e9eef4' }, b); [0, 1, 2, 3, 4, 5].forEach(i => popIn2(G(b, { x: -18 + (i % 2) * 36, y: -80 + (i >> 1) * 42 }), tP + .3 + i * .06, 1, .2).append(mk('rect', { x: -14, y: -14, width: 28, height: 28, rx: 8, fill: '#a9b4c0' }))); mk('circle', { cx: 0, cy: 52, r: 7, fill: '#8d949e' }, b); T(b, '不是手機系統', { y: 128, size: 36, weight: 700, fill: ROOMS.ink, anchor: 'middle' });
+    const qm = T(c, '?', { y: 56, size: 200, weight: 800, fill: CL.bad, anchor: 'middle' }); T(c, '那是什麼？', { y: 128, size: 36, weight: 700, fill: ROOMS.ink, anchor: 'middle' }); clockRun(t => put(qm, { r: r1(5 * Math.sin(t * 5)), y: r1(56 - 5 * Math.abs(Math.sin(t * 3))) }), D, { tail: true });
+    [tN, tP, tW].forEach((t, i) => flip(cards[i], cards[i].back, cards[i].f, t, .4)); const X_ = [tN, tP].map((t, i) => { const e = cross(p, X[i] + 104, 316, 34); popIn(e, t + .65); shake(cards[i], t + .65, 8, X[i]); return e; });
+    /* they look from card to card */
+    const r_ = student(p, ONE, 150, 780, .72), l_ = student(p, TWO, 1450, 780, .72); const tK0 = Math.min(tN - .3, last(tH + 1.3, hr('可是', -.05))); tw(cards[0], { y: 396, s: 1.05 }, tK0, .3, soft); tw(cards[0], { y: 420, s: 1 }, tN + .45, .3, soft); r_.eyes(t0, .6, -.9).eyes(tH + .5, .5, -.2).to(tK0, 'pointR', .4).to(tN + 1, 'rest', .3).eyes(tP, .8, -.2).to(tW, 'tiltR', .4).face(tW, 'o').live(D); l_.eyes(t0, -.6, -.9).eyes(tH + .5, -.8, -.2).to(tP, 'pointL', .4).to(tP + 1, 'rest', .3).to(tW + .1, 'shrug', .4).face(tW + .2, 'o').hop(tW + .3, 10).live(D); fillEvery(tW + .9, D, 1.2, t => thump(cards[2], t, 1.04)); S.name = { h, cards, X_, a, b, c };
+  }],
+
+  ['q1', '小測驗', (m, D) => {
+    const p = panel(0), hr = hear('q1', m, D); floorOn(p, 740); const tZ = m('qz', -.05), tU = last(tZ + .6, hr('Ubuntu', -.05)), tR = last(m('ask', -.05), tU + .8), tQ = last(tR + .6, hr('還', -.05)), lg = G(p); laptop(lg, 430, 300, 620, 440); on(T(lg, '你的電腦', { x: 430, y: 604, size: 30, weight: 700, fill: ROOMS.dim, anchor: 'middle' })); dropIn(lg, .1, 500, .35);
+    /* it starts up: something in it does the work */
+    const boot_ = G(lg, { x: 430, y: 390, o: 0 }); tw(boot_, { o: 1 }, tZ, .2); const dots_ = Array.from({ length: 8 }, (_, i) => { const a = i * Math.PI / 4; return put(mk('circle', { r: 9, fill: '#7d8ea3' }, boot_), { x: r1(44 * Math.cos(a)), y: r1(44 * Math.sin(a)) }); }); clockRun(t => dots_.forEach((e, i) => put(e, { o: Math.round(20 * (.2 + .8 * (((i / 8 - t * .9) % 1 + 1) % 1))) / 20 })), D, { tail: true });
+    const pb = G(boot_), pf = put(mk('rect', { x: -170, y: 74, width: 0, height: 18, rx: 9, fill: '#7d8ea3' }, pb), { a_width: 0 }); mk('rect', { x: -170, y: 74, width: 340, height: 18, rx: 9, fill: 'none', stroke: '#7d8ea3', 'stroke-width': 4 }, pb); tw(pf, { a_width: 340 }, tZ + .2, tU - tZ - .25, soft); tw(pb, { o: 0 }, tR - .1, .2); const bw = G(p), qw = G(p), rw = G(p), U = layer(bw, 'Ubuntu', null, { x: 430, y: 690, w: 400, h: 100, bg: '#b9573a', size: 54 }), ros = layer(rw, 'ROS', null, { x: 430, y: 200, w: 480, h: 110, bg: CL.ros, size: 60 }), q = bigQ(qw, 710, 690, 78); popIn(U, tU); dropIn(ros, tR, 330, .3); popIn(q, tQ); clockRun(t => put(qw, { y: r1(-6 * Math.abs(Math.sin(t * 3))) }), D, { tail: true });
+    const a = student(p, ONE, 120, 800, .5); a.eyes(.2, .5, -.8).to(tU, 'tagR', .3).eyes(tU, .8, 0).to(tQ, 'shrug', .4).face(tQ, 'o').live(D); S.q1 = { boot_, U, ros, q, qw, bw, rw, lg, show: () => { fx(qw, { o: 0 }, 0, .2); fx(boot_, { o: 0 }, 0, .2); fx(U, { o: 1, s: 1 }, 0, .2); fx(ros, { o: 1, y: 200 }, 0, .2); fx(bw, { y: -360 }, .1, .7, soft); fx(rw, { y: 14 }, .1, .5, soft); const n = S.q1.n = pill(p, 'ROS 裝在 Ubuntu 上面', null, { x: 430, y: 690, bg: CL.good, size: 40 }); put(n, { s: .6 }); fx(n, { o: 1, s: 1 }, .7, .35, back); } };
+  }, { ask: done => quiz(Q_CARD, [Q1], done, bi('小測驗', 'Quick check')) }],
+
+  ['parts', '第一招：拆開', (m, D) => {
+    const p = panel(0), hr = hear('parts', m, D); plain(p); const s1 = G(p), tO = last(m('on', -.05), 1.2), tP = last(tO + .5, hr('做#1', -.05)), tC_ = last(tP + .4, hr('共同', -.05)), tH = last(m('how', -.05), tC_ + 1), tS = last(m('split', -.05), tH + 1.2), tB = last(tS + .3, hr('大程式', -.35)), tC = last(tB + .8, hr('拆開', .1)), tM = last(m('small', -.05), tC + .5), tJ = last(m('jobs', -.05), tM + 1.2), tN = last(m('node', -.05), tJ + 2.8);
+    /* layer upon layer */
+    const L = [['電腦', null, '#77808c', 660, .1], ['Ubuntu', '開機、檔案、網路', '#b9573a', 548, last(.45, hr('需要', -.1))], ['ROS', '做機器人的共同平台', CL.ros, 436, tO], ['機器人的程式', null, CL.good, 324, tP]].map(([a, b, bg, y, t]) => { const e = layer(s1, a, b, { x: 800, y, w: 760, h: 100, bg }); dropIn(e, t, 90, .22); return e; }); const tOn = hr('上面', -.05); if (tOn > tO + .7 && tOn < tP - .35) { tw(L[2], { y: 436 - 34 }, tOn - .16, .16, out); tw(L[2], { y: 436 }, tOn, .14, fallQ); [-1, 1].forEach(s => { const e = arrowTo(s1, [800 + s * 470, 436], [800 + s * 398, 480], CL.good, { w: 9 }); tw(e, { o: 1 }, tOn + .1, .15); tw(e, { o: 0 }, tP, .2); }); } put(L[2].sub, { o: 0 }); tw(L[2].sub, { o: 1 }, tC_, .2); const yes = T(s1, '還是需要 Ubuntu', { x: 800, y: 180, size: 56, weight: 800, fill: CL.good, anchor: 'middle' }); popIn(yes, last(.1, hr('還是', -.05)));  tw(s1, { y: 760 }, tH, .4, fallQ); tw(s1, { o: 0 }, tH + .35, .05);
+    const hg = G(p), how = pill(hg, '怎麼做到的？', null, { x: 800, y: 400, bg: CL.ros, size: 70 }); [[420, 400, 74, 1], [1180, 400, 74, -1], [1096, 292, 44, 1], [504, 292, 44, -1]].forEach(([x, y, r, s]) => gear(hg, x, y, r, D, s)); on(how); fadeIn(hg, last(tH + .32, hr('怎麼', -.05)), .15); gone(hg, tS - .05, .2);
+    const tg = trick(p, 0, tS, last(tS + .4, tC - .1, hr('拆開', -.05)));
+    /* one big program; it cracks, and the pieces are parts */
+    const X = [230, 610, 990, 1370], bigN = pill(p, '一個大程式', null, { x: 800, y: 690, bg: '#544c44', size: 48 }), P = KEYS.map((k, i) => { const h0 = [693 + (i % 2) * 214, 283 + (i >> 1) * 214], a = [h0[0], h0[1], 1.16], z = [h0[0] + (i % 2 ? 34 : -34), h0[1] + (i >> 1 ? 30 : -30), 1.16], e = partBox(p, k, { s: 1.16, plugs: null, o: 0 }), cv = G(e), w = [[120, 90, 60, 100], [110, 70, 120, 50], [60, 110, 70, 90], [100, 50, 80, 110]][i]; mk('rect', { x: -96, y: -96, width: 192, height: 192, rx: 6, fill: '#8a7f74', stroke: '#8a7f74', 'stroke-width': 4 }, cv); const code = w.map((v, j) => { const q = path(cv, `M-70 ${-58 + j * 38}h${v}`, { stroke: '#cfc5b8', 'stroke-width': 13 }, { d: 0 }); draw(q, tB + .15 + j * .12 + (i >> 1) * .35, .15); return q; }); tw(e, { o: 1 }, tB, .12); const t = tM - .15 + i * Math.max(.1, Math.min(.34, (hr('只#1') - tM - .7) / 3)); moves(e, D, a, [[tC, tC + .25, arc(a, z, 0, out)], [t, t + .6, arc(z, [X[i], 300, 1.3], 30)]]); tw(cv, { o: 0 }, t + .1, .25); return Object.assign(e, { cv }); }); popIn(bigN, tB + .1); gone(bigN, tM - .15, .2);
+    const ck = path(p, 'M800 160L786 250L812 320L790 400L810 480L792 540L802 620M572 392L660 380L730 402L800 390L880 404L950 382L1028 394', { stroke: '#fffdf8', 'stroke-width': 9 }, { d: 0 }); draw(ck, tC - .4, .38); tw(ck, { o: 0 }, tC, .1); P.forEach((e, i) => shake(e.cv, tC - .4 + i * .05, 3, 0));
+    const one = pill(p, '一個小程式，只做一件事', null, { x: 960, y: 62, bg: CL.good, size: 42 }); popIn(one, tM); later(one, '一個小程式，', last(tM + .6, hr('只#1', -.05)));
+    /* each at its own work */
+    const ta = [hr('讀', -.08), hr('認', -.08), hr('找', -.08), hr('管', -.08)].reduce((q, w, i) => [...q, last(tJ + i * .5, (q.at(-1) || 0) + .4, w)], []), does = KEYS.map((k, i) => { const e = pill(p, PART[k].does, null, { x: X[i], y: 482, bg: '#fffdf8', ink: PART[k].dark, line: PART[k].dark, size: 44 }); popIn(e, ta[i]); act(P[i], ta[i], D); return e; });
+    const bar = path(p, `M230 570V528M610 570V528M990 570V528M1370 570V528M230 570H1370M800 570V636`, { stroke: CL.ros, 'stroke-width': 6 }, { d: 0 }), n = pill(p, '這樣的小程式：node', null, { x: 800, y: 690, bg: CL.ros, size: 60 }); draw(bar, tN, .6); popIn(n, last(tN + .1, hr('這樣的', 0))); later(n, '這樣的小程式：', last(tN + .8, hr('node', -.08))); fillEvery(last(tN + .8, hr('node')) + .9, D, 1.3, t => thump(n, t, 1.05)); S.parts = { L, P, does, n, how, hg, tg, one, bigN, ck, yes, ta, tC };
+  }],
+
+  ['plug', '第二招：統一插頭', (m, D) => {
+    const p = panel(0), hr = hear('plug', m, D); floorOn(p, 740); const Y = 345, s = .92, X = ROWX, edge = 136 * s, tS = last(m('same', -.05), 2.6), tU = last(tS + .3, hr('統一', -.05)), tF = last(m('fmt', -.05), tU + 1.5), tG = last(tF + .8, hr('講好', -.05)), tM = last(tG + .5, hr('message', -.05)), tP = last(m('pipe', -.05), tM + .9), tN = last(tP + .6, hr('有#2', -.05)), tT = last(tN + .6, hr('topic', -.05)), tI = last(m('fit', -.05), tT + .8), pipes = G(p);
+    /* no two plugs fit: they try, and are thrown back */
+    const P = KEYS.map((k, i) => partBox(p, k, { x: X[i], y: Y, s, plugs: 'odd', n: i })), tries = []; fillEvery(.35, tS - .15, .8, (t, i) => tries.push([t, [0, 2, 1][i % 3]])); const go = u => u < .3 ? soft(u / .3) : u < .7 ? 1 - out((u - .3) / .4) * 1 : 0;
+    clockRun(t => P.forEach((e, i) => { let x = X[i]; for (const [a, j] of tries) if (t >= a && t < a + .7 && (i === j || i === j + 1)) x += (i === j ? 1 : -1) * 76 * go(t - a); put(e, { x: r1(x) }); }), D, { tail: true }); const no = tries.map(([t, j]) => { const e = cross(p, (X[j] + X[j + 1]) / 2, Y - 120, 30); popIn(e, t + .28, .15); gone(e, t + .68, .12); return e; });
+    const tg = trick(p, 1, tS, tU), sw = P.map((e, i) => { const t = tU + .1 + i * .22; tw(e.old, { o: 0 }, t, .08); tw(e.std, { o: 1 }, t, .08); thumpAt(e, t, s, 1.12); sparkle(p, X[i], Y, t, { r: 150 }); return t; });
+    /* every kind of data has its form: the words are the format, what is written behind them is the data */
+    const wr = Math.max(.12, Math.min(.42, (tM - tG - .3) / 6)), forms = [[['方向', NEAREST.where], ['多遠', `${NEAREST.far.toFixed(2)} 公尺`]], [['在哪', '房間左邊'], ['朝向', '門口']], [['先到', '桌子旁'], ['再到', '門口']]].map((r, i) => { const x = [X[0] + 66, X[1] + 40, X[2] + 40][i], t = tF + i * .28, e = G(p), f = form(e, r, { x: 0, y: 0, w: 350 }); Object.assign(e, { f, vals: f.vals }); put(e, { o: 0 }); tw(e, { o: 1 }, t, .08); e.vals.forEach((v, j) => { put(v, { o: 0 }); tw(v, { o: 1 }, tG + .15 + (i * 2 + j) * wr, .15); }); if (i) gone(e, tP - .05, .2); return Object.assign(e, { t, x }); });
+    forms.forEach((e, i) => moves(e, D, [X[i], Y + 60, .3], [[e.t, e.t + .35, arc([X[i], Y + 60, .3], [e.x, 560, 1], 0, out)], ...(i ? [] : [[tP + .1, tP + .55, arc([e.x, 560, 1], [X[0] + edge + 14, Y, .16], 40)]])])); gone(forms[0], tP + .5, .08);
+    const ms = pill(p, '講好的格式：message', null, { x: 588, y: 684, bg: ROOMS.yellow, ink: ROOMS.ink, size: 46 }); popIn(ms, tG); later(ms, '講好的格式：', tM); gone(ms, tP + .1, .2); fillEvery(tM + .7, tP, 1.1, (t, i) => thumpAt(forms[i % 3].f, t, 1, 1.05));
+    /* the first channel is laid, its name is hung over it, the slips run */
+    const T_ = [0, 1, 2].map(i => { const x0 = X[i] + edge - 10, e = pipe(pipes, x0, X[i + 1] - edge + 10, Y, ['雷射資料', '我在哪裡', '走哪條路'][i], { h: 74, o: 0 }); return e; }); p.appendChild(pipes); tw(T_[0], { o: 1 }, tP, .1); prog(q => { T_[0].tube.edges.forEach(e => put(e, { d: q })); }, tP, .45, soft); const s0 = T_[0].tube.sign, sy = st(s0).y; put(s0, { o: 0, y: sy - 40 }); tw(s0, { o: 1 }, tN, .1); tw(s0, { y: sy }, tN, .25, out); traffic(T_[0], tP + .55, D, { n: 1, every: 1.4 });
+    const tp = pill(p, '有名字的通道：topic', null, { x: 400, y: 160, bg: ROOMS.violetDk, size: 42 }); popIn(tp, tN + .15); later(tp, '有名字的通道：', tT);
+    /* two people, each with a channel over the head; they put them in themselves */
+    const a = student(p, ONE, -150, 790, .8), b = student(p, TWO, 1750, 790, .8), xs = [(X[1] + X[2]) / 2, (X[2] + X[3]) / 2], tW = last(tT + .1, tI - 1.5), ta = a.walk(tW, xs[0], 700), tb = b.walk(tW, xs[1], 480), tk = last(ta + .1, hr('不同', .1)), tk2 = last(tb + .1, tk + .5, hr('零件', 0)), ov = 790 - 366 * .8; a.to(0, 'cheer', .01); b.to(0, 'cheer', .01);
+    [[T_[1], a, tk], [T_[2], b, tk2]].forEach(([e, rb, t], i) => { const w = e.w / 2, y0 = ov - 2; put(e.tube.sign, { o: 0 }); tw(e, { o: 1 }, tW, .02); tw(e.tube.sign, { o: 1 }, t + .3, .2); moves(e, D, [rb.xAt(0) - w, y0], [[tW, t, (q, u) => [rb.xAt(u) - w, y0]], [t, t + .28, arc([xs[i] - w, y0], [xs[i] - w, Y])]]); sparkle(p, xs[i], Y, t + .28, { r: 130 }); traffic(e, t + .5, D, { n: 1, every: 1.4 }); rb.hop(t, 34, .5).face(t + .3, 'happy').hop(t + 1, 14); fillEvery(t + 2, D, 1.5, v => rb.hop(v, 12)); });
+    a.live(D); b.live(D); const ok = pill(p, '不同人做的，也接得起來', null, { x: 396, y: 610, bg: CL.good, size: 42 }), tO = last(tk2 + .4, hr('接得', -.05)); popIn(ok, last(tk, hr('不同', -.05))); later(ok, '不同人做的，', tO); [0, 1, 2, 3].forEach(i => act(P[i], tO, D)); S.plug = { P, T_, forms, ms, tp, ok, no, tries, tg, sw, a, b, tk, tk2 };
+  }],
+
+  ['swap', '換一顆雷射', (m, D) => {
+    const p = panel(0), hr = hear('swap', m, D); plain(p); const tO = last(m('old', -.05), 1.6), tO2 = last(tO + .8, hr('三百', -.05)), tN = last(m('new', -.05), tO2 + .9), tN2 = last(tN + 1, hr('一千', -.05)), tS = last(m('same', -.05), tN2 + .9), tS2 = last(tS + .5, hr('一個字', -.05)), tL = last(m('still', -.05), tS2 + .6), tV = last(tL + .3, hr('轉彎', 0)), tT = last(m('test', -.05), tV + .8), tU0 = last(tS + .35, Math.min(tS2 - .2, tV - 3.4)), H = 560, Y0 = 176, box = [[20, Y0, 600, H], [980, Y0, 600, H]], V = box.map(([x]) => view(x + 300, Y0 + 280, 101)), ks = ['a', 'b'];
+    const hd = pill(p, '好處：可以換', null, { x: 800, y: 92, bg: CL.good, size: 44 }); const tH0 = last(.1, hr('好處', -.05)); popIn(hd, tH0); later(hd, '好處：', last(tH0 + .45, hr('可以', -.05)));
+    const G_ = ks.map((n, i) => {
+      const t = [tO, tN][i], ti = i ? tN : .4, tn = [tO2, tN2][i], g = G(p), F = hall(g, V[i], box[i]), R = runOn(F, V[i], n), L = poseOf(n, 0), W = whole(n), M = RUNS[n], ang = j => M.min + j * M.inc, at = j => hitAt(V[i], L, W[j] || M.rmax, ang(j)), e0 = V[i].at(L[0] + GEO.laserX, L[1]).join(' '), ray = path(F.low, 'M0 0', { stroke: '#ff7a3c', 'stroke-width': 1.5, 'stroke-opacity': .5 }), rs = W.map((_, j) => `M${e0}L${at(j).join(' ')}`), ds = W.map((r, j) => r ? `M${hitAt(V[i], L, r, ang(j)).join(' ')}h.1` : '');
+      slideIn(g, ti, i ? 640 : -640, 0, .35); const beam = path(F.top, 'M0 0', { stroke: HIT, 'stroke-width': 5 }), t0 = i ? t + .45 : t, t1 = last(t0 + .5, tn + .1); let was = -1;
+      /* one direction after the other: this many, all the way round; then one beam goes on round */
+      const sweep = { at: q => Math.round(clamp01((q - t0) / (t1 - t0)) * 60) / 60 }; clockRun(q => { const k = Math.round(sweep.at(q) * W.length), key = q > tS + .45 ? -2 : k; if (key !== was) { was = key; setD(ray, key > 0 ? rs.slice(0, k).join('') : 'M0 0');   /* faded out: the rays are taken away, or Safari paints all 1441 again on every frame */ if (q <= tU0) R.d.set(ds.slice(0, k).join('') || 'M0 0'); } const go = q >= t0 && q < tS + .2, j = q < t1 ? Math.min(W.length - 1, k) : Math.floor(((q - t1) / 1.6 % 1) * W.length); setD(beam, go ? `M${e0}L${at(j).join(' ')}` : 'M0 0'); }, D, { tail: true }); tw(ray, { o: 0 }, tS, .4);
+      const ps = partBox(g, 'laser', { x: 128 + i * 960, y: 92, s: .62, body: i ? OTHER.body : undefined, dark: i ? OTHER.dark : undefined }), num = pill(g, `${M.n} 個`, null, { x: i ? 1330 : 370, y: 92, bg: i ? OTHER.dark : PART.laser.dark, size: 50 }), sp = pill(g, i ? `${Math.round((M.max - M.min) * 180 / Math.PI)} 度` : '一圈', null, { x: i ? 1520 : 530, y: 92, bg: '#fffdf8', ink: ROOMS.ink, line: i ? OTHER.dark : PART.laser.dark, size: 34 }); act(ps, t0, D, tS + .3); thumpAt(ps, t, .62, 1.2); popIn(num, tn); popIn(sp, i ? tn + .35 : last(t0 + .2, hr('一圈', -.05))); return { g, F, R, ray, ps, num, sp, t0, t1, W };
+    });
+    /* the one program behind both */
+    const pr = G(p, { x: 800, y: 400 }); [-1, 1].forEach(s => plug(pr, s, s * 118, 0)); mk('rect', { x: -118, y: -92, width: 236, height: 184, rx: 24, fill: CL.ros, stroke: '#0f1830', 'stroke-width': 6 }, pr); path(pr, 'M-40 -52L-64 -30L-40 -8M40 -52L64 -30L40 -8M12 -58L-12 -2', { stroke: '#fff', 'stroke-width': 8 }); T(pr, '避障程式', { y: 60, size: 46, weight: 800, fill: '#fff', anchor: 'middle' }); slideIn(pr, tS, 0, 620, .35); const scan_ = put(mk('rect', { x: -112, y: -4, width: 224, height: 8, rx: 4, fill: '#9fe3a0', 'fill-opacity': .8 }, pr), { o: 0 }); tw(scan_, { o: 1 }, tS + .45, .1); clockRun(t => put(scan_, { y: r1(-80 + 160 * Math.abs(((t - tS) * .8) % 2 - 1)) }), D, { tail: true }); tw(scan_, { o: 0 }, tS2 + .7, .2);
+    const same = pill(p, '程式沒有改', null, { x: 800, y: 548, bg: CL.good, size: 44 }), tk = tickMark(pr, 104, -84, 26); popIn(same, tS2); popIn(tk, tS2 + .15); G_.forEach(q => { tw(q.F, { o: .32 }, tS + .1, .35); tw(q.F, { o: 1 }, tL - .25, .35); }); const glow = put(mk('rect', { x: -132, y: -106, width: 264, height: 212, rx: 32, fill: 'none', stroke: '#ffb300', 'stroke-width': 9 }, pr), { o: 0 }); tw(glow, { o: 1 }, last(tS + .45, tS2 - .1), .2); tw(glow, { o: 0 }, tL - .1, .3); const turnAt = Math.max(RUNS.a.turned[0], RUNS.b.turned[0]), end = Math.min(RUNS.a.stop, RUNS.b.stop), U = [[0, 0], [tU0, 0], [tV, turnAt], [D, end]], u = pw(...U); badges(p, U, D); clockRun(t => { const s = u(t); if (s > 0) G_.forEach(q => q.R.to(s)); }, D, { tail: true }); G_.forEach((q, i) => q.R.c.live(D, null, i));
+    const still = pill(p, '照樣會轉彎', null, { x: 800, y: 632, bg: BLUE, size: 44 }), test = pill(p, '模擬器裡，真的跑過', null, { x: 800, y: 716, bg: '#fffdf8', ink: ROOMS.ink, line: ROOMS.ink, size: 30 }), ring_ = G_.map((q, i) => { const [x, y] = V[i].at(...poseOf(ks[i], turnAt)), e = G(q.F.top, { x, y, o: 0, s: .5 }); mk('circle', { r: 46, fill: 'none', stroke: '#ffb300', 'stroke-width': 8 }, e); tw(e, { o: 1, s: 1 }, tV - .1, .2, back); tw(e, { o: 0 }, tV + .7, .3); return e; }); popIn(still, tL); popIn(test, last(tT, hr('模擬', -.05))); later(test, '模擬器裡，', last(tT + .5, hr('真的', -.05))); fadeIn(T(p, '從上往下看，圓的是柱子。車子放大 2 倍畫；跑的時候，雷射點只畫四分之一', { x: 24, y: 772, size: 24, weight: 600, fill: ROOMS.dim }), .7); S.swap = { G_, u, U, pr, same, still, test, hd, tS, tS2, tL, tV, turnAt, ring_, V };
+  }],
+
+  ['tools', '第三招：現成的工具', (m, D) => {
+    const p = panel(0), hr = hear('tools', m, D); floorOn(p, 750); const W = 490, X = [26, 555, 1084], Y = 140, tR = last(m('rviz', -.05), 1.6), tR2 = last(tR + .7, hr('看得到', -.05)), tB = last(m('bag', -.05), tR2 + 1), tB2 = last(tB + 1.35, hr('錄', -.05)), tP = last(tB2 + .8, hr('再', -.05)), tG = last(m('sim', -.05), tP + 1), tG2 = last(tG + .5, hr('先', -.05)), tC = last(m('crash', -.1), tG2 + .8); trick(p, 2, .1, last(.6, hr('現成', -.05))); X.forEach((x, i) => { const e = G(p, { x: x + W / 2, y: Y + 203 }); mk('rect', { x: -W / 2 + 8, y: -190, width: W - 16, height: 380, rx: 16, fill: '#fffdf8', 'fill-opacity': .6, stroke: '#b5aa9a', 'stroke-width': 6, 'stroke-dasharray': '20 14' }, e); popIn(e, .45 + i * .3); fillEvery(1.6 + i * .35, [tR, tB, tG][i], 1.8, t => thump(e, t, 1.03)); tw(e, { o: 0 }, [tR, tB, tG][i] + .3, .1); });
+    /* a real picture stands still; what moves is ours, round it */
+    const r = realPic(p, 'rviz', 'RViz', { x: X[0], y: Y, w: W }); slideIn(r, tR, -560, 0, .35); const h = r.h - 56, b = shotFrame(p, 'rosbag', '真的輸出', { x: X[1], y: Y, w: W, h }); slideIn(b, tB, 0, -560, .35); mk('rect', { x: X[1], y: Y + 50, width: W, height: h, fill: '#1f1d1b' }, b);
+    /* what the red points are: a ring goes from one thing to the next, on the picture */
+    const lens = [[271, 369, 34, '機器人', hr('機器人', -.05), 0, 62], [361, 367, 38, '牆', hr('看到', -.05), 40, -58], [213, 392, 34, '柱子', hr('東西', -.05), 0, 60]].reduce((q, [x, y, rr, w, t, dx, dy]) => { const t0 = last((q.at(-1) || { t: tR2 }).t + .5, t), e = G(r, { x, y }); mk('circle', { r: rr, fill: 'none', stroke: '#ffd34d', 'stroke-width': 6 }, e); const l = on(pill(e, w, null, { x: dx, y: dy, bg: '#ffd34d', ink: ROOMS.ink, size: 24 })); popIn(e, t0); return [...q, Object.assign(e, { t: t0 })]; }, []); lens.forEach((e, i) => { if (lens[i + 1]) gone(e, lens[i + 1].t - .1, .15); else gone(e, tB - .15, .2); });
+    const cmd = BAG.record[0].split(' --'), rec = [cmd[0], '    --' + cmd[1], ...BAG.record.slice(1).map(brief)], y1 = Y + 96, lh = 33, y2 = y1 + 4.65 * lh, x = X[1] + 14, row = (y, s) => { const e = T(b, s || '', { x, y, size: 23, font: MONO, fill: '#ece6da' }); e.style.whiteSpace = 'pre'; return e; }, L1 = rec.map((_, i) => row(y1 + i * lh)), L2 = [0, 1, 2, 3].map(i => row(y2 + i * lh)); path(b, `M${x} ${y1 + 3.6 * lh}H${X[1] + W - 14}`, { stroke: '#5a534c', 'stroke-width': 3 });
+    /* the lines as they came; the played ones at their own pace (a tenth of a second each) */
+    const heard = t => { let n = 0; BAG.at.forEach(v => { if (t - tP - .7 >= v) n++; }); return n; }; clockRun(t => { const c = Math.floor(Math.max(0, t - tB - .35) * 60); nfill(L1[0], rec[0].slice(0, c)); nfill(L1[1], rec[1].slice(0, Math.max(0, c - rec[0].length))); nfill(L1[2], t >= tB2 ? rec[2] : ''); nfill(L1[3], t >= tP - .25 ? rec[3] : ''); nfill(L2[0], BAG.play[0].slice(0, Math.floor(Math.max(0, t - tP) * 60))); nfill(L2[1], t >= tP + .6 ? '另一個視窗收到：' : ''); const n = heard(t); nfill(L2[2], n > 1 ? brief(BAG.heard[n - 2]) : n ? brief(BAG.heard[0]) : ''); nfill(L2[3], n > 1 ? brief(BAG.heard[n - 1]) : ''); }, D, { tail: true });
+    const tag = (w, y, c, d, t) => { const g = G(b, { x: X[1] + W - 66, y }); mk('rect', { x: -62, y: -22, width: 124, height: 44, rx: 21, fill: c }, g); const i = path(g, d, { fill: '#fff', stroke: 'none' }); T(g, w, { x: -20, y: 10, size: 28, weight: 800, fill: '#fff' }); popIn(g, t); clockRun(q => put(i, { o: q % 1 < .6 ? 1 : .25 }), D, { tail: true }); return g; }, tg1 = tag('錄', y1 + 1.75 * lh, CL.bad, 'M-50 0A9 9 0 1 0 -32 0A9 9 0 1 0 -50 0Z', tB2), tg2 = tag('再播', y2 + 3.95 * lh, CL.good, 'M-48 -11L-30 0L-48 11Z', tP);
+    const g = realPic(p, 'gazebo', 'Gazebo', { x: X[2], y: Y, w: W }); slideIn(g, tG, 560, 0, .35); const says = [['看到機器人看到的', tR2, PART.laser.dark], ['錄下來，再播一次', tB2, '#1e3154'], ['先在電腦裡試', tG2, CL.good]].map(([w, t, c], i) => { const e = pill(p, w, null, { x: X[i] + W / 2, y: 604, bg: c, size: 40 }); popIn(e, t); if (i === 1) later(e, '錄下來，', tP); return e; });
+    /* it runs into a wall, falls apart, and is there again: nothing is lost */
+    const cr = pill(p, '撞壞了，也不用花錢', null, { x: X[2] + W / 2, y: 668, bg: '#fffdf8', ink: ROOMS.ink, line: CL.good, size: 34 }), Q = G(p), u = 380, F = 778, x0 = X[2] + 60, xw = X[2] + W - 60, hit = xw - .038 * u; mk('rect', { x: xw, y: F - 78, width: 30, height: 78, fill: CL.black }, Q); fadeIn(Q, tG2, .2); const c = carSide(Q, { x: x0, y: F, u }), bits = [[-1, 3], [-.3, 4.2], [.4, 3.6], [-.7, 2]].map(([a, v], i) => [put(mk('rect', { x: -11, y: -8, width: 22, height: 16, rx: 4, fill: ['#3f73c9', '#6f9be0', '#ee9433', '#3f73c9'][i], stroke: '#27498a', 'stroke-width': 3 }, Q), { o: 0 }), a, v]), T0 = tC - .7, cyc = 2.5; p.append(cr);   /* the pieces fly behind the words */
+    const tries_ = Math.max(1, Math.round((T0 - tG2 - .3) / 1.6)), tryD = Math.max(.1, T0 - tG2 - .4), back_ = t => t > tG2 + .2 && t < tG2 + .2 + tryD ? 55 * (1 - Math.cos((t - tG2 - .2) / tryD * 2 * Math.PI * tries_)) : 0, phase = t => { if (t < T0) return [0, 0]; const v = t - T0, k = Math.floor(v / cyc); return [k, v - k * cyc]; }; clockRun(t => { const [, v] = phase(t), run = clamp01(v / .75), smash = v >= .75 && v < 1.75; put(c, { x: r1(x0 + back_(t) + (hit - x0) * fallQ(run) * (t >= T0 && v < 1.75 ? 1 : 0)), o: smash ? 0 : 1 }); c.roll(((hit - x0) * fallQ(run) + back_(t)) / u); bits.forEach(([e, a, s_]) => { const w = v - .75; put(e, smash ? { x: r1(hit + a * 130 * w), y: r1(Math.min(F - 9, F - 40 - s_ * 90 * w + 420 * w * w)), r: Math.round(a * 400 * Math.min(w, .7)), o: 1 } : { x: 0, y: 0, r: 0, o: 0 }); }); }, D, { tail: true }); popIn(cr, tC); later(cr, '撞壞了，', last(tC + .6, hr('也', -.05)));
+    const q = student(p, ONE, -90, 790, .42), v = student(p, TWO, X[1] + W / 2, 1010, .42), qa = q.walk(.5, X[0] + W / 2, 260); q.eyes(tR, 0, -1).face(tR2, 'happy').hop(tR2, 14).to(tR2, 'raiseR', .3).to(tR2 + 1.4, 'rest', .3); fillEvery(tR2 + 1.8, tB, 1.5, u => q.hop(u, 12)); fillEvery(tP + 1.6, D, 2.3, u => v.hop(u, 12)); put(v, { o: 0 }); tw(v, { o: 1 }, tB + .3, .1); v.eyes(tB, 0, -1).face(tB2 + .3, 'happy').to(tP, 'cheer', .3).to(tP + 1.2, 'rest', .3); q.live(D); v.live(D); /* what is recorded goes into a box beside it, and comes out again */
+    const bx_ = G(p, { x: X[1] + W / 2 + 120, y: 790, o: 0 }), inB = G(bx_), slips_ = Array.from({ length: 4 }, () => put(note_(inB, 0, 0, .62), { o: 0 })); mk('rect', { x: -46, y: -56, width: 92, height: 56, rx: 7, fill: '#36527f', stroke: '#1e3154', 'stroke-width': 5 }, bx_); path(bx_, 'M-46 -56L-62 -74M46 -56L62 -74', { stroke: '#1e3154', 'stroke-width': 7 }); [-18, 18].forEach(x => mk('circle', { cx: x, cy: -28, r: 11, fill: '#b9c9e2', stroke: '#1e3154', 'stroke-width': 4 }, bx_)); popIn(bx_, tB + .5);
+    clockRun(t => slips_.forEach((e, i) => { const rec_ = t >= tB2 && t < tP - .15, play_ = t >= tP + .7 && t < tP + .7 + BAG.at.at(-1), t0 = rec_ ? tB2 : tP + .7, n = (t - t0) / 1.2 - i / 4; if (!rec_ && !play_ || n < 0) return put(e, { x: 0, y: 0, o: 0 }); const q = n % 1, w = rec_ ? q : 1 - q; put(e, { x: 0, y: r1(-140 + 110 * w), o: r1(Math.min(1, 6 * q, 6 * (1 - q))) }); }), D, { tail: true });
+    const vw = G(p); vw.append(v); put(vw, { y: 0 }); tw(vw, { y: -220 }, tB + .3, .35, out); fillEvery(tG + 1, D, 2, (t, i) => thump(says[2], t, 1.05)); S.tools = { lens, bx_, slips_, r, b, g, L1, L2, heard, says, cr, c, tg1, tg2, phase, T0, tC, tP, hit, rec };
+  }],
+
+  ['share', '第四招：大家一起做', (m, D) => {
+    const p = panel(0), hr = hear('share', m, D); floorOn(p, 750); const tP = last(m('pkg', -.05), 1.6), tK = last(tP + .5, hr('套件', -.05)), tM = last(m('many', -.05), tK + .6), tM2 = last(tM + .3, hr('三萬', -.05)), tA = last(m('map', -.05), tM2 + .9), tA2 = last(tA + .9, hr('現成的#1', -.05)), tN = last(m('nav', -.05), tA2 + .8, tA + 2.3), tN2 = last(tN + 1, hr('現成的#2', -.05)), tI = last(m('mine', -.05), tN2 + .9), tJ = last(tI + .3, hr('接上', -.05)), tE = last(tJ + .5, hr('改成', -.05)), tg = trick(p, 3, .1, last(.6, hr('大家', -.05)));
+    /* parts come from everywhere and find their place on the wall; every one has the same plug */
+    const W = G(p), HUE = ['#d8574a', '#e0913c', '#c9a227', '#4f9d5d', '#3b9c9c', '#4a7fc8', '#8a6cc4', '#c75c93', '#77808c', '#a8734e'], at = (i, j) => [708 + i * 92, 76 + j * 92]; mk('rect', { x: 640, y: 20, width: 944, height: 574, rx: 20, fill: '#e3d3b4', stroke: ROOMS.woodDk, 'stroke-width': 6 }, W); slideIn(W, .05, 0, -640, .35); const tiles = [], t0 = .55, dt = Math.max(.02, (tM2 - .5 - t0) / 60);
+    for (let n = 0; n < 60; n++) { const k = n * 37 % 60, i = k % 10, j = Math.floor(k / 10), [x, y] = at(i, j), e = G(p), [sx, sy] = [[-80, 100 + k * 9], [300 + k * 20, -80], [1680, 60 + k * 11], [500 + k * 17, 960]][n % 4], t = t0 + n * dt; mk('rect', { x: -38, y: -8, width: 76, height: 16, rx: 3, fill: '#3a3f47' }, e); path(e, 'M-42 -4H-34M-42 4H-34M34 -4H42M34 4H42', { stroke: ROOMS.brass, 'stroke-width': 4 }); mk('rect', { x: -30, y: -32, width: 60, height: 64, rx: 10, fill: HUE[(i * 7 + j * 3) % 10], stroke: '#fffdf8', 'stroke-width': 4 }, e); mk('circle', { r: 9, fill: '#fff', 'fill-opacity': .75 }, e); put(e, { o: 0 }); tw(e, { o: 1 }, t, .05); moves(e, D, [sx, sy, 1.5], [[t, t + .5, arc([sx, sy, 1.5], [x, y, 1], 40, out)]]); tw(e, { o: .25 }, tA - .1, .3); tiles.push(Object.assign(e, { t })); } p.append(tg); tw(W, { o: .35 }, tA - .1, .3);
+    const pk = pill(p, '別人做好的零件：套件', null, { x: 1112, y: 664, bg: ROOMS.woodDk, size: 44 }), mn = pill(p, '三萬多個', null, { x: 1112, y: 307, bg: CL.ros, size: 90 }); popIn(pk, tP); later(pk, '別人做好的零件：', tK); popIn(mn, tM2); const each = pill(p, '每一版 ROS 分開算', null, { x: 1112, y: 408, bg: '#fffdf8', ink: ROOMS.ink, line: CL.ros, size: 32 }); popIn(each, tM2 + .35); gone(mn, tA - .1, .2); gone(each, tA - .1, .2); gone(pk, tA - .1, .2);
+    /* two are taken down and plugged in: then the car can do it */
+    const F = 750, rig = G(p), SX = [160, 440], SY = 300, SZ = .9, sl = SX.map((x, i) => on(slotBox(rig, ['map', 'route'][i], null, { x, y: SY, s: SZ }))), c = carSide(rig, { x: 300, y: F, u: 1150 }), wire = path(rig, `M160 388V440H440V388M300 440V${F - 226}`, { stroke: '#a3988a', 'stroke-width': 7 }), wl = [[0, tA + .75], [1, tN + .75]].map(([i, t]) => { const e = path(rig, `M${SX[i]} 388V440H300V${F - 226}`, { stroke: ROOMS.violet, 'stroke-width': 9 }, { d: 0 }); draw(e, t, .35); return e; });
+    const go = [['map', tA], ['route', tN]].map(([k, t], i) => { const [x, y] = at(i ? 5 : 1, 3), e = partBox(rig, k, { s: .4, o: 0, label: i ? '走過去' : '畫地圖' }); tw(e, { o: 1 }, t, .05); moves(e, D, [x, y, .42], [[t, t + .18, arc([x, y, .42], [x, y, .75])], [t + .2, t + .75, arc([x, y, .75], [SX[i], SY, SZ], 60)]]); act(e, t + .8, D); sparkle(rig, SX[i], SY, t + .75, { r: 130 }); return e; });
+    const rx = t => { const a = tN + 1.15; return t < a ? 0 : 33 * (1 - Math.cos((t - a) * 1.9)); }; clockRun(t => { const x = rx(t); put(rig, { x: r1(x) }); c.roll(x / 1150); }, D, { tail: true }); const see_ = G(rig, { x: 300 + c.eyeAt[0], y: F + c.eyeAt[1], o: 0 }), sw = path(see_, 'M0 0L150 -26V26Z', { fill: '#ff9a2e', 'fill-opacity': .4, stroke: 'none' }); tw(see_, { o: 1 }, tA + 1.1, .15); clockRun(t => put(see_, { r: r1(16 * Math.sin(t * 5)) }), D, { tail: true });
+    /* what they do: chapter 14's map as it grew, chapter 15's drive on the finished one */
+    const M = [[664, 90, 440, 404], [1122, 90, 440, 404]].map((bx, i) => { const g = G(p), F_ = mapCard(g, bx), t = [tA + .85, tN + .85][i], t2 = [tA2, tN2][i], n = pill(g, ['畫地圖', '自己走過去'][i], '現成的', { x: bx[0] + 220, y: 546, bg: i ? PART.route.dark : PART.place.dark, size: 38 }); on(n); popIn(g, t - .1, .3); st(g).s = 1; put(g, { s: 1, o: 0 }); later(n, null, last(t + .35, t2)); let d = null, stg = null, u = null; if (i) { d = drive(F_); const e = last(t + 2.4, tE + .6), U = [[0, 0], [t + .3, 0], [e, NAV.arrived], [e + 9, NAV.arrived]]; u = pw(...U); clockRun(v => d.to(u(v)), D, { tail: true }); badges(p, [[t + .3, 0], [e, NAV.arrived], [e + 1, NAV.arrived]], D); } else { put(F_.pic, { o: 0 }); stg = mapStages(F_.low, F_.V); stg.forEach((e, j) => tw(e, { o: 1 }, j < 2 ? t + .15 + j * .55 : last(t + 1.25, last(t + .35, t2) + .35), .25)); } return { g, F_, d, stg, u, n }; });
+    const mine = pill(p, '接上，再改成自己要的樣子', null, { x: 1112, y: 664, bg: CL.good, size: 46 }); popIn(mine, tJ); later(mine, '接上，', tE); put(go[1].body, { c_fill: PART.route.body }); tw(go[1].body, { c_fill: '#e3a21a' }, tE + .1, .4); const star = G(go[1], { x: 66, y: -66, o: 0 }); path(star, 'M0 -30L9 -10L30 -8L14 7L19 28L0 17L-19 28L-14 7L-30 -8L-9 -10Z', { fill: '#fff6c2', stroke: '#8a6414', 'stroke-width': 5 }); popIn(star, tE + .3); go.forEach((e, i) => thumpAt(e, tJ + i * .12, SZ, 1.1));
+    const a = student(p, TWO, 570, 790, .56); a.eyes(.3, .5, -.8).to(tA - .1, 'pointL', .3).to(tA + .9, 'rest', .3).hop(tA + .8, 14).face(tA + .8, 'happy').to(tN - .1, 'pointL', .3).to(tN + .9, 'cheer', .3).hop(tN + .9, 16).to(tE - .2, 'reachL', .3).to(tE + .7, 'rest', .3).hop(tE + .5, 14).live(D); S.share = { tg, go, M, sl, tiles, pk, mn, mine, rig, rx, star, wl, c };
+  }],
+
+  ['q2', '小測驗', (m, D) => {
+    const p = panel(0), hr = hear('q2', m, D); floorOn(p, 700); const g = restaurant(p, {}), tJ = last(m('job', -.05), 1.2), tS = last(tJ + .4, hr('送餐', -.05)), tQ = last(m('what', -.05), tS + .8), dw = G(g), cw = G(dw), qw = G(p); cw.append(g.car, g.tray); g.tables.forEach((e, i) => dropIn(e, .15 + i * .15, 300, .25));
+    /* it comes in with its tray; it looks one way and the other, and does not know where to go */
+    const tIn = Math.max(.8, Math.min(2.2, tQ - tJ - .6)), x = t => -420 + 420 * soft(clamp01((t - tJ) / tIn)) + (t > tQ ? 16 * Math.sin((t - tQ) * 2.6) : 0); clockRun(t => { const v = x(t); put(cw, { x: r1(v) }); g.car.roll((v + (st(dw).x || 0)) / 900); }, D, { tail: true }); const nm = pill(p, '送餐的機器人', null, { x: 200, y: 380, bg: CL.ros, size: 40, point: 16 }); const nw = G(cw); nw.append(nm); popIn(nm, last(tJ + tIn * .5, tS)); const q = bigQ(qw, 560, 330, 130); popIn(q, tQ); clockRun(t => put(qw, { y: r1(-7 * Math.abs(Math.sin(t * 3))) }), D, { tail: true });
+    S.q2 = { g, dw, cw, q, qw, nm, show: () => { fx(qw, { o: 0 }, 0, .2); fx(nw, { o: 0 }, 0, .2); const e = S.q2.slip = order(p, 590, 330, 1); put(e, { o: 0, s: .6 }); fx(e, { o: 1, s: 1 }, .2, .4, back); tableNo(g, 2).forEach(n => { put(n, { o: 0 }); fx(n, { o: 1 }, .4, .3); }); fx(dw, { x: 500 }, .8, 1.4, soft); fxp(() => g.car.roll(((st(cw).x || 0) + (st(dw).x || 0)) / 900), .8, 1.4); } };
+  }, { ask: done => quiz(Q_CARD, [Q2], done, bi('小測驗', 'Quick check')) }],
+
+  ['wide', '用在哪裡', (m, D) => {
+    const p = panel(0), hr = hear('wide', m, D); floorOn(p, 730); const tO = last(m('own', -.05), 1.4), tK = last(tO + .3, hr('只有', -.05)), tG = last(tK + .5, hr('送去', -.05)), tW = last(m('where', -.05), tG + 1.9), A = G(p), g = restaurant(A, { x0: 60, floor: 730, xs: [800, 1080, 1360] }); popIn(pill(A, '自己寫：送餐的流程', null, { x: 800, y: 80, bg: CL.good, size: 52 }), .1); tableNo(g, 2); const e = order(A, 420, 330, 1.15); slideIn(e, last(.5, hr('流程', -.05)), -640, 0, .35);
+    const arcP = path(A, 'M330 560C620 420 1180 400 1400 500', { stroke: CL.good, 'stroke-width': 9 }, { d: 0 }), hd = path(A, 'M1372 470L1404 502L1362 512', { stroke: CL.good, 'stroke-width': 9 }); const dA = Math.max(.5, Math.min(1.9, tG - tO - .4)); draw(arcP, tO, dA, soft); put(hd, { o: 0 }); tw(hd, { o: 1 }, tO + dA - .05, .08); const only = pill(A, '只有你知道，送去哪一桌', null, { x: 1000, y: 260, bg: '#fffdf8', ink: ROOMS.ink, line: CL.good, size: 40 }); popIn(only, tK); later(only, '只有你知道，', tG);
+    /* to table 3, the tray goes on the table, and back to the kitchen */
+    const d1 = last(.8, Math.min(1.5, (tW - tG - .5) * .5)), d2 = Math.max(.5, tW - tG - d1 - .45), xx = t => 990 * soft(clamp01((t - tG) / d1)) - 990 * soft(clamp01((t - tG - d1 - .4) / d2)); clockRun(t => { put(g.car, { x: r1(150 + xx(t)) }); g.car.roll(xx(t) / 900); }, D, { tail: true }); moves(g.tray, D, [134, 544], [[tG, tG + d1 + .05, (q, u) => [134 + xx(u), 544]], [tG + d1 + .05, tG + d1 + .35, arc([1124, 544], [1360, 594], 30)]]); tw(A, { o: 0 }, tW - .1, .2);
+    const B = G(p); mk('rect', { x: -10, y: -10, width: 1620, height: 920, fill: CL.wall }, B); fadeIn(B, tW - .1, .2); const wq = pill(B, 'ROS 用在哪裡？', null, { x: 800, y: 56, bg: CL.ros, size: 48 }); popIn(wq, tW); const ts = []; ['ware', 'sea', 'air', 'space'].forEach((k, i) => ts.push(last(m(k, -.05), (ts[i - 1] ?? tW) + .7)));
+    ts.forEach((t, i) => { const e = G(B, { x: 22 + i * 394 + 187, y: 381 }); mk('rect', { x: -180, y: -258, width: 360, height: 516, rx: 22, fill: '#fffdf8', 'fill-opacity': .6, stroke: '#b5aa9a', 'stroke-width': 6, 'stroke-dasharray': '20 14' }, e); T(e, '?', { y: 50, size: 140, weight: 800, fill: '#c6bda9', anchor: 'middle' }); popIn(e, tW + .25 + i * .15); fillEvery(tW + 1.3 + i * .2, t, 1.2, u => thump(e, u, 1.04)); tw(e, { o: 0 }, t + .32, .08); });
+    const sc = WORLD.map(([name, paint], i) => { const x = 22 + i * 394, w = 374, h = 530, g_ = G(B), c = clipTo(g_, [x, 116, w, h], 22), q = G(c, { x, y: 116 }); paint(q, w, h, D); mk('rect', { x, y: 116, width: w, height: h, rx: 22, fill: 'none', stroke: '#fffdf8', 'stroke-width': 8 }, g_); on(pill(g_, name, null, { x: x + w / 2, y: 116 + h - 34, bg: CL.ros, size: 40 })); slideIn(g_, ts[i], 0, i % 2 ? -680 : 820, .4); return g_; });
+    const tF = last(m('firms', -.05), ts[3] + 1.2), f = pill(B, '用 ROS 的公司：已經知道一千五百多家', null, { x: 800, y: 716, bg: CL.good, size: 46 }); popIn(f, tF); later(f, '用 ROS 的公司：', last(tF + .7, hr('已經', -.05))); S.wide = { f, sc, A, B, only, g, xx, slip: e, ts, tG, d1 };
+  }],
+
+  ['course', '這學期的路', (m, D) => {
+    const p = panel(0), hr = hear('course', m, D); plain(p); const tS = last(m('start', -.05), 2.4), tT = last(tS + .5, hr('topic', -.05)), tM = last(m('sim', -.05), tT + .5), tM1 = last(tM + .1, hr('模型', -.08)), tM2 = last(tM1 + .3, hr('模擬', -.05)), tA = last(m('map', -.05), tM2 + .5), tA2 = last(tA + .1, hr('畫', -.05)), tG = last(m('go', -.05), tA2 + .8), tG2 = last(tG + .3, hr('自己', -.05)), t2 = last(m('two', -.05), tG2 + 1.4), t22 = last(t2 + .5, hr('Ross', -.05)), tY = last(m('why', -.05), t22 + .7), tY2 = last(tY + .5, hr('另外', -.05));
+    /* the weeks: 14 of them, W03 to W16; a small car goes along */
+    const x0 = 40, wk = 108.5; mk('rect', { x: 24, y: 40, width: 1552, height: 142, rx: 20, fill: '#fff', 'fill-opacity': .5 }, p); const wks = Array.from({ length: 14 }, (_, i) => { const e = T(p, `W${String(3 + i).padStart(2, '0')}`, { x: x0 + (i + .5) * wk, y: 164, size: 26, weight: 700, fill: i === 8 ? '#a3988a' : ROOMS.dim, anchor: 'middle' }); fadeIn(e, .2 + i * .1, .15); return e; });
+    const bar = (a, b, w, c, t, d = .3) => { const X = x0 + (a - 3) * wk + 3, W = (b - a + 1) * wk - 6, g = G(p), y = 56; mk('rect', { x: X, y, width: W, height: 74, rx: 14, fill: '#fffdf8', stroke: '#cbbd9f', 'stroke-width': 4 }, g); const grey = T(g, w, { x: X + W / 2, y: y + 49, size: 32, weight: 800, fill: '#a3988a', anchor: 'middle' }); fadeIn(g, .3 + (a - 3) * .1, .2); if (t == null) return g; const f = put(mk('rect', { x: X, y, width: 0, height: 74, rx: 14, fill: c }, g), { a_width: 0 }), white = T(g, w, { x: X + W / 2, y: y + 49, size: 32, weight: 800, fill: '#fff', anchor: 'middle', o: 0 }); tw(f, { a_width: W }, t, d, soft); tw(grey, { o: 0 }, t + d * .45, .08); tw(white, { o: 1 }, t + d * .45 + .06, .1); return Object.assign(g, { f, t, white, W }); };
+    const bars = [bar(3, 9, '先學 node 和 topic', CL.ros, tS, Math.min(2.6, tM1 - tS - .2)), bar(10, 10, '模型', '#8a5a1c', tM1), bar(12, 12, '模擬器', '#8a5a1c', tM2), bar(13, 13, '地圖', PART.place.dark, tA2), bar(14, 14, '走過去', PART.route.dark, tG2)]; bar(15, 16, '網頁、影像'); fadeIn(T(p, '停課', { x: x0 + 8.5 * wk, y: 104, size: 28, weight: 600, fill: '#a3988a', anchor: 'middle' }), 1.1, .2);
+    const wkX = n => x0 + (n - 2.5) * wk, mc = car(p, { x: wkX(3) - 60, y: 201, u: 130 }); popIn2(mc, 1.6, 1, .3); const M_ = [[tS, wkX(3)], [bars[0].t + Math.min(2.6, tM1 - tS - .2), wkX(9), Math.min(2.6, tM1 - tS - .2)], [tM1 + .3, wkX(10)], [tM2 + .3, wkX(12)], [tA2 + .3, wkX(13)], [tG2 + .3, wkX(14)]]; clockRun(t => { let v = wkX(3) - 60, pt = 0; for (const [q, x, d = .5] of M_) { if (t >= q) { v = x; pt = q; } else { v += (x - v) * soft(clamp01((t - Math.max(pt, q - d)) / Math.max(.1, q - Math.max(pt, q - d)))); break; } } put(mc, { x: r1(v) }); }, D, { tail: true });
+    /* the car grows its parts, in the places of the first beat */
+    const F = 760, X = [138, 338, 538, 738], Y = 330; mk('rect', { x: 24, y: F, width: 830, height: 8, rx: 4, fill: ROOMS.floorC }, p); const c = carSide(p, { x: 238, y: F, u: 980 }); slideIn(c, .3, -400, 0, .5); clockRun(t => c.roll(t < .8 ? (t - .8) * .5 : Math.max(0, t - tG2) * .12), D, { tail: true }); const sl = KEYS.map((k, i) => popIn2(slotBox(p, k, null, { x: X[i], y: Y }), .9 + i * .2, .98, .3));
+    const bus = path(p, `M238 ${F - 196}V490M238 490H138V440M238 490H738V440M338 490V440M538 490V440`, { stroke: ROOMS.violet, 'stroke-width': 9 }, { d: 0 }); draw(bus, tS + .1, .6); const bn = pill(p, 'topic', null, { x: 438, y: 490, bg: ROOMS.violetDk, size: 34 }); popIn(bn, tT); const run = [0, 1, 2].map(i => note_(p, 0, 490, .55)); clockRun(t => run.forEach((e, i) => { const q = ((t - tT) / 2.4 + i / 3) % 1, xx = 250 + 480 * q; put(e, { x: r1(xx), o: t > tT + .4 && Math.abs(xx - 438) > 82 ? 1 : 0 }); }), D, { tail: true });
+    const T0 = { motor: tM1 + .12, laser: tM2 + .12, place: tA2 + .15, route: tG }; sl.forEach((e, i) => act(e.ic, 1.6, D, T0[KEYS[i]])); const P = KEYS.map((k, i) => { const e = partBox(p, k, { x: X[i], y: Y, s: .98, o: 0, plugs: null }); dropIn(e, T0[k], 170, .25); act(e, T0[k] + .4, D); return e; });
+    /* the map grows as it did in week 13's recording, then week 14's drive */
+    const box = [900, 226, 676, 546], M = G(p, { o: 0 }), F_ = mapCard(M, box), d = drive(F_), stg = mapStages(F_.low, F_.V), ph = G(p, { x: box[0] + box[2] / 2, y: box[1] + box[3] / 2 }); mk('rect', { x: -330, y: -265, width: 660, height: 530, rx: 18, fill: '#fffdf8', 'fill-opacity': .6, stroke: '#b5aa9a', 'stroke-width': 6, 'stroke-dasharray': '20 14' }, ph); const pf = G(ph, { y: 60, s: 2 }); path(pf, 'M0 0V-62', { stroke: '#b5aa9a', 'stroke-width': 6 }); path(pf, 'M0 -62L46 -47L0 -32Z', { fill: '#b5aa9a', stroke: '#b5aa9a', 'stroke-width': 3 }); popIn(ph, 1.4); fillEvery(2.6, tA, 1.6, t => thumpAt(pf, t, 2, 1.12)); tw(ph, { o: 0 }, tA + .1, .1); p.append(M); F_.low.append(d.pl, d.tr); put(F_.pic, { o: 0 }); tw(M, { o: 1 }, tA, .2); stg.forEach((e, i) => tw(e, { o: 1 }, tA2 + i * Math.min(.45, (tG - tA2 - .1) / 3), .2)); [d.pl, d.fl].forEach(e => put(e, { o: 0 })); popIn(d.fl, tG + .1, .3); tw(d.pl, { o: 1 }, tG + .25, .2); d.c.live(D); const tEnd = last(tG2 + 4, D - .8), U = [[0, 0], [tG2, 0], [tEnd, NAV.arrived], [tEnd + 5, NAV.arrived]], u = pw(...U); clockRun(t => d.to(u(t)), D, { tail: true }); badges(p, [[tG2, 0], [tEnd, NAV.arrived]], D);
+    const w2 = pill(p, '我們用的：ROS 2', null, { x: 640, y: 600, bg: CL.ros, size: 50 }), y2 = pill(p, '為什麼是 2？', '另外一章再說', { x: 610, y: 690, bg: '#fffdf8', ink: ROOMS.ink, line: CL.ros, size: 34 }); popIn(w2, t2); later(w2, '我們用的：', t22); popIn(y2, tY); later(y2, null, tY2); S.course = { P, d, u, U, bars, bn, stg, w2, y2, mc, sl, M, T0, tEnd, F_ };
+  }],
+
+  ['wrap', '整理', (m, D) => {
+    const p = panel(0), hr = hear('wrap', m, D); plain(p); const W = 776, H = 372, at = [[16, 16], [808, 16], [16, 400], [808, 400]], say = [['有了 ROS，', '不用每次從零開始'], ['大程式，', '拆成小的 node'], ['統一的格式，', '接得起來'], ['工具和套件，', '大家一起用']], C_ = [CL.ros, TRICKC[0], TRICKC[1], TRICKC[3]], tk = []; ['one', 'two', 'three', 'four'].forEach((k, i) => tk.push(last(m(k, -.05), i ? tk[i - 1] + 1.8 : .9))); const t_ = [hr('不用', -.05), hr('拆', -.05), hr('接得', -.05), hr('大家', -.05)].map((w, i) => last(tk[i] + .5, w));
+    const hi = pill(p, '整理一下', null, { x: 800, y: 390, bg: CL.ros, size: 64 }); popIn(hi, last(.1, hr('整理', -.05))); gone(hi, tk[0] - .15, .15);
+    const sg = [], g = at.map(([x, y], i) => { const e = G(p); mk('rect', { x, y, width: W, height: H, rx: 18, fill: '#fffdf8', stroke: '#e0d8c6', 'stroke-width': 4 }, e); const s_ = on(stepTag(e, i + 1, say[i][0] + say[i][1], { x: x + 46, y: y + 50, color: C_[i], size: 36 })); later(s_.pill, say[i][0], t_[i], 'left'); sg.push(s_.pill); slideIn(e, tk[i], 0, i < 2 ? -420 : 420, .3); return e; });
+    /* 1: nobody has to make that wheel again; a good one is there */
+    let z1, z2, z3, z4; { const e = g[0], w = G(e, { x: 170, y: 236 }), bw = badWheel(w, 0, 0, 78, 0), t = t_[0]; clockRun(q => { put(bw, { r: Math.round(Math.min(q, t) * 60) }); put(w, { y: r1(236 - (q < t ? 8 * Math.abs(Math.sin(q * 2.4)) : 0)) }); }, D, { tail: true }); z1 = { x_: popIn(cross(e, 232, 166, 30), t), pt: partBox(e, 'motor', { x: 560, y: 236, s: 1.05 }) }; arrowGrow(e, [292, 236], [378, 236], CL.good, t + .25, { w: 10 }); popIn2(z1.pt, t + .35, 1.05, .3); act(z1.pt, t + .7, D); }
+    /* 2: the big one breaks into four */
+    { const e = g[1], b = G(e), t = t_[1], P = KEYS.map((k, i) => { const h0 = [905 + (i % 2) * 90, 195 + (i >> 1) * 90, .46], q = partBox(e, k, { s: .46, plugs: null, o: 0 }), z = [900 + i * 197, 250, .84], v = t + i * .1; tw(q, { o: 1 }, t, .05); moves(q, D, h0, [[v, v + .4, arc(h0, z, 40)]]); act(q, v + .5, D); return q; }); mk('rect', { x: 850, y: 150, width: 180, height: 180, rx: 20, fill: '#8a7f74', stroke: '#544c44', 'stroke-width': 6 }, b); T(b, '大程式', { x: 940, y: 256, size: 44, weight: 800, fill: '#fff', anchor: 'middle' }); e.append(b); shake(b, t - .3, 6, 0); tw(b, { o: .001 }, t, .08); z2 = { b, P }; }
+    /* 3: the plugs go in, the slips run */
+    { const e = g[2], t = t_[2], a = partBox(e, 'laser', { x: 150, y: 610, s: .92 }), b = partBox(e, 'place', { x: 658, y: 610, s: .92 }), q = pipe(e, 262, 546, 610, '', { h: 74 }); moves(a, D, [143, 610], [[t - .15, t + .1, arc([143, 610], [150, 610])]]); moves(b, D, [664, 610], [[t - .15, t + .1, arc([664, 610], [658, 610])]]); const pw_ = q; moves(pw_, D, [262, 880], [[tk[2] + .3, t - .05, arc([262, 880], [262, 610], 0, out)]]); traffic(pw_, t + .15, D, { n: 2, every: 1.8 }); sparkle(e, 404, 610, t + .05, { r: 120 }); act(a, t + .2, D); act(b, t + .2, D); z3 = { a, b, q: pw_ }; }
+    /* 4: a tool, and parts that others made */
+    { const e = g[3], t = t_[3], r = shotFrame(e, 'RViz', '真的畫面', { x: 850, y: 492, w: 300, h: 216 }); mk('image', { href: 'img/rviz.png', x: 850, y: 542, width: 300, height: 216, preserveAspectRatio: 'none', 'data-key': 'rviz' }, r); const P = ['map', 'route', 'motor'].map((k, i) => { const x = 1240 + i * 128, q = partBox(e, k, { x, y: 622, s: .62, plugs: null, label: ['畫地圖', '走過去', '馬達'][i] }); dropIn(q, last(tk[3] + .4, hr('套件', -.1)) + i * .18, 300, .25); act(q, t, D); fillEvery(t + i * .3, D, 1.4, v => thumpAt(q, v, .62, 1.08)); return q; }); z4 = { P }; }
+    S.wrap = { g, sg, z1, z2, z3, z4, hi, t_ };
+  }],
+
+  ['final1', '本章練習', () => { panel(0); }, { ask: done => quiz(SCREEN, PRACTICE, done, bi('本章練習', 'Chapter practice')) }],
+  ['finish', '完成', () => { panel(0); }, { ask: finishCard }],
+].map(([id, title, run, extra]) => ({ id, title, run, ...extra }));
+
+/* ============================== the questions ============================== */
+/* Card texts are bi(Chinese, English). */
+const Q1 = { id: 'c-ubuntu', prompt: [bi(['電腦裝了 ROS，', nowrap('還需要 Ubuntu 嗎？')], ['A computer has ROS on it. ', nowrap('Does it still need Ubuntu?')])],
+  build: choice([[bi('不用，ROS 自己就是作業系統', 'No, ROS is an operating system itself')], [bi('需要，ROS 裝在 Ubuntu 上面', 'Yes, ROS is installed on top of Ubuntu')], [bi('不用，ROS 是一種程式語言', 'No, ROS is a programming language')]], 1,
+    bi('ROS 裝在 Ubuntu 上面。開機、管檔案、管網路，都還是 Ubuntu 做。', 'ROS is installed on top of Ubuntu. Starting up, files and the network are still the work of Ubuntu.'),
+    [bi('名字裡有作業系統，可是開機、管檔案、管網路，還是 Ubuntu 在做。', 'The name says operating system, but starting up, files and the network are still handled by Ubuntu.'), null, bi('程式用 Python 或 C++ 寫。ROS 是這些程式一起用的平台，不是語言。', 'Programs are written in Python or C++. ROS is the platform they share, not a language.')], () => S.q1.show()) };
+const Q2 = { id: 'c-own', prompt: [bi(['要做一台送餐的機器人，', nowrap('哪一部分最需要自己寫？')], ['You build a robot that delivers food. ', nowrap('Which part do you most need to write yourself?')])],
+  build: choice([[bi('畫餐廳的地圖', 'Making a map of the restaurant')], [bi('避開椅子，走到桌邊', 'Getting to the table without hitting chairs')], [bi('哪一桌點了餐，送完回哪裡', 'Which table ordered, and where to go afterwards')]], 2,
+    bi('這件事每家餐廳都不一樣，只有你知道，所以要自己寫。', 'This is different in every restaurant and only you know it, so you write it yourself.'),
+    [bi('畫地圖已經有現成的套件，拿來用就好。', 'There is already a package that makes maps. You can simply use it.'), bi('避開東西、走到目標，也有現成的套件。', 'There is also a package that avoids things and drives to a goal.'), null], () => S.q2.show()) };
+const PRACTICE = [
+  { id: 'p-names', prompt: [bi('下面這三樣，各叫什麼名字？', 'What is each of these three called?')],
+    build: grid([
+      { parts: [bi('有名字的通道', 'A channel with a name')], ans: ['topic'], why: bi('topic 是有名字的通道，資料從這裡送過去。', 'A topic is a channel with a name. The data is sent through it.') },
+      { parts: [bi('照講好的格式寫的資料', 'Data written in an agreed format')], ans: ['message'], why: bi('message 是照講好的格式寫的資料。', 'A message is data written in an agreed format.') },
+      { parts: [bi('只做一件事的小程式', 'A small program that does one thing')], ans: ['node'], why: bi('node 是只做一件事的小程式。', 'A node is a small program that does one thing.') },
+    ], [['node', 'node'], ['topic', 'topic'], ['message', 'message']], { multi: false, text: true }) },
+  { id: 'p-laser', prompt: [bi(['雷射壞了，換成別家的。照 ROS 的做法，', nowrap('通常要換哪一個程式？')], ['The laser broke and you put in one from another maker. With ROS, ', nowrap('which program do you usually have to change?')])],
+    build: choice([[bi('避障的 node', 'The node that avoids things')], [bi('全部的 node，都要重寫', 'All the nodes have to be written again')], [bi('讀雷射的 node', 'The node that reads the laser')]], 2,
+      bi('它把新雷射的資料，寫成一樣的格式再送出來。後面的程式，通常不用改。', 'It writes the data of the new laser in the same format and sends it out. The programs behind it can usually stay as they are.'),
+      [bi('避障的 node 只看送來的資料，不管是哪一顆雷射。格式一樣，通常不用改。', 'This node only looks at the data it gets, not at which laser sent it. If the format is the same, it can usually stay as it is.'), bi('不用全部重寫。每個 node 只做一件事，只換讀雷射的那一個。', 'Not all of them. Each node does one thing, so you change only the one that reads the laser.'), null]) },
+  { id: 'p-given', prompt: [bi(['下面哪一個，ROS 沒有給你，', nowrap('要自己準備？')], ['Which of these does ROS not give you, ', nowrap('so that you have to get it yourself?')])],
+    build: choice([[bi('馬達和輪子', 'The motors and wheels')], [bi('看資料的工具（RViz）', 'A tool to look at the data (RViz)')], [bi('錄資料的工具（rosbag）', 'A tool to record the data (rosbag)')]], 0,
+      bi('ROS 是軟體。機器人的馬達、輪子，要自己準備。畫面上的「馬達」零件，是控制馬達的程式。', 'ROS is software. The motors and wheels of the robot are up to you. The motor part in the pictures is the program that controls the motors.'),
+      [null, bi('RViz 是 ROS 現成的工具，直接拿來用。', 'RViz is a ready-made ROS tool. You can simply use it.'), bi('rosbag 是 ROS 現成的工具，直接拿來用。', 'rosbag is a ready-made ROS tool. You can simply use it.')]) },
+];
+boot();
+</script>
+</body>
+</html>

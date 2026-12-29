@@ -15,6 +15,10 @@
   const reset = s => { k = 0; return s; };
 
   window.UNIT_ART = [
+    // W01 認識 ROS: four parts, the same plug on every side; they are pushed together and the data runs through.
+    reset([0, 1, 2, 3].map(i => P(`M${236 + i * 92} 72h56v56h-56Z`) + (i < 3 ? P(`M${292 + i * 92} 90h12v20h-12M${328 + i * 92} 90h-12v20h12M${304 + i * 92} 95h12M${304 + i * 92} 105h12`, 'a') : '')).join('') +
+      C(264, 100, 11) + P('M264 93v7l5 4') + P('M356 118c-14-16-11-30 0-30s14 14 0 30Z') + P('M434 114c10-24 18 4 28-22') + C(540, 100, 13) + P('M540 87v26M527 100h26') +
+      `<rect class="t hop" x="-7" y="-5" width="14" height="10" rx="2" fill="currentColor" stroke="none" style="--k:${k++};offset-path:path('M240 60H560')"/>`),
     // W04 第一個 ROS 2 程式: two nodes joined by the /chatter tube, a message riding from talker to listener.
     reset(P('M236 72h86v60h-86Z') + P('M498 72h86v60h-86Z') + P('M322 94H498M322 110H498', 'a') +
       Tx(279, 108, 'talker', 18, '', 'middle') + Tx(541, 108, 'listener', 18, '', 'middle') + Tx(410, 80, '/chatter', 20, '', 'middle') +
