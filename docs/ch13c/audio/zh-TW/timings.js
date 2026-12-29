@@ -112,11 +112,14 @@ window.TIMINGS = {
   ]
  },
  "index": {
-  "dur": 15.144,
+  "dur": 24.96,
   "marks": {
    "zero": 4.594,
    "ccw": 7.239,
-   "ninety": 12.274
+   "ninety": 12.274,
+   "own": 15.526,
+   "other": 18.488,
+   "start": 21.186
   },
   "cues": [
    [
@@ -134,6 +137,14 @@ window.TIMINGS = {
    [
     12.274,
     "\u7b2c 90 \u500b\uff0c\u5c31\u662f\u5de6\u908a\u3002"
+   ],
+   [
+    15.526,
+    "\u9019\u662f\u9019\u4e00\u9846\u96f7\u5c04\u3002"
+   ],
+   [
+    18.488,
+    "\u63db\u4e00\u9846\uff0c\u6578\u5b57\u7684\u500b\u6578\uff0c\u548c\u958b\u59cb\u7684\u65b9\u5411\uff0c\u90fd\u53ef\u80fd\u4e0d\u4e00\u6a23\u3002"
    ]
   ]
  },
@@ -469,14 +480,14 @@ window.TIMINGS = {
   ]
  },
  "wrap": {
-  "dur": 34.896,
+  "dur": 33.336,
   "marks": {
    "one": 1.925,
-   "two": 8.549,
-   "three": 15.439,
-   "four": 21.111,
-   "five": 24.697,
-   "six": 29.022
+   "two": 8.572,
+   "three": 13.899,
+   "four": 19.564,
+   "five": 23.145,
+   "six": 27.468
   },
   "cues": [
    [
@@ -488,23 +499,23 @@ window.TIMINGS = {
     "Gazebo \u662f\u73bb\u7483\u7bb1\uff0c\u8cc7\u6599\u90fd\u5f9e bridge \u9032\u51fa\u3002"
    ],
    [
-    8.549,
-    "\u96f7\u5c04\u662f 360 \u500b\u6578\u5b57\uff0c\u7b2c 0 \u500b\u662f\u6b63\u524d\u65b9\u3002"
+    8.572,
+    "\u96f7\u5c04\u7684\u6bcf\u4e00\u500b\u6578\u5b57\uff0c\u90fd\u6709\u81ea\u5df1\u7684\u65b9\u5411\u3002"
    ],
    [
-    15.439,
+    13.899,
     "\u96f7\u5c04\u7167\u4e0d\u5230\u7684\u6771\u897f\uff0c\u7a0b\u5f0f\u5c31\u4e0d\u77e5\u9053\u3002"
    ],
    [
-    21.111,
+    19.564,
     "\u96e2\u958b\u4ee5\u524d\uff0c\u5148\u9001\u901f\u5ea6 0\u3002"
    ],
    [
-    24.697,
+    23.145,
     "\u9019\u500b\u53f8\u6a5f\uff0c\u4e0d\u8a18\u5f97\u81ea\u5df1\u8d70\u904e\u54ea\u88e1\u3002"
    ],
    [
-    29.022,
+    27.468,
     "\u4e0b\u4e00\u7ae0\uff0c\u6211\u5011\u628a\u770b\u5230\u7684\u6771\u897f\uff0c\u756b\u6210\u5730\u5716\u3002"
    ]
   ]

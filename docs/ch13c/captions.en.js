@@ -29,7 +29,9 @@ window.CAPTIONS.en = {
   "Which number is which direction?",
   "Number 0 is straight ahead.",
   "Then count to the left, one degree at a time.",
-  "Number 90 is the left side."
+  "Number 90 is the left side.",
+  "That is how this laser does it.",
+  "Another laser may give a different number of readings, and start in a different direction."
  ],
  "q1": [
   "Quick check.",
@@ -108,7 +110,7 @@ window.CAPTIONS.en = {
  "wrap": [
   "Let's sum up.",
   "Gazebo is a glass box, and all the data goes in and out through the bridge.",
-  "The laser gives 360 numbers, and number 0 is straight ahead.",
+  "Each number from the laser has its own direction.",
   "What the laser cannot reach, the program does not know about.",
   "Before leaving, send a speed of 0.",
   "This driver does not remember where it has been.",
