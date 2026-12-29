@@ -43,6 +43,12 @@
     reset(P('M268 140V84M262 92L268 82L274 92') + P('M268 140H324M316 134L326 140L316 146') + Tx(256, 92, 'y', 18, 'a', 'middle') + Tx(334, 146, 'x', 18, 'a') +
       P('M288 124Q396 168 486 112', 'a') + P('M500 104L460 66M468 67L459 65L461 74') + P('M500 104L540 66M531 66L541 65L539 74') + Tx(450, 62, 'y', 18, 'a', 'middle') + Tx(552, 66, 'x', 18, 'a') +
       Tx(268, 166, 'map', 18, '', 'middle') + Tx(508, 130, 'base_link', 18, '', 'middle') + P('M352 84h72v28h-72Z') + Tx(388, 104, '3, 1', 18, '', 'middle')),
+    // W12 Gazebo: a glass box with the car and pillars in it; the scan goes out through the window, the driver's speed comes back in.
+    reset(P('M236 54h192v96h-192Z') + P('M246 80L266 60M246 96L282 60', 'a faint') + P('M256 100h40v26h-40Z') + C(286, 113, 6) + P('M296 110L340 90M296 113H376M296 116L340 130', 'a') +
+      C(350, 86, 9) + C(350, 134, 9) + P('M376 98v30', 'a') + P('M418 76h22v52h-22Z') + P('M418 102h22') +
+      P('M446 88H512M502 82L512 88L502 94', 'a') + P('M512 116H446M456 110L446 116L456 122', 'a') + Tx(479, 76, 'scan', 17, '', 'middle') + Tx(479, 140, 'cmd_vel', 17, '', 'middle') +
+      C(554, 102, 28) + C(554, 102, 7) + P('M526 102H547M561 102H582M554 109V130') +
+      `<rect class="t hop" x="-9" y="-6" width="18" height="12" rx="2" fill="currentColor" stroke="none" style="--k:${k++};offset-path:path('M450 88H506')"/>`),
     // W13 SLAM: squared paper with a wall already inked, and the car's beam reaching the next cell of it.
     reset([0, 1, 2, 3, 4, 5].map(i => P(`M250 ${52 + i * 20}H570`, 'a faint')).join('') + [...Array(17).keys()].map(i => P(`M${250 + i * 20} 52V152`, 'a faint')).join('') +
       [[250, 112], [250, 92], [270, 72], [290, 52], [310, 52], [330, 52], [350, 52], [370, 52], [390, 52], [410, 52], [430, 52]].map(([x, y]) => `<rect class="t" style="--k:${k++}" x="${x}" y="${y}" width="20" height="20" fill="currentColor" stroke="none"/>`).join('') +
