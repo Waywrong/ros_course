@@ -19,6 +19,10 @@
     reset([0, 1, 2, 3].map(i => P(`M${236 + i * 92} 72h56v56h-56Z`) + (i < 3 ? P(`M${292 + i * 92} 90h12v20h-12M${328 + i * 92} 90h-12v20h12M${304 + i * 92} 95h12M${304 + i * 92} 105h12`, 'a') : '')).join('') +
       C(264, 100, 11) + P('M264 93v7l5 4') + P('M356 118c-14-16-11-30 0-30s14 14 0 30Z') + P('M434 114c10-24 18 4 28-22') + C(540, 100, 13) + P('M540 87v26M527 100h26') +
       `<rect class="t hop" x="-7" y="-5" width="14" height="10" rx="2" fill="currentColor" stroke="none" style="--k:${k++};offset-path:path('M240 60H560')"/>`),
+    // W03 ROS 1 和 ROS 2: the old house and the new one beside it, a bridge between them, a message going over.
+    reset(P('M230 78L281 40L332 78M240 78v62h82v-62', 'a') + Tx(281, 116, 'ROS 1', 20, 'a', 'middle') + P('M488 78L539 40L590 78M498 78v62h82v-62') + Tx(539, 116, 'ROS 2', 20, '', 'middle') +
+      P('M322 112H498') + P('M322 96H498M352 96v16M381 96v16M410 96v16M439 96v16M468 96v16', 'a') + P('M344 112L366 140M476 112L454 140') +
+      `<rect class="t hop" x="-9" y="-6" width="18" height="12" rx="2" fill="currentColor" stroke="none" style="--k:${k++};offset-path:path('M332 86H488')"/>`),
     // W04 第一個 ROS 2 程式: two nodes joined by the /chatter tube, a message riding from talker to listener.
     reset(P('M236 72h86v60h-86Z') + P('M498 72h86v60h-86Z') + P('M322 94H498M322 110H498', 'a') +
       Tx(279, 108, 'talker', 18, '', 'middle') + Tx(541, 108, 'listener', 18, '', 'middle') + Tx(410, 80, '/chatter', 20, '', 'middle') +
